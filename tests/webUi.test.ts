@@ -162,12 +162,12 @@ describe("password auth primitives", () => {
     expect(checkLoginLockout(db, ip).locked).toBe(false);
   });
 
-  it("clientIp prefers first X-Forwarded-For", () => {
+  it("clientIp prefers rightmost X-Forwarded-For (real Caddy peer)", () => {
     const req = {
       headers: { "x-forwarded-for": "1.2.3.4, 10.0.0.1" },
       socket: { remoteAddress: "127.0.0.1" },
     } as never;
-    expect(clientIp(req)).toBe("1.2.3.4");
+    expect(clientIp(req)).toBe("10.0.0.1");
   });
 });
 

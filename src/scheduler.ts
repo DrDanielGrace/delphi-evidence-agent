@@ -139,8 +139,6 @@ const HOUSEKEEP_MS = 5 * 60 * 1000;
 const QUAL_PACE_ALERT_MS = 6 * 60 * 60 * 1000; // 6h qualification-pace check
 const STALL_ALARM_MS = 2 * 60 * 60 * 1000; // 2h stall alarm + near-miss auto-send
 const NEAR_MISS_WINDOW_MS = 6 * 60 * 60 * 1000; // near-misses from last 6h
-const HEARTBEAT_MS = 2 * 60 * 60 * 1000; // 2h Telegram ping
-const NO_SUBMISSION_ALERT_MS = 6 * 60 * 60 * 1000; // 6h silence alert
 const ARTIFACT_MAX_AGE_MS = 48 * 60 * 60 * 1000; // delete artifacts older than 48h
 const CALENDAR_REBUILD_INTERVAL_MS = 3 * 60 * 60 * 1000; // 3h snipe-calendar rebuild
 
@@ -700,10 +698,15 @@ export function startScheduler(deps: SchedulerDeps): () => void {
     return async () => {
       if (isPaused(deps.db) && name !== "flush") return;
       await fn().catch((e) => {
+        const msg = e instanceof Error ? e.message : String(e);
+        deps.db.setState(
+          "last_scheduler_error",
+          `${name}: ${msg.slice(0, 180)}`,
+        );
         logFeedback({
           category: "other",
           title: `Scheduler task "${name}" failed`,
-          details: e instanceof Error ? e.message : String(e),
+          details: msg,
         });
       });
     };
@@ -870,7 +873,6 @@ export function startScheduler(deps: SchedulerDeps): () => void {
     // Qualification safety net — re-evaluate every housekeep tick (5 min);
     // a transition fires ONE Telegram alert with exact counts.
     await syncQualifyMode(deps.db, deps.telegram).catch(() => undefined);
-    await drySpellCheck(deps);
     expireApprovals(deps);
 
     // UI v2: refresh the pinned tabbed dashboard every housekeep tick
@@ -901,33 +903,6 @@ export function startScheduler(deps: SchedulerDeps): () => void {
     }
 
     if (shouldReportNow(deps.db)) await dailyReport(deps);
-    await qualificationPaceCheck(deps);
-    await stallAlarmCheck(deps);
-
-    // Qualifier pace: <2 submits by end of day (21:00 UTC) -> top-3 blocked
-    // candidates today + the exact failed check for each. Once per day.
-    {
-      const dayKey = new Date().toISOString().slice(0, 10);
-      const submitsToday = deps.db.submitsTodayUtc();
-      if (
-        new Date().getUTCHours() >= 21 &&
-        submitsToday < 2 &&
-        deps.db.getState("last_qualifier_day_alert") !== dayKey
-      ) {
-        deps.db.setState("last_qualifier_day_alert", dayKey);
-        const blocked = deps.db.blockedToday(3);
-        const lines = blocked.map(
-          (b) => `• ${b.claim} — <code>${b.blockReason ?? b.status}</code>`,
-        );
-        await deps.telegram
-          .sendUrgent(
-            `⏱️ <b>Qualifier pace</b> — ${submitsToday} submit(s) today ` +
-              `(need judged evidence before Dec 11 17:00 UTC).\n` +
-              `Top blocked candidates today:\n${lines.join("\n") || "(none)"}`,
-          )
-          .catch(() => false);
-      }
-    }
 
     // API budget alerts: once/day per provider at >=80% of its daily cap.
     if (deps.router) {
@@ -941,37 +916,6 @@ export function startScheduler(deps: SchedulerDeps): () => void {
             `⚠️ <b>API budget</b> — ${a.name} at ${Math.round(a.usedPct * 100)}% ` +
               `of its daily cap.`,
           )
-          .catch(() => false);
-      }
-    }
-
-    // 2h heartbeat — lightweight proof-of-life ping.
-    const lastHb = deps.db.getState("last_heartbeat_at");
-    if (!lastHb || Date.now() - Date.parse(lastHb) >= HEARTBEAT_MS) {
-      deps.db.setState("last_heartbeat_at", new Date().toISOString());
-      const s = deps.db.dailyStats();
-      await deps.telegram
-        .sendUrgent(
-          `💓 ${deps.cfg.agentDisplayName} alive — ${s.submissionsToday} submits today, ` +
-            `paused=${isPaused(deps.db)} · ${providerUsageLine(deps.db)}`,
-        )
-        .catch(() => false);
-    }
-
-    // 6h no-submission alert when unpaused.
-    const lastSub = deps.db.getState("last_submitted_at");
-    if (!isPaused(deps.db) && lastSub && Date.now() - Date.parse(lastSub) >= NO_SUBMISSION_ALERT_MS) {
-      const lastAlert = deps.db.getState("last_no_sub_alert");
-      if (!lastAlert || Date.now() - Date.parse(lastAlert) >= NO_SUBMISSION_ALERT_MS) {
-        deps.db.setState("last_no_sub_alert", new Date().toISOString());
-        const msg =
-          `No live submission in ${((Date.now() - Date.parse(lastSub)) / 3600e3).toFixed(1)}h. ` +
-          `Check approval queue, rate limits, and provider budgets.`;
-        await deps.telegram
-          .sendUrgent(formatAlertHtml({ title: "No submissions", detail: msg }))
-          .catch(() => false);
-        await deps.discord
-          .postAlert(buildAlertEmbed("No submissions", msg))
           .catch(() => false);
       }
     }

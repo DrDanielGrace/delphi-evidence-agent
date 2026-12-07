@@ -45,6 +45,9 @@
   .empty{color:var(--mu);font-size:12.5px;padding:10px 0}
   .kv{display:flex;gap:16px;flex-wrap:wrap;font-size:13px;margin-bottom:6px}
   .kv b{font-variant-numeric:tabular-nums}
+  .strip{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
+  .chip{display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border-radius:10px;border:1px solid var(--b);background:var(--card);font-size:12px;font-weight:650}
+  .dot{display:inline-block;width:8px;height:8px;border-radius:99px;flex:none}
   @media(max-width:820px){.grid{grid-template-columns:1fr}}
 </style>
 </head>
@@ -69,6 +72,15 @@
     <span>Rank <b id="rank">—</b></span>
   </div>
 
+  <div class="strip">
+    <span class="chip" id="sxChip">…</span>
+    <span class="chip" id="qualChip">…</span>
+    <span class="chip" id="bufChip">…</span>
+    <span class="chip" id="subChip">…</span>
+    <span class="chip" id="errChip">…</span>
+    <button class="btn" id="refreshBtn" style="margin-left:auto">⟳ Auto 30s: ON</button>
+  </div>
+
   <div class="grid">
     <div class="card full"><h3>Learn table — every submission outcome</h3>
       <table><thead><tr><th>Market</th><th>Source</th><th>Lang</th><th>vsOdds</th><th>Dir</th><th>Verdict</th><th class="num">Payout</th></tr></thead>
@@ -80,8 +92,10 @@
       <h3 style="margin-top:14px">Pot drains (24h)</h3>
       <table><tbody id="drains"></tbody></table><div class="empty" id="drainsE" hidden>None.</div></div>
 
-    <div class="card"><h3>Release-snipe calendar</h3>
-      <table><thead><tr><th>WAT</th><th>Type</th><th>Market</th><th>Trig</th></tr></thead>
+    <div class="card"><h3>Release-snipe calendar · <span id="rebuilt" class="muted" style="text-transform:none;letter-spacing:0">—</span></h3>
+      <div class="muted" style="font-size:10.5px;text-transform:uppercase;letter-spacing:.08em;margin-bottom:4px">Next cutoffs</div>
+      <table><tbody id="nextcut"></tbody></table><div class="empty" id="nextcutE" hidden>No upcoming cutoffs.</div>
+      <table style="margin-top:10px"><thead><tr><th>WAT</th><th>Type</th><th>Market</th><th>Trig</th></tr></thead>
       <tbody id="cal"></tbody></table><div class="empty" id="calE" hidden>No upcoming releases.</div></div>
 
     <div class="card"><h3>Submit queue</h3>
@@ -124,6 +138,21 @@ function load(){fetch("/api/delphi/private").then(r=>r.json()).then(d=>{
   pb.className="badge "+(paused?"paused":"ok");
   document.getElementById("pauseBtn").textContent=paused?"Resume":"Pause";
   document.getElementById("pauseBtn").className="btn "+(paused?"go":"warn");
+  const dot=c=>`<i class="dot" style="background:${c}"></i>`;
+  const sx=d.usage.searxng||{total:0,ok:0,errors:0,successRatePct:0};
+  const sxC=sx.successRatePct>=80?"var(--em)":sx.successRatePct>=50?"var(--am)":"var(--cr)";
+  document.getElementById("sxChip").innerHTML=`${dot(sxC)}SearXNG ${sx.successRatePct}% · ${sx.ok}/${sx.total} ok · ${sx.errors} err`;
+  const q=d.qualify||{};
+  document.getElementById("qualChip").innerHTML=q.active
+    ?`${dot("var(--em)")}Qualify ON · ${q.qualifySubmitsToday}/${q.qualifyDailyCap} today`
+    :`${dot("var(--mu)")}Qualify OFF · ${q.total}/${q.target} (${q.distinctMarkets}/${q.marketsTarget} mkts)${q.nextCheckpointWat?" · next "+esc(q.nextCheckpointWat):""}`;
+  document.getElementById("bufChip").innerHTML=`${dot(q.judged>=q.minJudged?"var(--em)":"var(--am)")}J+P ${q.judged}+${q.pending}=${q.total} · min ${q.minJudged} / target ${q.target}`;
+  const o=d.ops||{};
+  document.getElementById("subChip").innerHTML=`${dot("var(--in)")}Last submit ${esc(o.lastSubmitWat??"—")}${o.lastSubmitLatencyMs!=null?` · ${(o.lastSubmitLatencyMs/1000).toFixed(1)}s`:""}`;
+  document.getElementById("errChip").innerHTML=o.lastError
+    ?`${dot("var(--cr)")}${esc(o.lastError)}`
+    :`${dot("var(--em)")}No errors`;
+
   document.getElementById("gen").textContent=d.generatedWat;
   document.getElementById("hour").textContent=`${d.standing.submitsThisHour}/${d.standing.submitsPerHour}`;
   document.getElementById("cps").textContent=usd4(d.standing.costPerSubmitUsd);
@@ -144,6 +173,10 @@ function load(){fetch("/api/delphi/private").then(r=>r.json()).then(d=>{
   rows("drains","drainsE",d.potDrains,r=>`<td>${esc(r.question)}</td>
     <td class="num" style="color:var(--cr)">-${usd(r.potDrop24hUsd)}</td>
     <td class="num muted">${usd(r.remainingUsd)} left</td>`);
+  rows("nextcut","nextcutE",d.nextCutoffs||[],r=>`<td><span class="pill ${r.snipeMode==="pre_event"?"flag":"paid"}">${esc(r.snipeMode)}</span></td>
+    <td>${esc(r.market)}</td><td class="muted">${esc(r.windowEndWat??"—")} → ${esc(r.cutoffWat)}</td>
+    <td>${r.triggered?"✓":"—"}</td>`);
+  document.getElementById("rebuilt").textContent=d.lastRebuildWat?`rebuilt ${d.lastRebuildWat}`:"—";
   rows("cal","calE",d.releaseCalendar,r=>`<td>${esc(r.scheduledWat)}</td>
     <td><span class="pill flag">${esc(r.eventType)}</span></td><td>${esc(r.market)}</td>
     <td>${r.triggered?"✓":"—"}</td>`);
@@ -159,10 +192,17 @@ function load(){fetch("/api/delphi/private").then(r=>r.json()).then(d=>{
   document.getElementById("providers").innerHTML=d.usage.providers.map(p=>{
     const pct=Math.min(100,p.used/p.cap*100);
     const cls=pct>=95?"max":pct>=80?"hot":"";
-    return `<div class="use"><div class="lbl"><span>${esc(p.label)}</span><span>${p.used} / ${p.cap}</span></div>
+    const split=p.bgCap!=null&&p.sniperReserve!=null?` <span class="muted">· bg ${p.bgCap} · sniper ${p.sniperReserve}</span>`:"";
+    return `<div class="use"><div class="lbl"><span>${esc(p.label)}</span><span>${p.used} / ${p.cap}${split}</span></div>
       <div class="track"><i class="${cls}" style="width:${pct}%"></i></div></div>`;
   }).join("");
 }).catch(()=>{});}
+let refreshOn=true,refreshTimer=setInterval(load,30000);
+document.getElementById("refreshBtn").onclick=()=>{
+  refreshOn=!refreshOn;
+  if(refreshOn)refreshTimer=setInterval(load,30000);else clearInterval(refreshTimer);
+  document.getElementById("refreshBtn").textContent=refreshOn?"⟳ Auto 30s: ON":"⟳ Auto 30s: OFF";
+};
 load();
 </script>
 </body>

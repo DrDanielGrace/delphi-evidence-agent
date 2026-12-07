@@ -102,11 +102,23 @@ export function clearSessionCookieHeader(): string {
 // lockout. Key: ui_login_rl:<ip> -> "<failCount>|<lockedUntilMs>"
 // ---------------------------------------------------------------------------
 
-/** Client IP: first X-Forwarded-For entry (Caddy) else remoteAddress. */
+/**
+ * Client IP: prefer X-Real-IP, else the RIGHTMOST X-Forwarded-For entry
+ * (the real TCP peer Caddy appended — the leftmost entry is client-spoofable),
+ * else the socket address.
+ */
 export function clientIp(req: IncomingMessage): string {
+  const xri = req.headers["x-real-ip"];
+  if (typeof xri === "string" && xri.trim()) {
+    return xri.trim();
+  }
   const xff = req.headers["x-forwarded-for"];
   if (typeof xff === "string" && xff.trim()) {
-    return xff.split(",")[0].trim();
+    const entries = xff
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (entries.length > 0) return entries[entries.length - 1];
   }
   return req.socket.remoteAddress ?? "unknown";
 }
@@ -135,7 +147,13 @@ export function recordLoginFailure(
 ): void {
   const key = `ui_login_rl:${ip}`;
   const raw = db.getState(key);
-  const prevCount = Number(raw?.split("|")[0] ?? "0") || 0;
+  const prevLockedUntil = Number(raw?.split("|")[1] ?? "0") || 0;
+  // A lockout window that already expired clears the slate — a single typo
+  // after 15 minutes must not immediately re-lock.
+  const prevCount =
+    prevLockedUntil > 0 && nowMs >= prevLockedUntil
+      ? 0
+      : Number(raw?.split("|")[0] ?? "0") || 0;
   const count = prevCount + 1;
   const lockedUntil =
     count >= LOGIN_MAX_FAILURES ? nowMs + LOGIN_LOCKOUT_MS : 0;

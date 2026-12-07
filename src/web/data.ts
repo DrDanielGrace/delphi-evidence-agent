@@ -9,9 +9,18 @@
  *
  * getDelphiPrivateDashboard — authenticated only. Full ops view.
  */
-import { COMPETITION_DEADLINE_MS } from "../config/scoring.js";
+import {
+  COMPETITION_DEADLINE_MS,
+  QUALIFY_MIN_JUDGED,
+  QUALIFY_MIN_MARKETS,
+} from "../config/scoring.js";
 import { rankOpenMarkets } from "../delphi/markets.js";
 import type { DelphiDb } from "../db/sqlite.js";
+import {
+  evaluateQualifyMode,
+  QUALIFY_BUFFER_TARGET,
+  QUALIFY_DAILY_CAP,
+} from "../pipeline/qualifyMode.js";
 import { formatHumanWatSmart } from "../utils/wat.js";
 
 function rawDb(db: DelphiDb): import("better-sqlite3").Database {
@@ -207,7 +216,8 @@ export function getDelphiPrivateDashboard(db: DelphiDb) {
         : null,
     }));
 
-  const releases = db.releaseCalendarRows(20).map((r) => ({
+  const calendarRows = db.releaseCalendarRows(50);
+  const releases = calendarRows.slice(0, 20).map((r) => ({
     eventType: r.eventType,
     scheduledWat: formatHumanWatSmart(r.scheduledUtc, now),
     windowEndWat: r.windowEndUtc
@@ -218,6 +228,20 @@ export function getDelphiPrivateDashboard(db: DelphiDb) {
     market: r.description.slice(0, 90),
     triggered: r.triggered,
   }));
+  // Next 5 upcoming cutoffs — the "what fires next" strip.
+  const nextCutoffs = calendarRows
+    .filter((r) => r.cutoffUtc && Date.parse(r.cutoffUtc) > nowMs)
+    .sort((a, b) => Date.parse(a.cutoffUtc!) - Date.parse(b.cutoffUtc!))
+    .slice(0, 5)
+    .map((r) => ({
+      market: r.description.slice(0, 90),
+      cutoffWat: formatHumanWatSmart(r.cutoffUtc!, now),
+      windowEndWat: r.windowEndUtc
+        ? formatHumanWatSmart(r.windowEndUtc, now)
+        : null,
+      snipeMode: r.snipeMode,
+      triggered: r.triggered,
+    }));
   const lastRebuildWat = (() => {
     const iso = db.getState("last_calendar_rebuild_at");
     return iso ? formatHumanWatSmart(iso, now) : null;
@@ -263,6 +287,36 @@ export function getDelphiPrivateDashboard(db: DelphiDb) {
   dayStart.setUTCHours(0, 0, 0, 0);
   const quota = db.providerQuotaSnapshot();
   const searxng = db.searxngStatsSince(dayStart.toISOString());
+
+  const qualCounts = db.qualificationCounts();
+  const qualEval = evaluateQualifyMode(qualCounts, nowMs);
+  const qualify = {
+    active: qualEval.active,
+    reason: qualEval.reason,
+    judged: qualCounts.judged,
+    pending: qualCounts.pending,
+    total: qualEval.total,
+    target: QUALIFY_BUFFER_TARGET,
+    minJudged: QUALIFY_MIN_JUDGED,
+    distinctMarkets: qualCounts.distinctMarkets,
+    marketsTarget: QUALIFY_MIN_MARKETS,
+    nextCheckpointWat: qualEval.nextCheckpointWat,
+    qualifySubmitsToday: db.qualifySubmitsToday(),
+    qualifyDailyCap: QUALIFY_DAILY_CAP,
+  };
+
+  const lastSubmittedAt = db.getState("last_submitted_at");
+  const lastLatencyRaw = db.getState("last_submit_latency_ms");
+  const ops = {
+    lastSubmitWat: lastSubmittedAt
+      ? formatHumanWatSmart(lastSubmittedAt, now)
+      : null,
+    lastSubmitLatencyMs:
+      lastLatencyRaw != null && lastLatencyRaw !== ""
+        ? Number(lastLatencyRaw)
+        : null,
+    lastError: db.getState("last_scheduler_error") || null,
+  };
 
   return {
     standing: {
@@ -320,16 +374,18 @@ export function getDelphiPrivateDashboard(db: DelphiDb) {
       deepseekCapUsd: 2,
       costPerSubmitUsd: db.costPerSubmitUsd(),
       providers: [
-        { key: "gemini_lite", label: "Gemini Lite", used: quota.gemini_lite.usedToday, cap: quota.gemini_lite.effectiveDailyCap },
-        { key: "gemini_grounding", label: "G. Grounding", used: quota.gemini_grounding.usedToday, cap: quota.gemini_grounding.effectiveDailyCap },
-        { key: "groq", label: "Groq", used: quota.groq.usedToday, cap: quota.groq.effectiveDailyCap },
-        { key: "openrouter", label: "OpenRouter", used: quota.openrouter.usedToday, cap: quota.openrouter.effectiveDailyCap },
-        { key: "serper", label: "Serper", used: quota.serper.usedToday, cap: quota.serper.effectiveDailyCap },
-        { key: "tavily", label: "Tavily", used: quota.tavily.usedToday, cap: quota.tavily.effectiveDailyCap },
-        { key: "searxng", label: "SearXNG", used: searxng.ok, cap: searxng.total },
+        { key: "gemini_lite", label: "Gemini Lite", used: quota.gemini_lite.usedToday, cap: quota.gemini_lite.effectiveDailyCap, bgCap: quota.gemini_lite.backgroundCap, sniperReserve: quota.gemini_lite.sniperReserve },
+        { key: "gemini_grounding", label: "G. Grounding", used: quota.gemini_grounding.usedToday, cap: quota.gemini_grounding.effectiveDailyCap, bgCap: quota.gemini_grounding.backgroundCap, sniperReserve: quota.gemini_grounding.sniperReserve },
+        { key: "groq", label: "Groq", used: quota.groq.usedToday, cap: quota.groq.effectiveDailyCap, bgCap: quota.groq.backgroundCap, sniperReserve: quota.groq.sniperReserve },
+        { key: "openrouter", label: "OpenRouter", used: quota.openrouter.usedToday, cap: quota.openrouter.effectiveDailyCap, bgCap: quota.openrouter.backgroundCap, sniperReserve: quota.openrouter.sniperReserve },
+        { key: "serper", label: "Serper", used: quota.serper.usedToday, cap: quota.serper.effectiveDailyCap, bgCap: quota.serper.backgroundCap, sniperReserve: quota.serper.sniperReserve },
+        { key: "tavily", label: "Tavily", used: quota.tavily.usedToday, cap: quota.tavily.effectiveDailyCap, bgCap: quota.tavily.backgroundCap, sniperReserve: quota.tavily.sniperReserve },
       ],
       searxng,
     },
+    qualify,
+    nextCutoffs,
+    ops,
     deadlineMsLeft: Math.max(0, COMPETITION_DEADLINE_MS - Date.now()),
   };
 }
