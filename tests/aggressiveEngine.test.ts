@@ -427,7 +427,7 @@ describe("HostGuard", () => {
 // 7. Provider fallback — paid search gated to sniper/burst windows only.
 // ---------------------------------------------------------------------------
 describe("paid-search gating", () => {
-  it("background mode never calls Serper/Tavily even with keys set", async () => {
+  it("background mode may call Serper ONLY on SearXNG outage — Tavily stays sniper-gated", async () => {
     const db = new DelphiDb(":memory:");
     const urls: string[] = [];
     vi.stubGlobal(
@@ -445,8 +445,10 @@ describe("paid-search gating", () => {
         serperApiKey: "k",
         tavilyApiKey: "k",
       } as Config;
+      // SearXNG down -> Serper fallback is allowed even in background mode
+      // (atomic daily quota still guards the cap); Tavily stays gated.
       await searchWeb("q1", db, c, { mode: "background" });
-      expect(urls.some((u) => u.includes("serper"))).toBe(false);
+      expect(urls.some((u) => u.includes("serper"))).toBe(true);
       expect(urls.some((u) => u.includes("tavily"))).toBe(false);
       // Sniper mode (or explicit allowPaidSearch) may spend paid quota.
       await searchWeb("q2", db, c, { mode: "sniper" });

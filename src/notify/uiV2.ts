@@ -66,6 +66,7 @@ export function renderDashboardHtml(
     const u = db.usageCountsSince(dayStart.toISOString());
     const ds = db.deepseekSpendUsd();
     const cov = db.coverageStats();
+    const mn = db.openMarketsWithNotes();
     const submitsThisHour = opts.submitsThisHour ?? db.submitsThisHourUtc();
     const top = (snap?.top ?? []).slice(0, 3);
     body =
@@ -84,7 +85,8 @@ export function renderDashboardHtml(
       `\n\n<b>Spend</b>\n` +
       `SubQ ${u.subq ?? 0} · DeepSeek ${bar(ds / 2, 8)} $${ds.toFixed(2)}/2.00\n` +
       `G.Lite ${u.gemini_lite ?? 0} · SearXNG ${u.searxng ?? 0} · serper ${u.serper ?? 0}\n` +
-      `Coverage ${cov.researchedMarkets}/${cov.openMarkets} open markets`;
+      `Coverage ${cov.researchedMarkets}/${cov.openMarkets} open markets\n` +
+      `Markets with notes ${mn.withNotes}/${mn.openMarkets}`;
   } else if (tab === "queue") {
     const approvals = db.getActiveApprovals();
     const queued = db.getQueuedReserveCandidates(5);

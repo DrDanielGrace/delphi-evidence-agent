@@ -5,12 +5,16 @@ import type { DelphiDb } from "../db/sqlite.js";
 import {
   buildExtractAndNoveltyPrompt,
   buildNoteWriterPrompt,
-  buildQueryPlanPrompt,
 } from "../config/prompts.js";
 import {
   DEFAULT_QUALITY_GATE,
+  duplicateBudgetPolicy,
+  evaluateYieldGuard,
+  isPricedInByOdds,
   isRhinePegelonlineMarket,
+  planMarketSlot,
   RESERVE_RELEASE_MINUTE_UTC,
+  scoreOddsOpportunity,
 } from "../config/scoring.js";
 import type { DelphiEvidenceClient } from "../delphi/client.js";
 import type { DeepSeekClient } from "../llm/deepseek.js";
@@ -26,6 +30,7 @@ import {
 import {
   fetchOfficialEvidence,
   hasOfficialApiMatch,
+  isFetcherErrorText,
   officialApiMatchName,
 } from "../sources/officialApis.js";
 import {
@@ -59,6 +64,7 @@ import {
 import { applyJudgeReadability } from "../sources/judgeReadability.js";
 import { candidateIdempotencyKey } from "../utils/idempotency.js";
 import {
+  buildDeterministicQueryPlan,
   fetchMainstreamNewsHeadlines,
   fetchSanitizedPage,
   isOfficialPrimaryDomain,
@@ -478,6 +484,8 @@ export async function rebuildFreshBeforeSubmit(
         mode: "background",
         precisionMode: isPrecisionMode(deps.db.qualificationCounts()),
         writerProvider: noteRes?.provider,
+        thresholdBump:
+          deps.db.getState("yield_guard_tighten") === "1" ? 0.05 : 0,
         // Single-checker rebuild: the SAME checker that passed the note
         // originally re-checks it — never a second model fallback.
         onlyCheckerProvider:
@@ -635,6 +643,8 @@ export async function gatherPrimaryContent(
     /** Filled with sha256(pageText.slice(0,20000)) per fetched URL so the
      *  caller can mark rejected-URL memory on deterministic rejects. */
     urlHashes?: Map<string, string>;
+    /** Filled url -> [UPDATED_UTC:] stamp per fetched page. */
+    updatedAtByUrl?: Map<string, string>;
   } = {},
 ): Promise<string> {
   const parts: string[] = [];
@@ -732,6 +742,12 @@ export async function gatherPrimaryContent(
   fetched.forEach((f, i) => {
     const r = topPages[i];
     const text = f.status === "fulfilled" ? f.value : "";
+    // [UPDATED_UTC: iso] stamp from fetchSanitizedPage — carries the
+    // page's post-listing update timestamp to the candidate.
+    const updMatch = /^\[UPDATED_UTC:\s*([^\]\s]+)\]/.exec(text);
+    if (r && updMatch && opts.updatedAtByUrl) {
+      opts.updatedAtByUrl.set(r.url, updMatch[1]!);
+    }
     if (text) {
       // Rejected-URL memory: same URL + same content hash was already
       // dropped by a deterministic gate — never re-extract a stale
@@ -916,10 +932,12 @@ export async function checkStanding(
       tier?: string;
       restrictedReasons?: string[];
       strikes?: { inWindow?: number; windowSeconds?: number; blockAt?: number };
+      yield?: { value?: number; judgedPairs?: number };
     };
     tier?: string;
     restricted?: boolean;
     restrictedReasons?: string[];
+    duplicateRefundsLeft?: number;
   };
   const tier =
     d.standing?.tier ?? d.tier ?? (d.restricted ? "restricted" : "standard");
@@ -928,6 +946,53 @@ export async function checkStanding(
   deps.db.setState("standing_tier", tier);
   if (tier === "restricted" && prev !== "restricted") {
     await alertRestricted(deps, reasons);
+  }
+  // Duplicate-refund budget (10/24h): server count wins; fall back to our
+  // local 24h duplicate-verdict tally.
+  const dupUsed24h =
+    d.duplicateRefundsLeft !== undefined
+      ? Math.max(0, 10 - Number(d.duplicateRefundsLeft))
+      : deps.db.duplicatesInLast24h();
+  deps.db.setState("dup_used_24h", String(dupUsed24h));
+  if (d.duplicateRefundsLeft !== undefined) {
+    deps.db.setState("dup_refunds_left", String(d.duplicateRefundsLeft));
+  } else {
+    deps.db.setState("dup_refunds_left", String(10 - dupUsed24h));
+  }
+  // Rolling-20-pair yield guard: a near-zero yield slows submits to 2/hr
+  // and raises the checker confidence bar until the yield recovers.
+  if (d.standing?.yield) {
+    const yv = Number(d.standing.yield.value);
+    const pairs = Number(d.standing.yield.judgedPairs);
+    if (Number.isFinite(yv) && Number.isFinite(pairs)) {
+      const prevYield = Number(deps.db.getState("rolling_yield_value") ?? "NaN");
+      deps.db.setState("rolling_yield_prev",
+        Number.isFinite(prevYield) ? String(prevYield) : "");
+      deps.db.setState("rolling_yield_value", String(yv));
+      deps.db.setState("rolling_yield_pairs", String(pairs));
+      const guard = evaluateYieldGuard({
+        judgedPairs: pairs,
+        yieldValue: yv,
+        prevYieldValue: Number.isFinite(prevYield) ? prevYield : null,
+      });
+      deps.db.setState("yield_guard_tighten", guard.tighten ? "1" : "0");
+      // ONE deduped Telegram alert per 24h while the guard is tight.
+      if (guard.alert) {
+        const alerted = deps.db.getState("yield_guard_alerted_at");
+        if (!alerted || Date.now() - Date.parse(alerted) > 24 * 3600e3) {
+          deps.db.setState(
+            "yield_guard_alerted_at",
+            new Date().toISOString(),
+          );
+          await deps.telegram
+            ?.sendUrgent(
+              `⚠️ Rolling yield near zero (${yv.toFixed(4)} over ${pairs} pairs) ` +
+                `— submits capped at 2/hr, confidence bar raised.`,
+            )
+            .catch(() => false);
+        }
+      }
+    }
   }
   // 3-strike auto-stop — server strike window vs our own rejected rows.
   await updateStrikeCount(deps, d.standing?.strikes?.inWindow);
@@ -1223,23 +1288,15 @@ export async function runResearchCycle(
         );
       }
 
-      // 2. Query plan (reader chain: gemini_lite -> groq -> openrouter -> deepseek).
-      let plan: QueryPlan = {};
-      {
-        const p = await readerJson<QueryPlan>(
-          deps,
-          buildQueryPlanPrompt(
-            market,
-            potDropping,
-            deps.cfg.inBetweenFactsEnabled !== false,
-          ),
-          "query-plan",
-          quotaMode,
-          { task: "query-plan", marketAddress: market.address },
-        );
-        if (p) plan = p;
-        else note(`[${market.address}] query plan failed (all reader providers)`);
-      }
+      // 2. Query plan — DETERMINISTIC builder (0ms, 0 LLM calls). Key
+      //    entity + doc/version IDs + site: scopes come straight from the
+      //    market; the localPrimary recipe's native queries lead.
+      const plan: QueryPlan = buildDeterministicQueryPlan(
+        market,
+        lp,
+        native,
+        potDropping,
+      );
 
       // 3. Novelty context: mainstream headlines + real dataSource snippets +
       //    own submissions (local DB AND server-side, to never self-duplicate).
@@ -1278,6 +1335,7 @@ export async function runResearchCycle(
           Number.isFinite(Date.parse(market.evidenceCutoffAt)) &&
           Date.parse(market.closesAt) > Date.parse(market.evidenceCutoffAt));
       const urlHashes = new Map<string, string>();
+      const updatedAtByUrl = new Map<string, string>();
       const primaryContent = await gatherPrimaryContent(
         market,
         plan,
@@ -1285,7 +1343,7 @@ export async function runResearchCycle(
         deps,
         lp,
         native,
-        { mode: quotaMode, preEvent, urlHashes },
+        { mode: quotaMode, preEvent, urlHashes, updatedAtByUrl },
       );
 
       // 5. Extract + novelty pre-filter (reader chain). Never burn an LLM
@@ -1338,8 +1396,20 @@ export async function runResearchCycle(
               // pages fetched") are gather stats, never evidence claims.
               !/hits across|primary pages fetched|targeted queries|pages fetched/i.test(
                 c.claim ?? "",
-              ),
+              ) &&
+              // Fetcher-error firewall: exception text / HTTP 4xx-5xx /
+              // stack traces can NEVER enter drafting or submission.
+              !isFetcherErrorText(c.claim) &&
+              !isFetcherErrorText(c.sourceTitle),
           );
+          // Carry the page's post-listing update stamp (Last-Modified /
+          // dateModified) onto the candidate so publishedAfterMarketOpened
+          // can honor an updated-old page.
+          for (const c of candidates) {
+            c.updatedAtUtc ??= c.sourceUrl
+              ? (updatedAtByUrl.get(c.sourceUrl) ?? null)
+              : null;
+          }
         } else {
           note(`[${market.address}] extraction failed (all reader providers)`);
         }
@@ -1407,12 +1477,23 @@ export async function runResearchCycle(
       if (preDup !== candidates.length) {
         out.candidatesExtracted -= preDup - candidates.length;
       }
-      // Prioritize: official-API backed or math-carrying candidates first.
+      // Prioritize: odds-opportunity value first (contrarian/big-odds-shift
+      // facts ALWAYS outrank already-priced-in confirmations), then
+      // official-API backed or math-carrying candidates.
+      const oddsOpp = (c: EvidenceCandidate) =>
+        scoreOddsOpportunity({
+          potRemainingUsd: ranking.judgementRemainingUsd,
+          currentOddsYes: market.odds.yes,
+          impliedProbYes: c.direction === "no" ? 0.15 : 0.85,
+          confidence: 0.7,
+          freshness: 1.0,
+        });
+      const pri = (c: EvidenceCandidate) =>
+        (c.mathSummary ? 2 : 0) +
+        (official.some((o) => o.sourceUrl === c.sourceUrl) ? 1 : 0);
       candidates.sort((a, b) => {
-        const pri = (c: EvidenceCandidate) =>
-          (c.mathSummary ? 2 : 0) +
-          (official.some((o) => o.sourceUrl === c.sourceUrl) ? 1 : 0);
-        return pri(b) - pri(a);
+        const d = oddsOpp(b) - oddsOpp(a);
+        return d !== 0 ? d : pri(b) - pri(a);
       });
       out.candidatesExtracted += candidates.length;
 
@@ -1511,6 +1592,72 @@ export async function runResearchCycle(
         // actionable (possibly new) evidence.
         foundNewEvidence = true;
 
+        // Priced-in skip: a NON-decisive fact that merely confirms what the
+        // odds already price in (>=0.82 same-direction / <=0.18 opposite)
+        // earns $0 below_minimum — block it before the note writer.
+        const isDecisive =
+          Boolean(candidate.mathSummary) ||
+          /final\s+(?:figure|result|ruling|tally|count|vote)|official(?:ly)?\s+(?:result|published|released|confirmed)|beschluss|published\s+the/i.test(
+            candidate.claim ?? "",
+          );
+        if (
+          isPricedInByOdds({
+            currentOddsYes: market.odds.yes,
+            direction: candidate.direction ?? "yes",
+            evidenceStrength: 0.7,
+            isDecisiveOutcome: isDecisive,
+          })
+        ) {
+          console.log(`[gate-kill] ${market.address} priced_in_by_odds`);
+          deps.db.insertCandidate({
+            marketAddress: market.address,
+            claim: candidate.claim,
+            direction: candidate.direction,
+            sourceUrl: candidate.sourceUrl,
+            sourceTitle: candidate.sourceTitle,
+            status: "rejected_factcheck",
+            attachmentPath: csvPath,
+            sourceType: candidate.sourceType,
+            sourceLanguage: candidate.sourceLanguage,
+            blockReason: "pricedInByOdds",
+          });
+          continue;
+        }
+
+        // 3-slot plan per market: slot 1 = early best fact, slot 2 needs a
+        // new development, slot 3 reserved for decisive / <=12h-to-cutoff.
+        // Opposite-direction notes are NEVER allowed (settlement netting).
+        const lockedDir =
+          deps.db.getChosenDirection(market.address) ??
+          (deps.db.getState(`estimated_direction_${market.address}`) as Direction | null);
+        const slotPlan = planMarketSlot({
+          existingSubs: deps.db.totalSubmissionsOnMarket(market.address),
+          hoursToCutoff: ranking.hoursToCutoff,
+          isNewDevelopment: true,
+          isDecisiveEvent: isDecisive,
+          lockedDirection: lockedDir,
+          candidateDirection: candidate.direction ?? "yes",
+          directionFlippedConfirmed: deps.db.isDirectionFlipped(market.address),
+        });
+        if (!slotPlan.allowed) {
+          console.log(
+            `[gate-kill] ${market.address} slot_plan:${slotPlan.reason ?? "blocked"}`,
+          );
+          deps.db.insertCandidate({
+            marketAddress: market.address,
+            claim: candidate.claim,
+            direction: candidate.direction,
+            sourceUrl: candidate.sourceUrl,
+            sourceTitle: candidate.sourceTitle,
+            status: "rejected_factcheck",
+            attachmentPath: csvPath,
+            sourceType: candidate.sourceType,
+            sourceLanguage: candidate.sourceLanguage,
+            blockReason: `slotPlan_${slotPlan.reason ?? "blocked"}`,
+          });
+          continue;
+        }
+
         // 6. Note writer (deepseek, thinking disabled).
         const noteRes = await writerJson<NoteResponse>(
           deps,
@@ -1524,6 +1671,12 @@ export async function runResearchCycle(
         if (!noteRes?.data.note) continue;
         out.notesWritten++;
         const noteText = trimNoteToSentence(noteRes.data.note, 1500);
+        // Fetcher-error firewall — a leaked exception/HTTP-error string can
+        // NEVER be submitted as a note.
+        if (isFetcherErrorText(noteText)) {
+          console.log(`[fetcher-error] ${market.address} note contains error text — dropped`);
+          continue;
+        }
 
         // Deterministic neutral-wording screen — no judge-addressing or
         // pipeline vocabulary may survive into a submitted note.
@@ -1539,6 +1692,18 @@ export async function runResearchCycle(
         //    all AI 1-10 scoring, second opinions, and 8.5/8.0 gates.
         //    ALL 6 must pass -> submit immediately (queued_ready; the 3-min
         //    dispatcher drains up to 5/hr). No approval cards.
+        // Duplicate-refund budget + rolling-yield guard tighten the gates
+        // as refunds burn down / yield collapses (novelty bar bump, strict
+        // newer-than-odds-move requirement, threshold bump). Prefer the
+        // authoritative server count (10 - duplicateRefundsLeft from
+        // /v1/limits, persisted by checkStanding) when it's higher than the
+        // locally-observed 24h verdict count.
+        const dupUsed24h = Math.max(
+          Number(deps.db.getState("dup_used_24h") ?? 0) || 0,
+          deps.db.duplicatesInLast24h(),
+        );
+        const dupPolicy = duplicateBudgetPolicy(dupUsed24h);
+        const yieldTighten = deps.db.getState("yield_guard_tighten") === "1";
         const factRes = await runFactChecks(
           {
             db: deps.db,
@@ -1550,6 +1715,11 @@ export async function runResearchCycle(
             knownMarketNotes: ownNotesList,
             dataSourcesSnippets,
             writerProvider: noteRes.provider,
+            noveltyBarBump: dupPolicy.noveltyBarBump,
+            requireNewerThan: dupPolicy.requireNewerThanOddsMove
+              ? deps.db.latestOddsMoveAt(market.address)
+              : null,
+            thresholdBump: yieldTighten ? 0.05 : 0,
           },
           market,
           {
@@ -1559,6 +1729,7 @@ export async function runResearchCycle(
             sourceUrl: candidate.sourceUrl,
             sourceType: candidate.sourceType,
             note: noteText,
+            updatedAtUtc: candidate.updatedAtUtc,
           },
         );
         const direction: Direction = factRes.direction;
@@ -1576,10 +1747,21 @@ export async function runResearchCycle(
               { claim: candidate.claim, note: noteText },
             )));
         // Contrarian facts sort first in the submit queue (+100) — a
-        // priority hint, never a gate.
+        // priority hint, never a gate. Odds-opportunity value adds up to
+        // +500 so big-shift facts jump above priced-in confirmations.
         const queuePriority =
           ranking.score +
           (factRes.contrarian ? 100 : 0) +
+          Math.min(
+            500,
+            scoreOddsOpportunity({
+              potRemainingUsd: ranking.judgementRemainingUsd,
+              currentOddsYes: market.odds.yes,
+              impliedProbYes: direction === "no" ? 0.15 : 0.85,
+              confidence: 0.7,
+              freshness: 1.0,
+            }) / 10,
+          ) +
           (candidate.sourceLanguage && candidate.sourceLanguage !== "en"
             ? 300
             : 0) +
@@ -1805,6 +1987,81 @@ export async function drainAwaitingChecker(deps: ResearchDeps): Promise<number> 
   return promoted;
 }
 
+// ---------------------------------------------------------------------------
+// Stuck-state watchdog — a candidate parked in awaiting_checker/drafting for
+// >10 min gets ONE immediate re-check; still stuck on the next pass -> drop.
+// ---------------------------------------------------------------------------
+
+export const STUCK_CANDIDATE_MS = 10 * 60_000;
+
+export async function watchdogStuckCandidates(
+  deps: ResearchDeps,
+  nowMs = Date.now(),
+): Promise<{ requeued: number; promoted: number; dropped: number }> {
+  const out = { requeued: 0, promoted: 0, dropped: 0 };
+  for (const c of deps.db.listStuckCandidates(STUCK_CANDIDATE_MS, 20, nowMs)) {
+    let meta: {
+      writerProvider?: string;
+      dateUtc?: string | null;
+      watchdogRequeues?: number;
+    } = {};
+    try {
+      meta = JSON.parse(c.rationale ?? "{}");
+    } catch {
+      /* keep empty meta */
+    }
+    if ((meta.watchdogRequeues ?? 0) >= 1) {
+      deps.db.updateCandidateStatus(c.id, "stale", "watchdog_stuck_timeout");
+      console.log(`[watchdog] dropped stuck candidate #${c.id} after 1 requeue`);
+      out.dropped++;
+      continue;
+    }
+    meta.watchdogRequeues = 1;
+    deps.db.setCandidateRationale(c.id, JSON.stringify(meta));
+    console.log(`[watchdog] requeuing stuck candidate #${c.id}`);
+    out.requeued++;
+    const market = deps.db.getMarket(c.marketAddress);
+    if (!market) {
+      deps.db.updateCandidateStatus(c.id, "stale", "watchdog_no_market");
+      continue;
+    }
+    // Re-check NOW — ignore a far-future awaiting_checker sleep timestamp
+    // whenever a checker is reachable.
+    const fc = await runFactChecks(
+      {
+        db: deps.db,
+        router: deps.router,
+        precisionMode: isPrecisionMode(deps.db.qualificationCounts()),
+        writerProvider: meta.writerProvider,
+      },
+      market,
+      {
+        claim: c.claim ?? undefined,
+        dateUtc: meta.dateUtc ?? undefined,
+        direction: c.direction ?? undefined,
+        sourceUrl: c.sourceUrl,
+        sourceType: c.sourceType,
+        note: c.note,
+      },
+    );
+    if (fc.pass) {
+      deps.db.updateCandidateStatus(c.id, "queued_ready");
+      out.promoted++;
+    } else if (fc.checkerUnavailable) {
+      // Stays in awaiting_checker with watchdogRequeues=1 — dropped on the
+      // next pass if still stuck.
+    } else {
+      deps.db.updateCandidateStatus(
+        c.id,
+        "rejected_factcheck",
+        fc.failed.join(","),
+      );
+    }
+  }
+  if (out.promoted > 0) await drainSubmitQueue(deps).catch(() => 0);
+  return out;
+}
+
 // Per-process in-flight guard — runResearchCycle fires an immediate drain
 // on every queued_ready AND the 3-minute scheduler timer fires too; only
 // one drain may run at a time so submits never race or double-send.
@@ -1838,6 +2095,13 @@ async function drainSubmitQueueInner(
     if (limits) await checkStanding(deps, limits.data);
     const left = limits?.data.submitsLeftThisHour ?? 0;
     if (left <= 0) break;
+    // Rolling-yield guard: near-zero judged yield caps drains at 2/hr.
+    if (
+      deps.db.getState("yield_guard_tighten") === "1" &&
+      deps.db.submitsThisHourUtc() >= 2
+    ) {
+      break;
+    }
 
     const market = deps.db.getMarket(c.marketAddress);
     // Snipers/new/urgent-cutoff candidates may dip into the 1-slot reserve

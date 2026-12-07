@@ -62,6 +62,12 @@ export interface FactCheckCandidate {
   sourceUrl?: string | null;
   sourceType?: string | null;
   note?: string | null;
+  /**
+   * Post-publication update timestamp on the source page (Last-Modified /
+   * dateModified / explicit status-update date). An old page UPDATED inside
+   * the window is fresh evidence.
+   */
+  updatedAtUtc?: string | null;
 }
 
 export interface FactCheckDeps {
@@ -150,7 +156,25 @@ export interface FactCheckDeps {
     unavailable: boolean;
     provider: string | null;
     result: ConsolidatedCheckResult | null;
+    /** First gate-0 reason from the checker (stored on FactCheckResult). */
+    checkerReason?: string;
   };
+  /**
+   * Duplicate-refund budget: raises the novelty/duplicate checker bar when
+   * recent refund usage is elevated (0 = normal, 0.05 = elevated,
+   * 0.08 = strict_odds_move).
+   */
+  noveltyBarBump?: number;
+  /**
+   * Yield guard bump: added to every numeric checker threshold while the
+   * rolling-20-pair yield is near zero.
+   */
+  thresholdBump?: number;
+  /**
+   * strict_odds_move: only a fact whose date/updated stamp is NEWER than
+   * this ISO instant (the last market odds move) may pass the novelty gate.
+   */
+  requireNewerThan?: string | null;
 }
 
 export interface FactCheckResult {
@@ -163,6 +187,8 @@ export interface FactCheckResult {
   checkerUnavailable?: boolean;
   /** Which provider answered the consolidated check ("gemini_lite"|"deepseek"). */
   checkerProvider?: string;
+  /** Checker/stop reason preserved on candidates.rationale for self-report. */
+  checkerReason?: string;
 }
 
 /**
@@ -242,10 +268,18 @@ export function publishedAfterMarketOpened(
   candidate: FactCheckCandidate,
 ): boolean {
   const listedMs = Date.parse(market.listedAt);
-  const dateMs = Date.parse(candidate.dateUtc ?? "");
-  if (!Number.isFinite(listedMs) || !Number.isFinite(dateMs)) return false;
   const cutoffMs = Date.parse(market.evidenceCutoffAt);
-  return dateMs > listedMs && (!Number.isFinite(cutoffMs) || dateMs <= cutoffMs);
+  if (!Number.isFinite(listedMs)) return false;
+  const inWindow = (ms: number) =>
+    ms > listedMs && (!Number.isFinite(cutoffMs) || ms <= cutoffMs);
+  const dateMs = Date.parse(candidate.dateUtc ?? "");
+  if (Number.isFinite(dateMs) && inWindow(dateMs)) return true;
+  // Updated-old-page rule: a page published before listing but UPDATED
+  // inside the window (Last-Modified / dateModified / dated status update)
+  // is fresh evidence. Truly stale pages still fail.
+  const updMs = Date.parse(candidate.updatedAtUtc ?? "");
+  if (Number.isFinite(updMs) && inWindow(updMs)) return true;
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -571,8 +605,14 @@ async function failsAlreadyKnownDeterministic(
   // drafts are deliberately excluded — the pre-submit rebuild would
   // otherwise match its own queued note and self-duplicate.
   const knownNotes = collectKnownNotes(deps, market);
-  for (const n of knownNotes) {
-    if (n && isNearDuplicateText(claim, n)) return true;
+  // A DISTINCT procedural step / new dated measurement is never a
+  // duplicate — committee referral vs first reading vs plenary vote are
+  // different facts even when the wording overlaps.
+  const distinctStep = isDistinctProceduralStep(claim, knownNotes);
+  if (!distinctStep) {
+    for (const n of knownNotes) {
+      if (n && isNearDuplicateText(claim, n)) return true;
+    }
   }
   // Pot already dropped: another entrant already earned a payout here, so a
   // >48h-old generic public report/forecast/headline without a distinct
@@ -598,6 +638,16 @@ export async function failsAlreadyKnown(
   market: CompetitionMarket,
   candidate: FactCheckCandidate,
 ): Promise<boolean> {
+  // strict_odds_move: with the duplicate-refund budget nearly spent, ONLY a
+  // fact stamped newer than the market's last odds move can qualify.
+  if (deps.requireNewerThan) {
+    const newest = Math.max(
+      Date.parse(candidate.dateUtc ?? "") || 0,
+      Date.parse(candidate.updatedAtUtc ?? "") || 0,
+    );
+    const bar = Date.parse(deps.requireNewerThan);
+    if (Number.isFinite(bar) && (!newest || newest <= bar)) return true;
+  }
   if (await failsAlreadyKnownDeterministic(deps, market, candidate)) {
     return true;
   }
@@ -607,7 +657,8 @@ export async function failsAlreadyKnown(
   // the ONE consolidated checker call (fails closed whenever it runs).
   if (deps.checkDuplicate) {
     const checker = deps.checkDuplicate;
-    const threshold = resolvePrecisionMode(deps) ? 0.85 : 0.7;
+    const threshold =
+      (resolvePrecisionMode(deps) ? 0.85 : 0.7) + (deps.noveltyBarBump ?? 0);
     const pass = await gateCached(
       deps,
       "dup",
@@ -625,13 +676,14 @@ export async function failsAlreadyKnown(
     );
     if (!pass) return true;
   } else if (deps.router) {
+    const bump = deps.noveltyBarBump ?? 0;
     const pass = await consolidatedGate(
       deps,
       "dup",
       market,
       candidate,
-      0.7,
-      0.85,
+      0.7 + bump,
+      0.85 + bump,
       (v, t, self) =>
         self
           ? passesSelfCheck(v)
@@ -774,6 +826,14 @@ export const ABSENCE_RE =
 export const POSITIVE_PROOF_RE =
   /\b(cancel(?:led|ed|lation)\w*|defeated|rejected|rejection|refused|withdrawn|postponed|postponement|delayed\s+(?:until|past|beyond)|adjourned|voted\s+down|failed\s+to\s+(?:pass|reach|secure)|fell\s+short|below\s+the\s+(?:required\s+)?(?:threshold|quorum)|official(?:ly)?\s+(?:cancelled|rejected|defeated|postponed|ruled|confirmed)|final\s+(?:figure|result|ruling|count|tally|vote|reading)\b|published\s+(?:final\s+)?(?:figure|result|ruling|tally|count|reading)\b|declined\s+to\s+(?:nominate|appoint|adopt))\b/i;
 
+/**
+ * Positive adoption/passage/approval status words in ANY language — an
+ * official page that records e.g. Austrian "Beschlossen" is POSITIVE
+ * proof of a legislative step, never a bare absence.
+ */
+export const POSITIVE_STATUS_RE =
+  /\b(beschlossen|verabschiedet|angenommen|genehmigt|in\s+kraft\s+getreten|passed|adopted|approved|signed|enacted|ratified|confirmed|promulgated|adopt[ée]e?s?|promulgu[ée]e?s?|aprobado|aprovado|sancionado|vastu\s+v[õo]etud|kinnitatud|uchwalono|schv[áa]leno|prijato|vedtaget|antagen|hyv[äa]ksytty|可決|成立|公布|통과|가결|공포|принят[оа]?|ухвалено|затверджено)\b/i;
+
 /** Weaker "the page has no listing yet" phrasing (direction = no only). */
 const NO_LISTING_YET_RE =
   /\b(not\s+(?:yet\s+)?(?:listed|published|appears?|shown|present)|no\s+(?:entry|listing|mention|appearance)\s+(?:yet|found|on)|absence\s+(?:of|from)|does\s+not\s+(?:appear|show|list)|nothing\s+(?:yet|new)\b|still\s+(?:unlisted|awaiting|absent|not))\b/i;
@@ -812,7 +872,67 @@ export function failsAbsenceAsProofCheck(
     ABSENCE_RE.test(blob) ||
     (candidate.direction === "no" && NO_LISTING_YET_RE.test(blob));
   if (!absence) return false;
+  // Positive multilingual status words ("Beschlossen", "vastu võetud",
+  // "aprobado" …) on an official page are positive proof of a step, so the
+  // claim is never a bare pre-deadline absence.
+  if (POSITIVE_STATUS_RE.test(blob)) return false;
   return !POSITIVE_PROOF_RE.test(blob);
+}
+
+// ---------------------------------------------------------------------------
+// Distinct procedural step detector — a committee referral, new reading,
+// plenary scheduling, or a NEW dated measurement/status update is NOT a
+// duplicate of earlier background context. Deterministic duplicate
+// suppression must never block a real new step.
+// ---------------------------------------------------------------------------
+
+const PROCEDURAL_STEP_RE =
+  /\b(committee|ausschuss|komitee|referr(?:al|ed)|first|second|third|final|plenary|reading|lesung|vote\s+scheduled|scheduled\s+(?:for|on)|hearing|session|sitzung|s[eé]ance|reading\s+(?:scheduled|held)|tabled|eingebracht|measurement|tiltmeter|reading|status\s+update)\b/i;
+
+/** YYYY-MM-DD / DD.MM.YYYY / "8 December 2026" style dates in text. */
+const STEP_DATE_RE =
+  /\b(20\d{2}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.\d{4}|\d{1,2}\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+20\d{2}|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2},?\s+20\d{2})\b/i;
+
+/**
+ * True when the candidate reports a DISTINCT procedural step/measurement
+ * vs every existing note — a different date, a different stage (committee
+ * referral vs first reading vs plenary vote), or a different quantitative
+ * figure. Pure restatements return false.
+ */
+export function isDistinctProceduralStep(
+  candidateText: string,
+  existingNotes: string[],
+): boolean {
+  if (!PROCEDURAL_STEP_RE.test(candidateText)) return false;
+  const NUM_RE = /\b\d{1,3}(?:[, ]\d{3})+(?:\.\d+)?\b|\b\d+\.\d+\b/g;
+  const collect = (text: string) => ({
+    dates: new Set(
+      (text.match(new RegExp(STEP_DATE_RE.source, "gi")) ?? []).map((s) =>
+        s.toLowerCase(),
+      ),
+    ),
+    stages: new Set(
+      (text.match(new RegExp(PROCEDURAL_STEP_RE.source, "gi")) ?? []).map(
+        (s) => s.toLowerCase(),
+      ),
+    ),
+    nums: new Set(text.match(NUM_RE) ?? []),
+  });
+  const cand = collect(candidateText);
+  for (const note of existingNotes) {
+    if (!note || !isNearDuplicateText(candidateText, note)) continue;
+    // Textually similar — a distinct step must INTRODUCE something the note
+    // lacks: a new stage word, a date that differs from a date the note
+    // itself states, or a different quantitative figure. Merely adding a
+    // timestamp to the same step is a restatement.
+    const n = collect(note);
+    const newStage = [...cand.stages].some((s) => !n.stages.has(s));
+    const newDate =
+      n.dates.size > 0 && [...cand.dates].some((d) => !n.dates.has(d));
+    const newFigure = [...cand.nums].some((x) => !n.nums.has(x));
+    if (!newStage && !newDate && !newFigure) return false;
+  }
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -1203,10 +1323,11 @@ function checkerThreshold(
   normal: number,
   precision: number,
 ): number {
+  const bump = deps.thresholdBump ?? 0;
   if (provider === "deepseek" && deps.writerProvider === "deepseek") {
-    return 0.9;
+    return Math.min(1, 0.9 + bump);
   }
-  return resolvePrecisionMode(deps) ? precision : normal;
+  return Math.min(1, (resolvePrecisionMode(deps) ? precision : normal) + bump);
 }
 
 /**
@@ -1240,6 +1361,21 @@ async function getCheckerOutcome(
     );
     outcome.result = res.data ?? null;
     outcome.provider = res.provider ?? null;
+    // Malformed/empty JSON is NOT a silent 0 — treat as an unavailable
+    // checker so the candidate defers instead of caching a false failure.
+    const v = outcome.result;
+    if (
+      !v ||
+      (v.exact_entity_match === undefined &&
+        v.exact_event_match === undefined &&
+        v.matches_resolution_criteria === undefined)
+    ) {
+      console.log(
+        `[checker-zero] market=${market.address} provider=${outcome.provider ?? "?"} reason=malformed_or_empty_json`,
+      );
+      outcome.unavailable = true;
+      outcome.result = null;
+    }
   } catch (e) {
     if (e instanceof CheckerUnavailableError) outcome.unavailable = true;
   }
@@ -1265,7 +1401,7 @@ async function consolidatedGate(
   ) => boolean,
 ): Promise<boolean> {
   let provider: string | null = null;
-  return gateCached<ConsolidatedCheckResult>(
+  const pass = await gateCached<ConsolidatedCheckResult>(
     deps,
     prefix,
     fcKey(market, candidate),
@@ -1282,6 +1418,23 @@ async function consolidatedGate(
       return o.result;
     },
   );
+  // Log + preserve the exact reason a real checker verdict scored a gate 0.
+  if (!pass && deps.consolidatedCheck?.result && !deps.consolidatedCheck.checkerReason) {
+    const v = deps.consolidatedCheck.result;
+    const reason = v.reason ?? "below_threshold";
+    deps.consolidatedCheck.checkerReason = reason;
+    console.log(
+      `[checker-zero] market=${market.address} provider=${provider ?? deps.consolidatedCheck.provider ?? "?"} ` +
+        `reason=${reason} scores=${JSON.stringify({
+          subj: [v.exact_entity_match, v.exact_event_match],
+          crit: v.matches_resolution_criteria,
+          dup: [v.adds_new_fact, v.likely_duplicate],
+          val: [v.adds_material_value, v.expected_verdict],
+          conf: v.confidence,
+        })}`,
+    );
+  }
+  return pass;
 }
 
 function buildConsolidatedCheckPrompt(
@@ -1300,6 +1453,8 @@ function buildConsolidatedCheckPrompt(
           .map((n) => `- ${n.slice(0, 400)}`)
           .join("\n")}`
       : "KNOWN NOTES ON THIS MARKET: (none)",
+    `IMPORTANT FOR OPEN MARKETS BEFORE RESOLUTION: A fresh, dated official update, quantitative measurement, monitoring notice (e.g. USGS tiltmeter reading, central bank data, official TSO demand), or NEW procedural step (committee referral, vote scheduled, bill status "Beschlossen", filing, new reading) from the exact named authority about the exact named subject IS a valid, high-value leading fact (exact_entity_match=true, exact_event_match=true, matches_resolution_criteria >= 0.85, adds_new_fact=true, likely_duplicate=false, adds_material_value=true, expected_verdict="paid") even before the final resolution event occurs.`,
+    `A NEW procedural step (committee vote, plenary referral, new reading, new dated measurement/status update) is NOT a duplicate of earlier background context (adds_new_fact=true, likely_duplicate=false).`,
     `Evaluate ALL checks below in ONE JSON response.`,
     `1) exact_entity_match / exact_event_match: does the candidate prove the EXACT entity named by the market AND the EXACT event/document/bill/vote/version/date the question asks about? Any different vote, scrutin, bill, milestone, version, or date counts as false.`,
     `2) matches_resolution_criteria: 0.0-1.0 — how directly does this fact bear on the exact resolution criteria?`,
@@ -1634,9 +1789,9 @@ export async function runFactChecks(
   }
 
   // Trusted-news extra bar: a non-primary wire/national outlet clears the
-  // deterministic source gate ONLY when the checker is >=0.90 certain on
+  // deterministic source gate ONLY when the checker is >=0.85 certain on
   // resolution-criteria match AND overall confidence, and the note cites
-  // the outlet itself (same bar as the DeepSeek self-check).
+  // the outlet itself.
   if (trustedNewsMode) {
     const cited = noteCitesOutlet(candidate);
     const tnPass =
@@ -1646,13 +1801,13 @@ export async function runFactChecks(
         "tnws",
         market,
         candidate,
-        0.9,
-        0.9,
+        0.85,
+        0.85,
         (v) =>
           typeof v.matches_resolution_criteria === "number" &&
-          v.matches_resolution_criteria >= 0.9 &&
+          v.matches_resolution_criteria >= 0.85 &&
           typeof v.confidence === "number" &&
-          v.confidence >= 0.9,
+          v.confidence >= 0.85,
       ));
     if (!tnPass) failed.push("isOfficialPrimarySource");
   }
@@ -1675,6 +1830,9 @@ export async function runFactChecks(
   };
   if (deps.consolidatedCheck?.provider) {
     result.checkerProvider = deps.consolidatedCheck.provider;
+  }
+  if (deps.consolidatedCheck?.checkerReason) {
+    result.checkerReason = deps.consolidatedCheck.checkerReason;
   }
   return result;
 }

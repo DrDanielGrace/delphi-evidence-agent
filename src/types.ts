@@ -159,6 +159,8 @@ export interface EvidenceCandidate {
   sourceType?: string;
   /** ISO language of the primary source document (learn-loop key). */
   sourceLanguage?: string;
+  /** Post-publication update stamp (Last-Modified/dateModified, ISO UTC). */
+  updatedAtUtc?: string | null;
 }
 
 export interface OfficialApiResult {

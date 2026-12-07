@@ -21,6 +21,7 @@ import {
   handleReleaseRaceTrigger,
   runResearchCycle,
   updateStrikeCount,
+  watchdogStuckCandidates,
   type ResearchDeps,
 } from "./pipeline/researcher.js";
 import {
@@ -90,6 +91,65 @@ const recentHostRecoveries: RecoveredHost[] = [];
 
 export function isPaused(db: DelphiDb): boolean {
   return db.getState("paused") === "1";
+}
+
+// ---------------------------------------------------------------------------
+// Self-reporting alerts — the miner flags its own failure modes to Telegram:
+// (1) one gate killing >60% of the last hour's candidates (2h cooldown per
+// gate), (2) zero submissions in 3h while candidates keep being produced
+// (3h cooldown). Both dedupe via bot_state timestamps.
+// ---------------------------------------------------------------------------
+
+export async function runSelfReportingAlerts(
+  deps: Pick<SchedulerDeps, "db" | "telegram">,
+  nowMs = Date.now(),
+): Promise<{ gateAlerts: string[]; dryAlert: boolean }> {
+  const gateAlerts: string[] = [];
+  let dryAlert = false;
+
+  // 1. Single-gate kill dominance in the last hour.
+  const since1h = new Date(nowMs - 3600e3).toISOString();
+  const total1h = deps.db.candidatesSince(since1h);
+  if (total1h >= 5) {
+    for (const g of deps.db.gateKillBreakdown(since1h)) {
+      if (g.kills / total1h <= 0.6) continue;
+      const key = `self_report_gate_${g.gate}`;
+      const alerted = deps.db.getState(key);
+      if (alerted && nowMs - Date.parse(alerted) <= 2 * 3600e3) continue;
+      deps.db.setState(key, new Date(nowMs).toISOString());
+      gateAlerts.push(g.gate);
+      await deps.telegram
+        .sendUrgent(
+          `⚠️ <b>Gate ${g.gate}</b> killed ${g.kills}/${total1h} ` +
+            `candidates in the last hour — check the block reasons.`,
+        )
+        .catch(() => false);
+    }
+  }
+
+  // 2. Dry spell: no submissions in 3h while candidates still arrive.
+  const since3h = new Date(nowMs - 3 * 3600e3).toISOString();
+  if (
+    deps.db.submissionsSince(since3h) === 0 &&
+    deps.db.candidatesSince(since3h) >= 5 &&
+    !isPaused(deps.db) &&
+    deps.db.getState("auto_submit_paused") !== "1"
+  ) {
+    const alerted = deps.db.getState("self_report_dry_3h");
+    if (!alerted || nowMs - Date.parse(alerted) > 3 * 3600e3) {
+      deps.db.setState("self_report_dry_3h", new Date(nowMs).toISOString());
+      dryAlert = true;
+      await deps.telegram
+        .sendUrgent(
+          `🧯 <b>Dry spell</b> — 0 submissions in the last 3h but ` +
+            `${deps.db.candidatesSince(since3h)} candidates were produced. ` +
+            `Check gates/checker status.`,
+        )
+        .catch(() => false);
+    }
+  }
+
+  return { gateAlerts, dryAlert };
 }
 
 // ---------------------------------------------------------------------------
@@ -856,6 +916,22 @@ export function startScheduler(deps: SchedulerDeps): () => void {
         }
       }
     }
+    if (deps.cfg.aggressiveSniperEnabled !== false) {
+      // Brand-new-market sniper: ANY open market listed within the last
+      // 30 min with zero of our submissions gets a priority-100 research
+      // pass — across all categories, on EVERY poll (not only when
+      // res.newMarkets is non-empty).
+      for (const r of res.rankedOpenMarkets) {
+        const listedMs = Date.parse(r.market.listedAt ?? "");
+        if (
+          Number.isFinite(listedMs) &&
+          Date.now() - listedMs <= 30 * 60_000 &&
+          deps.db.totalSubmissionsOnMarket(r.market.address) === 0
+        ) {
+          enqueue(r, 100, "new_market_30m");
+        }
+      }
+    }
     if (res.newlySettledMarkets.length) {
       await processNewlySettledMarkets(deps, res.newlySettledMarkets);
     }
@@ -1060,6 +1136,21 @@ export function startScheduler(deps: SchedulerDeps): () => void {
       new Set(latestRanked.map((r) => r.market.address)),
     );
     deps.db.prunePrewrittenDrafts(new Date().toISOString());
+
+    // Stuck-state watchdog: requeue >10-min awaiting_checker/drafting rows
+    // once, drop them to `stale` on the second pass.
+    await watchdogStuckCandidates(deps).catch(() => ({
+      requeued: 0,
+      promoted: 0,
+      dropped: 0,
+    }));
+
+    // Self-reporting: >60% single-gate kill in 1h / 0 submits in 3h with
+    // candidates — deduped Telegram alerts.
+    await runSelfReportingAlerts(deps).catch(() => ({
+      gateAlerts: [] as string[],
+      dryAlert: false,
+    }));
 
     await deps.telegram.flushBatch();
   };

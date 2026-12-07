@@ -227,7 +227,155 @@ function matchGridTso(m: CompetitionMarket): TsoKind | null {
 
 const ELEXON_FORECAST_URL =
   "https://data.elexon.co.uk/bmrs/api/v1/forecast/demand/day-ahead?format=json";
-const CAISO_DEMAND_URL = "https://www.caiso.com/outlook/SP/demand.csv";
+const ELEXON_OUTTURN_URL =
+  "https://data.elexon.co.uk/bmrs/api/v1/demand/outturn?format=json";
+const ELEXON_OUTTURN_SUMMARY_URL =
+  "https://data.elexon.co.uk/bmrs/api/v1/demand/outturn/summary?format=json";
+const CAISO_DEMAND_URL = "https://www.caiso.com/outlook/current/demand.csv";
+const CAISO_NETDEMAND_URL =
+  "https://www.caiso.com/outlook/current/netdemand.csv";
+
+/**
+ * Fetcher-error firewall: any text matching this is an internal failure
+ * (exception, HTTP 4xx/5xx, stack trace) — NEVER evidence. Such results are
+ * dropped before extraction, drafting, or submission.
+ */
+const FETCHER_ERROR_RE =
+  /\b(?:fetcher\s+error|is\s+not\s+iterable|http\s+(?:4\d\d|5\d\d)\b|typeerror:|referenceerror:|syntaxerror:|econnrefused|etimedout|stack\s*trace|cannot\s+read\s+propert|\bat\s+\S+\.(?:ts|js):\d+|\bat\s+\S+\s*\([^)]*\.(?:ts|js):\d+)/i;
+
+export function isFetcherErrorText(text: string | null | undefined): boolean {
+  return !!text && FETCHER_ERROR_RE.test(text);
+}
+
+/**
+ * Elexon BMRS returns `{ metadata, data: [...] }` on the JSON endpoints and
+ * a bare array on /demand/outturn/summary — handle both. Demand lives under
+ * different keys per endpoint (nationalDemand, initialDemandOutturn, demand,
+ * transmissionSystemDemand, initialTransmissionSystemDemandOutturn).
+ */
+export function extractElexonRows(
+  payload: unknown,
+): { at: string; mw: number; published?: string }[] {
+  const arr = Array.isArray(payload)
+    ? payload
+    : Array.isArray((payload as { data?: unknown[] } | null)?.data)
+      ? ((payload as { data: unknown[] }).data as unknown[])
+      : [];
+  const rows: { at: string; mw: number; published?: string }[] = [];
+  for (const r of arr) {
+    const o = r as Record<string, unknown> | null;
+    if (!o || typeof o !== "object") continue;
+    const mw = [
+      o.nationalDemand,
+      o.initialDemandOutturn,
+      o.demand,
+      o.transmissionSystemDemand,
+      o.initialTransmissionSystemDemandOutturn,
+    ].find((n): n is number => typeof n === "number" && Number.isFinite(n) && n > 100);
+    const at = typeof o.startTime === "string" ? o.startTime : null;
+    if (mw === undefined || !at || !Number.isFinite(Date.parse(at))) continue;
+    rows.push({
+      at,
+      mw,
+      published: typeof o.publishTime === "string" ? o.publishTime : undefined,
+    });
+  }
+  return rows;
+}
+
+/**
+ * America/Los_Angeles UTC offset (ms) at a UTC instant: what the LA wall
+ * clock shows minus UTC — e.g. -8h in winter, -7h in summer.
+ */
+function laOffsetMs(utcMs: number): number {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-US", {
+      timeZone: "America/Los_Angeles",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    })
+      .formatToParts(new Date(utcMs))
+      .filter((p) => p.type !== "literal")
+      .map((p) => [p.type, p.value]),
+  );
+  const wallAsUtc = Date.UTC(
+    Number(parts.year),
+    Number(parts.month) - 1,
+    Number(parts.day),
+    Number(parts.hour) % 24,
+    Number(parts.minute),
+    Number(parts.second),
+  );
+  return wallAsUtc - utcMs;
+}
+
+/** True when the "CSV" is actually an HTML error page (404 etc.). */
+export function validateCaisoCsv(csv: string): boolean {
+  if (/<html|<!doctype|<head|<body/i.test(csv.slice(0, 2000))) return false;
+  const head = csv.split("\n", 2)[0] ?? "";
+  return /,/.test(head) && /\d|time/i.test(head);
+}
+
+/**
+ * CAISO outlook CSVs are Pacific-time `HH:MM` rows (or ISO timestamps) with
+ * named demand columns. Prefer `Current demand`, then `Hour ahead forecast`,
+ * then `Day ahead forecast`; only finite MW > 100 counts.
+ */
+export function parseCaisoCsvRows(
+  csv: string,
+): { at: string; mw: number }[] {
+  const lines = csv.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (lines.length < 2) return [];
+  const header = lines[0]!.split(",").map((h) => h.trim().toLowerCase());
+  // Preference order per row: Current demand > Hour ahead > Day ahead.
+  const prefCols = [
+    header.findIndex((h) => /^current demand$/.test(h)),
+    header.findIndex((h) => /hour ahead forecast/.test(h)),
+    header.findIndex((h) => /day ahead forecast/.test(h)),
+  ].filter((i) => i >= 0);
+  if (prefCols.length === 0) return [];
+  // Today's date in America/Los_Angeles for HH:MM rows.
+  const laDate = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Los_Angeles",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+  const rows: { at: string; mw: number }[] = [];
+  for (const line of lines.slice(1)) {
+    const cols = line.split(",");
+    let mw = NaN;
+    for (const idx of prefCols) {
+      const v = Number((cols[idx] ?? "").trim());
+      if (Number.isFinite(v) && v > 100) {
+        mw = v;
+        break;
+      }
+    }
+    if (!Number.isFinite(mw)) continue;
+    const t = (cols[0] ?? "").trim();
+    let at: string | null = null;
+    if (Number.isFinite(Date.parse(t))) {
+      at = new Date(Date.parse(t)).toISOString();
+    } else if (/^\d{1,2}:\d{2}$/.test(t)) {
+      // HH:MM Pacific -> UTC ISO on today's LA date (DST-safe: resolve the
+      // offset at the guessed instant, then re-resolve once for boundary
+      // cases).
+      const guessUtc = Date.parse(`${laDate}T${t.padStart(5, "0")}:00Z`);
+      const off1 = laOffsetMs(guessUtc);
+      const off2 = laOffsetMs(guessUtc - off1);
+      at = new Date(guessUtc - off2).toISOString();
+    }
+    if (!at) continue;
+    rows.push({ at, mw });
+  }
+  return rows;
+}
 
 /**
  * Official TSO JSON/CSV fetcher. Extracts MW demand readings vs the market
@@ -250,14 +398,22 @@ export async function fetchOfficialGridTso(
 
   if (kind === "elexon") {
     sourceUrl = ELEXON_FORECAST_URL;
-    title = "Elexon BMRS day-ahead national demand (MW)";
+    title = "Elexon BMRS national demand (MW)";
     publisher = "Elexon BMRS";
-    const data = await getJson<
-      { startTime?: string; publishTime?: string; demand?: number }[]
-    >(sourceUrl);
-    for (const r of data ?? []) {
-      if (typeof r.demand !== "number" || !r.startTime) continue;
-      rows.push({ at: r.startTime, mw: r.demand, published: r.publishTime });
+    // Live BMRS shape is { metadata, data: [...] }; fall back through the
+    // official alternates when the primary yields no valid rows.
+    for (const url of [
+      ELEXON_FORECAST_URL,
+      ELEXON_OUTTURN_URL,
+      ELEXON_OUTTURN_SUMMARY_URL,
+    ]) {
+      const payload = await getJson<unknown>(url).catch(() => null);
+      const parsed = extractElexonRows(payload);
+      if (parsed.length) {
+        sourceUrl = url;
+        rows.push(...parsed);
+        break;
+      }
     }
     const pubs = rows.map((r) => r.published).filter((p): p is string => !!p);
     if (pubs.length) sourceUpdatedAtUtc = pubs.sort().at(-1);
@@ -280,38 +436,32 @@ export async function fetchOfficialGridTso(
     }
     if (rows.length) sourceUpdatedAtUtc = rows.map((r) => r.at).sort().at(-1);
   } else {
-    sourceUrl = CAISO_DEMAND_URL;
-    title = "CAISO SP demand outlook (MW)";
+    title = "CAISO demand outlook (MW)";
     publisher = "California ISO";
-    const csv = await getText(sourceUrl);
-    for (const line of csv.split("\n").slice(1)) {
-      const cols = line.split(",");
-      if (cols.length < 2) continue;
-      const ms = Date.parse(cols[0]!.trim());
-      if (!Number.isFinite(ms)) continue;
-      const at = new Date(ms).toISOString();
-      const mw = cols
-        .slice(1)
-        .map((c) => Number(c.trim()))
-        .find((n) => Number.isFinite(n) && n > 100);
-      if (mw === undefined) continue;
-      rows.push({ at, mw });
+    sourceUrl = CAISO_DEMAND_URL;
+    // Live outlook CSV: /outlook/current/demand.csv primary, the official
+    // /outlook/current/netdemand.csv alternate when the primary 404s or
+    // serves an HTML error page.
+    for (const url of [CAISO_DEMAND_URL, CAISO_NETDEMAND_URL]) {
+      const csv = await getText(url).catch(() => "");
+      if (!csv || !validateCaisoCsv(csv)) continue;
+      const parsed = parseCaisoCsvRows(csv);
+      if (parsed.length) {
+        sourceUrl = url;
+        rows.push(...parsed);
+        break;
+      }
     }
     if (rows.length) sourceUpdatedAtUtc = rows.map((r) => r.at).sort().at(-1);
   }
 
+  // Fetcher-error firewall: a dead endpoint or unparseable payload returns
+  // NOTHING — never a "Fetcher error:" summary that could reach a note.
   if (!rows.length) {
-    return [
-      {
-        fetcher: "grid-tso",
-        title: `${title} — no rows parsed`,
-        summary: `Fetcher error: no MW readings parsed from ${sourceUrl}`,
-        sourceUrl,
-        publisher,
-        retrievedAtUtc: new Date().toISOString(),
-        contextOnly: true,
-      },
-    ];
+    console.log(
+      `[fetcher-error] grid-tso-${kind}: no MW readings parsed from ${sourceUrl}`,
+    );
+    return [];
   }
 
   rows.sort((a, b) => a.at.localeCompare(b.at));
@@ -428,16 +578,21 @@ export async function fetchOfficialEvidence(
     if (f.needsDeps && !deps) continue;
     try {
       const results = await f.run(m, params, artifactsDir, deps);
-      out.push(...results);
+      // Firewall: fetcher-error text (exceptions, HTTP 4xx/5xx, stack
+      // traces) is NEVER evidence — drop it before extraction/drafting.
+      for (const r of results) {
+        if (isFetcherErrorText(r.summary) || isFetcherErrorText(r.title)) {
+          console.log(
+            `[fetcher-error] ${f.name}: dropped error-text result`,
+          );
+          continue;
+        }
+        out.push(r);
+      }
     } catch (err) {
-      out.push({
-        fetcher: f.name,
-        title: `${f.name} fetch failed`,
-        summary: `Fetcher error: ${err instanceof Error ? err.message : String(err)}`,
-        sourceUrl: "",
-        publisher: "",
-        retrievedAtUtc: new Date().toISOString(),
-      });
+      console.log(
+        `[fetcher-error] ${f.name}: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
   }
   return out;

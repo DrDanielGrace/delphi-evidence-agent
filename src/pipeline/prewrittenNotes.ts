@@ -18,8 +18,18 @@ import { checkNeutralWording } from "../utils/sanitize.js";
 const clip = (s: string, n: number): string =>
   s.length <= n ? s : s.slice(0, n);
 
-/** Prepare drafts only when the release lands within this lookahead. */
-const PREWRITE_LOOKAHEAD_MS = 6 * 60 * 60 * 1000;
+/** Prepare drafts only when the scheduled event lands within this lookahead. */
+const PREWRITE_LOOKAHEAD_MS = 24 * 60 * 60 * 1000;
+
+/** Scheduled-event market types that get 24h pre-built yes/no drafts. */
+const SCHEDULED_EVENT_TYPES = new Set([
+  "vote",
+  "central_bank",
+  "court_hearing",
+  "stats_release",
+  "decision",
+  "official_release",
+]);
 
 const PLACEHOLDER_RE = /\{\{[^}]*\}\}/;
 
@@ -32,6 +42,8 @@ export interface ReleaseDraftContext {
   snipeMode?: string;
   scheduledUtc: string;
   officialUrl: string | null;
+  /** classifyEvent bucket — scheduled-event types pre-build drafts 24h out. */
+  eventType?: string | null;
 }
 
 function draftText(
@@ -58,7 +70,14 @@ export function preparePrewrittenDraftsForMarket(
   db: Pick<DelphiDb, "upsertPrewrittenDraft">,
   nowMs = Date.now(),
 ): number {
-  if (releaseEntry.snipeMode !== "release") return 0;
+  // Scheduled-event types (votes, central-bank, hearings, stats releases,
+  // decisions, official releases) pre-build drafts up to 24h out; a bare
+  // "release" snipe entry also qualifies.
+  const isScheduledEvent =
+    releaseEntry.snipeMode === "release" ||
+    (releaseEntry.eventType != null &&
+      SCHEDULED_EVENT_TYPES.has(releaseEntry.eventType));
+  if (!isScheduledEvent) return 0;
   if (!releaseEntry.officialUrl || !/^https?:\/\//i.test(releaseEntry.officialUrl)) {
     return 0;
   }

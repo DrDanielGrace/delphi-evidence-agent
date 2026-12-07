@@ -286,7 +286,8 @@ describe("free-search-first", () => {
       const res = await searchWeb("free-q-2", db, cfg, { allowPaidSearch: true });
       expect(res[0]?.source).toBe("serper");
       const sx = db.searxngStatsSince("1970-01-01T00:00:00.000Z");
-      expect(sx.empty).toBe(1);
+      // First pass empty + one reworded retry also empty = 2 empty logs.
+      expect(sx.empty).toBe(2);
       expect(db.serviceCountSince("serper", "1970-01-01T00:00:00.000Z")).toBe(1);
     } finally {
       vi.unstubAllGlobals();
@@ -317,7 +318,8 @@ describe("free-search-first", () => {
       const res = await searchWeb("free-q-3", db, cfg, { allowPaidSearch: true });
       expect(res[0]?.source).toBe("serper");
       const sx = db.searxngStatsSince("1970-01-01T00:00:00.000Z");
-      expect(sx.errors).toBe(1);
+      // Error + one reworded retry also erroring = 2 error logs.
+      expect(sx.errors).toBe(2);
     } finally {
       vi.unstubAllGlobals();
       db.close();

@@ -161,6 +161,18 @@ function secondLevelDomain(host: string): string {
   return prev;
 }
 
+/** Full registrable domain ("news.err.ee" -> "err.ee", "x.acme.co.uk" -> "acme.co.uk"). */
+function registrableDomain(host: string): string {
+  const parts = host.replace(/^www\./, "").toLowerCase().split(".");
+  if (parts.length <= 2) return parts.join(".");
+  const last = parts[parts.length - 1]!;
+  const prev = parts[parts.length - 2]!;
+  if (last.length === 2 && COMPOUND_TLD_2.has(prev) && parts.length >= 3) {
+    return parts.slice(-3).join(".");
+  }
+  return parts.slice(-2).join(".");
+}
+
 /** News/social/aggregator second-level domains — never market organizers. */
 const ORGANIZER_SLD_BLOCK = new Set([
   "reuters", "apnews", "bloomberg", "bbc", "cnn", "nytimes", "wsj", "ft",
@@ -253,8 +265,15 @@ export function isOfficialPrimaryDomain(
     return market ? githubAllowedForMarket(url, host, market) : false;
   }
   if (market) {
-    for (const d of marketListedDomains(market)) {
+    const listed = marketListedDomains(market);
+    for (const d of listed) {
       if (host === d || host.endsWith(`.${d}`)) return true;
+    }
+    // Registrable-domain equivalence: a market listing `news.err.ee` also
+    // trusts `www.err.ee` — same operator, different host label.
+    const hostReg = registrableDomain(host);
+    for (const d of listed) {
+      if (hostReg && registrableDomain(d) === hostReg) return true;
     }
     // Primary event-organizer domain named by the market question itself —
     // the host's second-level domain must exactly equal a normalized
@@ -280,7 +299,7 @@ export function isOfficialPrimaryDomain(
 // ---------------------------------------------------------------------------
 
 const TRUSTED_NEWS_RE =
-  /(?:^|\.)(?:reuters\.com|apnews\.com|afp\.com|bloomberg\.com|ft\.com|wsj\.com|nytimes\.com|bbc\.com|bbc\.co\.uk|theguardian\.com|economist\.com|err\.ee|swissinfo\.ch|nzz\.ch|lemonde\.fr|lefigaro\.fr|faz\.net|spiegel\.de|zeit\.de|elpais\.com|valor\.globo\.com|nhk\.or\.jp|nikkei\.com|yna\.co\.kr|yonhapnews\.co\.kr|timesofisrael\.com|haaretz\.com|cbc\.ca|theglobeandmail\.com|abc\.net\.au|kyivindependent\.com|ukrinform\.net|koreaherald\.com|koreajoongangdaily\.joins\.com|chess\.com)$/i;
+  /(?:^|\.)(?:reuters\.com|apnews\.com|afp\.com|bloomberg\.com|ft\.com|wsj\.com|nytimes\.com|bbc\.com|bbc\.co\.uk|theguardian\.com|economist\.com|err\.ee|orf\.at|srf\.ch|swissinfo\.ch|nzz\.ch|lemonde\.fr|lefigaro\.fr|faz\.net|spiegel\.de|zeit\.de|tagesschau\.de|ard\.de|zdf\.de|dw\.com|elpais\.com|rtve\.es|valor\.globo\.com|nhk\.or\.jp|nikkei\.com|yna\.co\.kr|yonhapnews\.co\.kr|kbs\.co\.kr|kyodonews\.net|jiji\.com|timesofisrael\.com|haaretz\.com|kan\.org\.il|cbc\.ca|theglobeandmail\.com|canadianpressnews\.ca|thecanadianpress\.com|abc\.net\.au|kyivindependent\.com|ukrinform\.net|koreaherald\.com|koreajoongangdaily\.joins\.com|chess\.com|yle\.fi|svt\.se|nrk\.no|dr\.dk|france24\.com|rai\.it|nos\.nl|lrt\.lt|lsm\.lv|ansa\.it|efe\.com|lusa\.pt|dpa\.com|apa\.at|tt\.se|ctk\.cz|pap\.pl|bta\.bg|sta\.si|mti\.hu|belga\.be|ritzau\.dk|ntb\.no)$/i;
 
 const UNTRUSTED_HOST_RE =
   /(?:^|\.)(?:blogspot\.com|wordpress\.com|medium\.com|substack\.com|reddit\.com|x\.com|twitter\.com|facebook\.com|youtube\.com|wikipedia\.org|wikimedia\.org|mutualart\.com|artnet\.com|artnet\.news|liquipedia\.net|msn\.com|yahoo\.com|news\.google\.com)$/i;
@@ -502,6 +521,105 @@ async function duckDuckGoSearch(query: string): Promise<SearchResult[]> {
 // Order: SearXNG -> Serper -> Tavily(basic) -> Grounding -> GNews -> DDG.
 // ---------------------------------------------------------------------------
 
+/**
+ * Deterministic query plan — 0ms, 0 LLM calls. Extracts the key entity,
+ * bill/version/document identifiers, official dataSource domains (site:
+ * scopes) and date/year tokens straight from the market, then builds 2–3
+ * sharp English queries plus local/native queries from the recipe plan.
+ */
+export function buildDeterministicQueryPlan(
+  market: CompetitionMarket,
+  lp?: { queries: string[]; sourceLanguage?: string } | null,
+  native?: { hl: string; gl: string; lang?: string } | null,
+  potDropping?: boolean,
+): {
+  keyEntity: string;
+  localLanguage: string;
+  localQueries: string[];
+  englishQueries: string[];
+} {
+  const text = `${market.question} ${market.resolutionCriteria ?? ""}`;
+  // Key entity: the question's leading noun phrase (up to the first verb
+  // phrase or question word boundary), trimmed to ~80 chars.
+  const keyEntity = market.question
+    .replace(/^(will|does|did|is|are|has|have|can)\s+/i, "")
+    .replace(/\?.*$/, "")
+    .slice(0, 80)
+    .trim();
+  // Bill/version/document identifiers from the question itself.
+  const ids = new Set<string>();
+  for (const m of text.matchAll(
+    /\b(?:scrutin|bill|projet\s+de\s+loi|proposal|motion|amendment|docket|case|loi|decree|act|vote|version|v)\s*(?:n[°o]\.?|no\.?|#|:)?\s*(v?\d[\w./-]{0,18})/gi,
+  )) {
+    ids.add(m[1]!);
+  }
+  for (const m of text.matchAll(/\b(v?\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?)\b/g)) {
+    ids.add(m[1]!);
+  }
+  // Official dataSource hosts -> site: scopes (deduped, 2 max).
+  const sites = [...marketListedDomains(market)]
+    .map((d) => `site:${registrableDomain(d)}`)
+    .slice(0, 2);
+  // Date/year tokens keep queries anchored to the right window.
+  const yearToken = (text.match(/\b(20\d{2})\b/) ?? [])[1];
+  const fresh = potDropping
+    ? '"statement" OR "update" OR "schedule" OR "minutes" OR "vote"'
+    : "";
+
+  const englishQueries: string[] = [];
+  const idStr = [...ids].slice(0, 2).join(" ");
+  englishQueries.push(
+    `${keyEntity} ${idStr} ${yearToken ?? ""}`.replace(/\s{2,}/g, " ").trim(),
+  );
+  if (sites.length) {
+    englishQueries.push(
+      `${keyEntity} ${idStr} ${sites[0]}`.replace(/\s{2,}/g, " ").trim(),
+    );
+  }
+  if (fresh) {
+    englishQueries.push(
+      `${keyEntity} ${fresh}`.replace(/\s{2,}/g, " ").trim(),
+    );
+  }
+
+  const localQueries = (lp?.queries ?? []).slice(0, 3);
+  const localLanguage =
+    lp?.sourceLanguage ?? native?.lang ?? "en";
+
+  return {
+    keyEntity,
+    localLanguage,
+    localQueries,
+    englishQueries: englishQueries.filter((q) => q.length > 3).slice(0, 3),
+  };
+}
+
+/**
+ * Retry-rewording for a failed/empty SearXNG query: strips `after:` date
+ * operators, quotes, boolean operators and excess punctuation, keeping the
+ * top 6–8 core terms. `site:` survives only when other words remain — a
+ * bare `site:` retry is pointless.
+ */
+export function rewordQueryForRetry(query: string): string {
+  const withoutAfter = query
+    .replace(/\bafter:\S+/gi, " ")
+    .replace(/\bbefore:\S+/gi, " ");
+  const siteTerms = (withoutAfter.match(/site:\S+/gi) ?? []).map((s) =>
+    s.toLowerCase(),
+  );
+  const core = withoutAfter
+    .replace(/site:\S+/gi, " ")
+    .replace(/["'()\[\]{}]/g, " ")
+    .replace(/\b(?:AND|OR|NOT)\b/g, " ")
+    .replace(/[-+|~*?]/g, " ")
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 3)
+    .slice(0, 8)
+    .join(" ");
+  return core ? `${core}${siteTerms.length ? ` ${siteTerms.join(" ")}` : ""}`.trim() : "";
+}
+
 export async function searchWeb(
   query: string,
   db: DelphiDb,
@@ -556,33 +674,49 @@ export async function searchWeb(
       : query;
 
   let results: SearchResult[] = [];
+  let searxngFailed = false;
 
   // 1. FREE FIRST — self-hosted SearXNG. Every attempt is logged to
   //    api_usage (ok:<n> / empty / err:<reason>) so SearXNG reliability is
   //    visible in providerQuotaSnapshot instead of invisible in a catch.
+  //    An empty/timed-out first pass retries ONCE with a reworded query and
+  //    no time-range clamp before falling back to Serper/SubQ.
   if (cfg.searxngUrl) {
-    try {
-      const raw = await searxngSearch(searchQuery, cfg.searxngUrl, {
-        timeRange,
-      });
-      // Clean/unwrap NOW so a page of redirect-wrapper junk counts as
-      // "empty" and triggers the paid fallback.
-      const cleaned = raw
-        .map((r) => {
-          const clean = cleanResultUrl(r.url);
-          return clean ? { ...r, url: clean } : null;
-        })
-        .filter((r): r is SearchResult => r !== null);
-      if (cleaned.length > 0) {
-        db.recordApiUsage("searxng", { meta: `ok:${cleaned.length}` });
-        results = cleaned;
-      } else {
-        db.recordApiUsage("searxng", { meta: "empty" });
+    const sxUrl = cfg.searxngUrl;
+    const runSearxng = async (
+      q: string,
+      tr: "day" | "week" | undefined,
+      tag: string,
+    ): Promise<void> => {
+      try {
+        const raw = await searxngSearch(q, sxUrl, { timeRange: tr });
+        // Clean/unwrap NOW so a page of redirect-wrapper junk counts as
+        // "empty" and triggers the paid fallback.
+        const cleaned = raw
+          .map((r) => {
+            const clean = cleanResultUrl(r.url);
+            return clean ? { ...r, url: clean } : null;
+          })
+          .filter((r): r is SearchResult => r !== null);
+        if (cleaned.length > 0) {
+          db.recordApiUsage("searxng", { meta: `${tag}ok:${cleaned.length}` });
+          results = cleaned;
+        } else {
+          db.recordApiUsage("searxng", { meta: `${tag}empty` });
+        }
+      } catch (e) {
+        const reason = (e instanceof Error ? e.message : String(e)).slice(0, 60);
+        db.recordApiUsage("searxng", { meta: `${tag}err:${reason}` });
       }
-    } catch (e) {
-      const reason = (e instanceof Error ? e.message : String(e)).slice(0, 60);
-      db.recordApiUsage("searxng", { meta: `err:${reason}` });
+    };
+    await runSearxng(searchQuery, timeRange, "");
+    if (results.length === 0) {
+      const retryQ = rewordQueryForRetry(query);
+      if (retryQ && retryQ !== query) {
+        await runSearxng(retryQ, undefined, "retry_");
+      }
     }
+    searxngFailed = results.length === 0;
   }
 
   // 1b. SubQ web_search_preview — primary mode only, after SearXNG fails,
@@ -595,9 +729,12 @@ export async function searchWeb(
     }
   }
 
-  // 2. Serper — ONLY when SearXNG errored or returned zero usable URLs.
+  // 2. Serper — when SearXNG errored or returned zero usable URLs.
   //    Atomic quota reserve BEFORE the HTTP call: no check-then-call race.
-  if (results.length === 0 && cfg.serperApiKey && allowPaidSearch) {
+  //    A SearXNG outage unlocks Serper even on background sweeps (the
+  //    atomic daily quota still protects the cap).
+  const allowSerper = allowPaidSearch || searxngFailed;
+  if (results.length === 0 && cfg.serperApiKey && allowSerper) {
     const res = db.tryReserveQuota("serper", {
       mode,
       meta: query.slice(0, 120),
@@ -693,8 +830,15 @@ export async function fetchSanitizedPage(
     fetchFn: opts.fetchFn,
   });
   const text = sanitizeScrapedText(page.text);
-  db?.putUrlCache(url, text);
-  return text;
+  // A page published before the market listed but UPDATED inside the
+  // window is fresh evidence — the extractor/candidate carries this stamp
+  // so publishedAfterMarketOpened can honor it.
+  const stamped =
+    page.updatedAtUtc && Number.isFinite(Date.parse(page.updatedAtUtc))
+      ? `[UPDATED_UTC: ${new Date(page.updatedAtUtc).toISOString()}]\n${text}`
+      : text;
+  db?.putUrlCache(url, stamped);
+  return stamped;
 }
 
 /** Free Google News RSS headlines for the hard novelty pre-check (no search quota). */

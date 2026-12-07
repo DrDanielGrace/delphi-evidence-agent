@@ -5,6 +5,23 @@ import type { Browser } from "playwright";
 const UA = "cg-research-miner/1.0 (+https://delphi.fyi)";
 const MAX_TEXT_CHARS = 40_000;
 
+/**
+ * Pull a post-publication update timestamp out of raw HTML: OpenGraph
+ * `article:modified_time` / `og:updated_time` or JSON-LD `dateModified`.
+ */
+function extractModifiedTime(html: string): string | undefined {
+  const og = html.match(
+    /<meta[^>]+(?:property|name)=["'](?:article:modified_time|og:updated_time)["'][^>]+content=["']([^"']+)["']/i,
+  )?.[1] ?? html.match(
+    /<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:article:modified_time|og:updated_time)["']/i,
+  )?.[1];
+  if (og && Number.isFinite(Date.parse(og))) return og;
+  for (const m of html.matchAll(/"dateModified"\s*:\s*"([^"]+)"/g)) {
+    if (Number.isFinite(Date.parse(m[1]!))) return m[1]!;
+  }
+  return undefined;
+}
+
 export interface PageContent {
   url: string;
   finalUrl: string;
@@ -12,6 +29,8 @@ export interface PageContent {
   text: string;
   rendered: "http" | "playwright";
   screenshotPath?: string;
+  /** Last-Modified / article:modified_time / JSON-LD dateModified (ISO UTC). */
+  updatedAtUtc?: string;
 }
 
 export interface FetchPageOpts {
@@ -213,6 +232,7 @@ export async function fetchPageContent(
         signal: AbortSignal.timeout(opts.timeoutMs ?? 15_000),
       });
       const ct = res.headers.get("content-type") ?? "";
+      const lastMod = res.headers.get("last-modified") ?? undefined;
       if (res.ok && !ct.includes("text/html")) {
         const text = await res.text();
         return {
@@ -221,6 +241,7 @@ export async function fetchPageContent(
           contentType: ct,
           text: text.slice(0, MAX_TEXT_CHARS),
           rendered: "http",
+          updatedAtUtc: lastMod,
         };
       }
       if (res.ok) {
@@ -238,6 +259,7 @@ export async function fetchPageContent(
             contentType: ct,
             text: text.slice(0, MAX_TEXT_CHARS),
             rendered: "http",
+            updatedAtUtc: extractModifiedTime(html) ?? lastMod,
           };
         }
         // fall through to playwright

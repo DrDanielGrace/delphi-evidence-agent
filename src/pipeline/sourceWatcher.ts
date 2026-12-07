@@ -200,7 +200,8 @@ export function officialFeedsForUrl(
     );
   }
   if (/(^|\.)caiso\.com$/.test(host)) {
-    add("https://www.caiso.com/outlook/SP/demand.csv", "api");
+    add("https://www.caiso.com/outlook/current/demand.csv", "api");
+    add("https://www.caiso.com/outlook/current/netdemand.csv", "api");
   }
   const gh =
     host === "github.com"

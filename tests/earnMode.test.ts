@@ -612,7 +612,7 @@ describe("organizer domain fallback", () => {
 // ---------------------------------------------------------------------------
 // 7. Trusted-news 0.90+ gate — wires pass at >=0.90, blogs always fail.
 // ---------------------------------------------------------------------------
-describe("trusted news 0.90+ gate", () => {
+describe("trusted news 0.85+ gate", () => {
   const reutersCand = (over: Record<string, unknown> = {}) => ({
     claim:
       "Reuters reported that the Riigikogu passed bill 123 with 58 votes in favour",
@@ -638,8 +638,8 @@ describe("trusted news 0.90+ gate", () => {
     expect(res.pass).toBe(true);
   });
 
-  it("the same outlet FAILS at 0.85 (below the 0.90 trusted-news bar)", async () => {
-    const res = await runFactChecks(
+  it("the same outlet PASSES at 0.85 (the trusted-news bar) but FAILS at 0.80", async () => {
+    const at85 = await runFactChecks(
       {
         db: new DelphiDb(":memory:"),
         router: checkRouter({
@@ -652,8 +652,22 @@ describe("trusted news 0.90+ gate", () => {
       riigikoguMarket(),
       reutersCand(),
     );
-    expect(res.pass).toBe(false);
-    expect(res.failed).toContain("isOfficialPrimarySource");
+    expect(at85.pass).toBe(true);
+    const at80 = await runFactChecks(
+      {
+        db: new DelphiDb(":memory:"),
+        router: checkRouter({
+          ...ALL_PASS_CHECK,
+          matches_resolution_criteria: 0.8,
+          confidence: 0.8,
+        }) as never,
+        mainstreamHeadlines: async () => [],
+      },
+      riigikoguMarket(),
+      reutersCand(),
+    );
+    expect(at80.pass).toBe(false);
+    expect(at80.failed).toContain("isOfficialPrimarySource");
   });
 
   it("blogs/forums/aggregators ALWAYS fail, even at 0.99", async () => {

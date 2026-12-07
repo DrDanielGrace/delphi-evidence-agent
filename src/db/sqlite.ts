@@ -1054,8 +1054,8 @@ export class DelphiDb {
     let errors = 0;
     for (const r of rows) {
       const m = r.meta ?? "";
-      if (m.startsWith("ok:")) ok++;
-      else if (m.startsWith("err:")) errors++;
+      if (m.includes("ok:")) ok++;
+      else if (m.includes("err:")) errors++;
       else empty++;
     }
     return {
@@ -1450,6 +1450,147 @@ export class DelphiDb {
       | undefined;
     const usd = row ? Number(row.judgement_remaining) / 1e6 : NaN;
     return Number.isFinite(usd) ? usd : null;
+  }
+
+  /**
+   * Candidates stuck in a pipeline state (awaiting_checker / drafting)
+   * older than `olderThanMs` — the watchdog requeues them once, then drops.
+   */
+  listStuckCandidates(
+    olderThanMs: number,
+    limit = 20,
+    nowMs = Date.now(),
+  ): {
+    id: number;
+    marketAddress: string;
+    claim: string | null;
+    direction: Direction | null;
+    sourceUrl: string | null;
+    sourceType: string | null;
+    note: string | null;
+    status: string;
+    blockReason: string | null;
+    rationale: string | null;
+    createdAt: string;
+  }[] {
+    const cutoffIso = new Date(nowMs - olderThanMs).toISOString();
+    const rows = this.db
+      .prepare(
+        `SELECT id, market_address, claim, direction, source_url, source_type,
+                note, status, block_reason, rationale, created_at
+         FROM candidates
+         WHERE status IN ('awaiting_checker', 'drafting') AND created_at <= ?
+         ORDER BY created_at ASC LIMIT ?`,
+      )
+      .all(cutoffIso, limit) as Record<string, unknown>[];
+    return rows.map((r) => ({
+      id: r.id as number,
+      marketAddress: r.market_address as string,
+      claim: (r.claim as string) ?? null,
+      direction: (r.direction as Direction) ?? null,
+      sourceUrl: (r.source_url as string) ?? null,
+      sourceType: (r.source_type as string) ?? null,
+      note: (r.note as string) ?? null,
+      status: r.status as string,
+      blockReason: (r.block_reason as string) ?? null,
+      rationale: (r.rationale as string) ?? null,
+      createdAt: r.created_at as string,
+    }));
+  }
+
+  /** Duplicate-refund usage in the trailing 24h (verdict = 'duplicate'). */
+  duplicatesInLast24h(nowMs = Date.now()): number {
+    const since = new Date(nowMs - 24 * 3600e3).toISOString();
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM submissions
+         WHERE created_at >= ? AND verdict = 'duplicate'`,
+      )
+      .get(since) as { n: number };
+    return row.n;
+  }
+
+  /**
+   * Latest snapshot instant where odds_yes moved >= 0.01 vs the previous
+   * snapshot on this market (the strict_odds_move freshness bar).
+   */
+  latestOddsMoveAt(marketAddress: string): string | null {
+    const rows = this.db
+      .prepare(
+        `SELECT captured_at, odds_yes FROM market_snapshots
+         WHERE market_address = ? ORDER BY captured_at DESC LIMIT 200`,
+      )
+      .all(marketAddress) as { captured_at: string; odds_yes: number | null }[];
+    for (let i = 0; i + 1 < rows.length; i++) {
+      const cur = rows[i]!.odds_yes;
+      const prev = rows[i + 1]!.odds_yes;
+      if (
+        cur !== null &&
+        prev !== null &&
+        Math.abs(cur - prev) >= 0.01
+      ) {
+        return rows[i]!.captured_at;
+      }
+    }
+    return null;
+  }
+
+  /** Open evidence markets that already carry >=1 submission row. */
+  openMarketsWithNotes(): { withNotes: number; openMarkets: number } {
+    const row = this.db
+      .prepare(
+        `SELECT
+           COUNT(*) AS open,
+           SUM(CASE WHEN EXISTS (
+             SELECT 1 FROM submissions s
+             WHERE s.market_address = m.address
+           ) THEN 1 ELSE 0 END) AS with_notes
+         FROM markets m WHERE m.status = 'open' AND m.evidence_open = 1`,
+      )
+      .get() as { open: number; with_notes: number | null };
+    return { withNotes: row.with_notes ?? 0, openMarkets: row.open };
+  }
+
+  /** Gate-kill breakdown over recent candidates — self-reporting alerts. */
+  gateKillBreakdown(sinceIso: string): { gate: string; kills: number }[] {
+    // block_reason is a comma-joined list of failed gates ("a,b,c") — split
+    // and count each individual gate so a gate killing 35% solo + 35% in
+    // combos correctly reports 70% (self-reporting >60% threshold).
+    const rows = this.db
+      .prepare(
+        `SELECT block_reason FROM candidates
+         WHERE created_at >= ? AND block_reason IS NOT NULL AND block_reason != ''`,
+      )
+      .all(sinceIso) as { block_reason: string }[];
+    const counts = new Map<string, number>();
+    for (const r of rows) {
+      for (const g of r.block_reason.split(",")) {
+        // Strip per-occurrence detail ("awaiting_checker:<iso>") so the
+        // same gate aggregates instead of fragmenting into unique keys.
+        const gate = g.trim().split(":")[0]!.trim();
+        if (!gate) continue;
+        counts.set(gate, (counts.get(gate) ?? 0) + 1);
+      }
+    }
+    return [...counts.entries()]
+      .map(([gate, kills]) => ({ gate, kills }))
+      .sort((a, b) => b.kills - a.kills);
+  }
+
+  /** Candidates created since `sinceIso` (self-reporting thresholds). */
+  candidatesSince(sinceIso: string): number {
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS n FROM candidates WHERE created_at >= ?")
+      .get(sinceIso) as { n: number };
+    return row.n;
+  }
+
+  /** Submissions created since `sinceIso` (self-reporting thresholds). */
+  submissionsSince(sinceIso: string): number {
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS n FROM submissions WHERE created_at >= ?")
+      .get(sinceIso) as { n: number };
+    return row.n;
   }
 
   /** Sweep-summary counts of candidates created since `sinceIso`. */
@@ -2730,13 +2871,14 @@ export class DelphiDb {
     windowBeforeMin: number;
     windowStartUtc: string | null;
     snipeMode: string;
+    eventType: string | null;
     resultsOnly: boolean;
     cutoffUtc: string | null;
     officialUrl: string | null;
   } | null {
     const r = this.db
       .prepare(
-        `SELECT scheduled_utc, window_before_min, window_start_utc, snipe_mode, results_only, cutoff_utc, official_url
+        `SELECT scheduled_utc, window_before_min, window_start_utc, snipe_mode, results_only, cutoff_utc, official_url, event_type
          FROM release_calendar WHERE market_address = ?`,
       )
       .get(marketAddress) as
@@ -2748,6 +2890,7 @@ export class DelphiDb {
           results_only: number | null;
           cutoff_utc: string | null;
           official_url: string | null;
+          event_type: string | null;
         }
       | undefined;
     if (!r) return null;
@@ -2756,6 +2899,7 @@ export class DelphiDb {
       windowBeforeMin: r.window_before_min ?? 15,
       windowStartUtc: r.window_start_utc ?? null,
       snipeMode: r.snipe_mode ?? "release",
+      eventType: r.event_type ?? null,
       resultsOnly: r.results_only === 1,
       cutoffUtc: r.cutoff_utc ?? null,
       officialUrl: r.official_url ?? null,
