@@ -608,7 +608,8 @@ describe("3-market-type dry-run pipeline proof", () => {
       },
       [release.address]: {
         claim:
-          "Kubernetes v1.35.0 was published on kubernetes.io on December 7, 2026",
+          `Kubernetes v1.35.0 was published on kubernetes.io — index entry ` +
+          `"v1.35.0 ${freshFact.slice(0, 10)}"`,
         dateUtc: freshFact,
         direction: "yes",
         sourceUrl: "https://kubernetes.io/releases/fresh-record",
@@ -621,6 +622,18 @@ describe("3-market-type dry-run pipeline proof", () => {
       `This directly addresses the resolution criteria named in the market question.`;
 
     const router = {
+      generateGateJson: vi.fn(async (_p: string, o?: { label?: string }) => {
+        if (o?.label === "fact_check_criteria") {
+          return { data: { matches_resolution_criteria: 0.9 }, provider: "gemini_lite" };
+        }
+        if (o?.label === "exact_subject") {
+          return { data: { exact_entity_match: true, exact_event_match: true, confidence: 0.95 }, provider: "gemini_lite" };
+        }
+        if (o?.label === "minimum_value") {
+          return { data: { adds_material_value: true, expected_verdict: "paid", confidence: 0.95 }, provider: "gemini_lite" };
+        }
+        return { data: { adds_new_fact: true, likely_duplicate: false, confidence: 0.95 }, provider: "gemini_lite" };
+      }),
       generateReaderJson: vi.fn(async (prompt: string, o?: { label?: string }) => {
         if (o?.label === "fact_check_criteria") {
           return { data: { matches_resolution_criteria: 0.9 }, provider: "gemini_lite" };

@@ -51,6 +51,12 @@ export function extractKeyTerms(note: string): string[] {
 const CHROME_LINE_RE =
   /^\s*(skip to content|navigation menu|toggle navigation|sign in|sign up|products|developers|businesses|resources|pricing|search|repository navigation|code|issues|pull requests|actions|projects|security|insights|edit file|raw|blame|history|footer|home|menu|close|accept all cookies|reject all cookies|cookie (settings|policy|preferences)|we use cookies|this site uses cookies|privacy policy|terms of service|all rights reserved)\s*[.:|·»]?$/i;
 
+// Inline footer/nav strings that survive line-level chrome stripping when
+// they share a line with real content — stripped before any snippet is
+// pinned as a "Direct quote".
+const INLINE_CHROME_RE =
+  /(?:©\s*20\d{2}\s+[A-Z][\w.-]{2,}(?:\s*,?\s*Inc\.?)?|Footer\s+navigation|Manage\s+cookies|Do\s+not\s+share\s+my\s+personal(?:\s+information)?|Skip\s+to\s+content(?:\s+Navigation\s+Menu)?|Travaux\s+r[ée]cents\s+Vid[ée]os\s+Accueil|Load\s+more|all\s+rights\s+reserved)/giu;
+
 /**
  * Extract a ~240-char judge-verifiable snippet from fetched page text:
  * strip navigation chrome, center on the first keyTerm hit, else take the
@@ -66,6 +72,7 @@ export function extractCleanSnippet(
     .map((l) => l.trim())
     .filter((l) => l.length > 0 && !CHROME_LINE_RE.test(l))
     .join(" ")
+    .replace(INLINE_CHROME_RE, " ")
     .replace(/\s+/g, " ")
     .trim();
   if (cleaned.length < 40) return undefined;

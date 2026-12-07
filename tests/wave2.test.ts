@@ -174,6 +174,18 @@ describe("H6 speed", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const router = {
+      generateGateJson: vi.fn(async (_p: string, o?: { label?: string }) => {
+        if (o?.label === "fact_check_criteria") {
+          return { data: { matches_resolution_criteria: 0.9 }, provider: "gemini_lite" };
+        }
+        if (o?.label === "exact_subject") {
+          return { data: { exact_entity_match: true, exact_event_match: true, confidence: 0.95 }, provider: "gemini_lite" };
+        }
+        if (o?.label === "minimum_value") {
+          return { data: { adds_material_value: true, expected_verdict: "paid", confidence: 0.95 }, provider: "gemini_lite" };
+        }
+        return { data: { adds_new_fact: true, likely_duplicate: false, confidence: 0.95 }, provider: "gemini_lite" };
+      }),
       generateReaderJson: vi.fn(
         async (_p: string, o?: { label?: string }) => {
           if (o?.label === "plan") {
@@ -196,7 +208,8 @@ describe("H6 speed", () => {
               candidates: [
                 {
                   claim:
-                    "The Example City Council published the harbor lease decision record on the official site",
+                    `The Example City Council published the harbor lease decision ` +
+                    `record on the official site on ${fresh.slice(0, 10)}`,
                   dateUtc: fresh,
                   direction: "yes",
                   sourceUrl: pageUrl,
@@ -220,9 +233,9 @@ describe("H6 speed", () => {
         data: {
           note:
             "Dated fact: the council published the harbor lease decision " +
-            "record on the official city site. Primary source: official " +
-            "record, published recently. This addresses the resolution " +
-            "criteria named in the market question.",
+            `record on the official city site on ${fresh.slice(0, 10)}. ` +
+            "Primary source: official record, published recently. This " +
+            "addresses the resolution criteria named in the market question.",
           summaryOneLine: "council published record",
         },
         provider: "gemini_lite",
@@ -665,7 +678,8 @@ describe("3-market-type dry-run", () => {
       },
       [release.address]: {
         claim:
-          "Kubernetes v1.35.0 was published on kubernetes.io on December 7, 2026",
+          `Kubernetes v1.35.0 was published on kubernetes.io — index entry ` +
+          `"v1.35.0 ${freshFact.slice(0, 10)}"`,
         dateUtc: freshFact,
         direction: "yes",
         sourceUrl: "https://kubernetes.io/releases/fresh-record",
@@ -678,6 +692,30 @@ describe("3-market-type dry-run", () => {
       `This directly addresses the resolution criteria named in the market question.`;
 
     const router = {
+      generateGateJson: vi.fn(async (_p: string, o?: { label?: string }) => {
+        if (o?.label === "fact_check_criteria") {
+          return {
+            data: { matches_resolution_criteria: 0.9 },
+            provider: "gemini_lite",
+          };
+        }
+        if (o?.label === "exact_subject") {
+          return {
+            data: { exact_entity_match: true, exact_event_match: true, confidence: 0.95 },
+            provider: "gemini_lite",
+          };
+        }
+        if (o?.label === "minimum_value") {
+          return {
+            data: { adds_material_value: true, expected_verdict: "paid", confidence: 0.95 },
+            provider: "gemini_lite",
+          };
+        }
+        return {
+          data: { adds_new_fact: true, likely_duplicate: false, confidence: 0.95 },
+          provider: "gemini_lite",
+        };
+      }),
       generateReaderJson: vi.fn(
         async (prompt: string, o?: { label?: string }) => {
           if (o?.label === "fact_check_criteria") {

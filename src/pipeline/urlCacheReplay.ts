@@ -20,6 +20,7 @@ import { deadMarketBlockReason } from "./researcher.js";
 import {
   checkNeutralWording,
   isNearDuplicateText,
+  trimNoteToSentence,
 } from "../utils/sanitize.js";
 import {
   isOfficialPrimaryDomain,
@@ -364,7 +365,7 @@ export async function replayUrlCache(
         bump("note_writer_failed");
         continue;
       }
-      const noteText = noteRes.note.slice(0, 1500);
+      const noteText = trimNoteToSentence(noteRes.note, 1500);
       const neutral = checkNeutralWording(noteText);
       if (!neutral.safe) {
         neutral.issues.forEach(bump);
@@ -377,6 +378,7 @@ export async function replayUrlCache(
           router: deps.router,
           mainstreamHeadlines: async () => headlineList,
           mode: "background",
+          knownMarketNotes: ownTexts,
         },
         market,
         {

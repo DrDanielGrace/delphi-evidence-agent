@@ -3,21 +3,26 @@ import type { DelphiDb } from "../db/sqlite.js";
 import type { ProviderRouter, QuotaMode } from "../llm/providerRouter.js";
 import { isOfficialPrimaryDomain } from "../sources/search.js";
 import { isNearDuplicateText } from "../utils/sanitize.js";
+import { isPrecisionMode } from "./qualifyMode.js";
 import { createHash } from "node:crypto";
 
 // ---------------------------------------------------------------------------
-// Fact Checks — the ONLY submit gate. Six deterministic/factual binary checks
+// Fact Checks — the ONLY submit gate. Deterministic/factual binary checks
 // replace all AI 1–10 scoring, second opinions, and 8.5/8.0 gates. A
-// candidate submits only when ALL 6 pass; the first failure becomes the
-// block_reason. `contrarian` is a priority hint (NOT a gate) — contrarian
-// facts sort first in the submit queue, confirming facts still submit.
+// candidate submits only when ALL pass; failures land in `failed`.
+// `contrarian` is a priority hint (NOT a gate) — contrarian facts sort
+// first in the submit queue, confirming facts still submit.
 // ---------------------------------------------------------------------------
 
 export type FactCheckName =
   | "publishedAfterMarketOpened"
   | "isOfficialPrimarySource"
   | "hitsResolutionCriteria"
+  | "matchesExactSubject"
+  | "noAbsenceAsProof"
+  | "releaseMarketProof"
   | "notAlreadyKnown"
+  | "passesMinimumValue"
   | "sameDirectionOnly"
   | "notProjectionOrOwnMath"
   | "matchesTargetStatPeriod"
@@ -58,6 +63,50 @@ export interface FactCheckDeps {
    * own-submission near-duplicate guard.
    */
   qualifyMode?: boolean;
+  /**
+   * Precision mode (qualified miner): raises every LLM gate threshold.
+   * Derived from db.qualificationCounts() when not passed explicitly.
+   */
+  precisionMode?: boolean;
+  /** Server-side/public notes already submitted on this market (dup gate). */
+  knownMarketNotes?: string[];
+  /** Fetched dataSource snippets for the duplicate/novelty gate. */
+  dataSourcesSnippets?: string;
+  /**
+   * Injectable exact-subject LLM gate (production: router.generateGateJson
+   * — the strict gemini_lite > groq > openrouter chain, NEVER SubQ/DeepSeek).
+   */
+  checkExactSubject?: (input: {
+    market: CompetitionMarket;
+    candidate: FactCheckCandidate;
+  }) => Promise<{
+    exact_entity_match?: boolean;
+    exact_event_match?: boolean;
+    confidence?: number;
+    reason?: string;
+  } | null>;
+  /** Injectable minimum-value LLM gate. */
+  checkMinimumValue?: (input: {
+    market: CompetitionMarket;
+    candidate: FactCheckCandidate;
+  }) => Promise<{
+    adds_material_value?: boolean;
+    expected_verdict?: string;
+    confidence?: number;
+    reason?: string;
+  } | null>;
+  /** Injectable duplicate/novelty LLM gate. */
+  checkDuplicate?: (input: {
+    market: CompetitionMarket;
+    candidate: FactCheckCandidate;
+    knownNotes: string[];
+    potAlreadyDropped: boolean;
+  }) => Promise<{
+    adds_new_fact?: boolean;
+    likely_duplicate?: boolean;
+    confidence?: number;
+    reason?: string;
+  } | null>;
 }
 
 export interface FactCheckResult {
@@ -285,7 +334,7 @@ export function failsStatPeriodCheck(
 // ---------------------------------------------------------------------------
 
 export const NON_EVENT_RE =
-  /\b(no\s+(?:qualifying\s+)?(?:release|tag|v?\d+\.\d+(?:\.\d+)?)\s+(?:tag\s+)?(?:exists|appears|has\s+been\s+(?:published|created|released)|is\s+listed)|tag\s+not\s+yet\s+created|has\s+not\s+(?:yet\s+)?been\s+(?:created|published|released|tagged)|not\s+yet\s+(?:published|released|tagged|created)|no\s+release\s+tagged|zero\s+open\s+release-?blocker|0\s+open\s+release-?blocker|nothing\s+has\s+changed|remains?\s+unchanged|no\s+new\s+(?:vote|ruling|filing|release|data|update)|still\s+(?:no|awaiting|pending))\b/i;
+  /\b(no\s+(?:qualifying\s+)?(?:release|tag|v?\d+\.\d+(?:\.\d+)?)\s+(?:tag\s+)?(?:exists|appears|has\s+been\s+(?:published|created|released)|is\s+listed)|tag\s+not\s+yet\s+created|has\s+not\s+(?:yet\s+)?been\s+(?:created|published|released|tagged)|not\s+yet\s+(?:published|released|tagged|created)|no\s+release\s+tagged|zero\s+open\s+release-?blocker|0\s+open\s+release-?blocker|nothing\s+has\s+changed|remains?\s+unchanged|no\s+new\s+(?:vote|ruling|filing|release|data|update)|still\s+(?:no|awaiting|pending)|no\s+recorded\s+vote|no\s+nomination\s+record|publishes?\s+no\s+(?:tally|record|listing)|no\s+qualifying\s+primary\s+facts?)\b/i;
 
 // Positive assertion that the target event itself happened — only this can
 // rescue a claim that also trips NON_EVENT_RE ("tag not yet created, but
@@ -411,7 +460,13 @@ export async function failsExternalNovelty(
   return false;
 }
 
-/** Check 4 — not verbatim in dataSources, not mainstream news, not own-dup. */
+/**
+ * Check 4 — not verbatim in dataSources, not mainstream news, not a
+ * near-duplicate of our own notes or any public/server notes on the market,
+ * and not a stale generic restatement after the judgement pot already
+ * dropped. Deterministic checks first; a dedicated LLM novelty gate
+ * (gate chain — NEVER SubQ/DeepSeek) confirms the fact adds something new.
+ */
 export async function failsAlreadyKnown(
   deps: FactCheckDeps,
   market: CompetitionMarket,
@@ -423,13 +478,716 @@ export async function failsAlreadyKnown(
   if (!deps.qualifyMode && (await failsExternalNovelty(deps, market, candidate))) {
     return true;
   }
-  // Near-duplicate of our own prior submissions on this market.
+  // Near-duplicate against every known note on this market: our own past
+  // SUBMISSIONS and any server-side/public evidence. Queued candidate
+  // drafts are deliberately excluded — the pre-submit rebuild would
+  // otherwise match its own queued note and self-duplicate.
+  const knownNotes: string[] = [];
   if (deps.db) {
-    for (const n of deps.db.ownSubmissionTexts(market.address)) {
-      if (isNearDuplicateText(claim, n)) return true;
+    try {
+      knownNotes.push(...deps.db.ownSubmissionTexts(market.address));
+    } catch {
+      /* note lookups are best-effort */
+    }
+  }
+  knownNotes.push(...(deps.knownMarketNotes ?? []));
+  for (const n of knownNotes) {
+    if (n && isNearDuplicateText(claim, n)) return true;
+  }
+  // Pot already dropped: another entrant already earned a payout here, so a
+  // >48h-old generic public report/forecast/headline without a distinct
+  // sub-component or fresh filing is a duplicate of the obvious sources.
+  const potAlreadyDropped = judgementPotDropped(market);
+  if (!deps.qualifyMode && potAlreadyDropped) {
+    const dateMs = Date.parse(candidate.dateUtc ?? "");
+    const ageMs = Number.isFinite(dateMs)
+      ? (deps.nowMs ?? Date.now()) - dateMs
+      : null;
+    if (
+      (ageMs === null || ageMs > 48 * 3600e3) &&
+      isGenericPublicReport(claim)
+    ) {
+      return true;
+    }
+  }
+  // LLM duplicate/novelty gate (only when enabled via router/injectable;
+  // fails closed whenever it runs).
+  const checker =
+    deps.checkDuplicate ??
+    (deps.router ? defaultDuplicateChecker(deps.router, deps.mode) : null);
+  if (checker) {
+    const threshold = resolvePrecisionMode(deps) ? 0.85 : 0.7;
+    const pass = await gateCached(
+      deps,
+      "dup",
+      fcKey(market, candidate),
+      (v) =>
+        v !== null &&
+        v.adds_new_fact === true &&
+        v.likely_duplicate !== true &&
+        typeof v.confidence === "number" &&
+        v.confidence >= threshold,
+      () =>
+        checker({ market, candidate, knownNotes, potAlreadyDropped }).catch(
+          () => null,
+        ),
+    );
+    if (!pass) return true;
+  }
+  return false;
+}
+
+/** Another entrant already earned a judgement payout on this market. */
+export function judgementPotDropped(
+  market: Pick<CompetitionMarket, "pots" | "potsRemaining">,
+): boolean {
+  const total = Number(market.pots?.judgement ?? 0);
+  const left = Number(market.potsRemaining?.judgement ?? total);
+  return total > 0 && left < total;
+}
+
+/**
+ * Generic public report/agency forecast/headline — no distinct
+ * sub-component, filing, or document section that could still be novel
+ * after the judgement pot already dropped.
+ */
+function isGenericPublicReport(text: string): boolean {
+  const t = text.toLowerCase();
+  const generic =
+    /\b(report|forecast|projection|estimate|survey|headline|news|statement|bulletin|update|data\s+release|announced|release)\b/.test(
+      t,
+    );
+  const distinct =
+    /\b(amendment|annex|appendix|addendum|corrigendum|revision|revised|correction|supplement|table\s+\d+|section\s+\d+|page\s+\d+|paragraph|exhibit|filing|roll-?call|scrutin|footnote|sub-?component|line\s+item|line-by-line)\b/.test(
+      t,
+    );
+  return generic && !distinct;
+}
+
+// ---------------------------------------------------------------------------
+// Exact-subject gate — the candidate must prove the EXACT entity + the exact
+// event/document/bill/vote/version/date the question names. A sibling
+// scrutin, adjacent milestone, or stale tag earns $0.
+// ---------------------------------------------------------------------------
+
+/** Notes/claims admitting no qualifying primary fact was found. */
+export const NO_FACT_ADMISSION_RE =
+  /\b(no\s+qualifying\s+primary\s+facts?|qualifying\s+primary\s+facts?\s*=\s*0|no\s+relevant\s+primary|contained\s+only\s+site-?navigation|zero\s+of\s+the\s+.{0,40}contains|no\s+(?:recorded\s+)?vote\s+(?:record|tally)\s+(?:was\s+retrieved|exists))\b/i;
+
+/** Scraped nav/footer chrome that must never stand in as evidence. */
+export const CHROME_QUOTE_RE =
+  /©\s*20\d{2}\s+[A-Z][\w.-]{2,}|Footer\s+navigation|Manage\s+cookies|Do\s+not\s+share\s+my\s+personal|Skip\s+to\s+content\s+Navigation\s+Menu|Travaux\s+r[ée]cents\s+Vid[ée]os\s+Accueil|Load\s+more/i;
+
+/** Distinct document/bill/docket/case/version identifiers in questions. */
+const TARGET_ID_RES: RegExp[] = [
+  /\b[A-Z][A-Z0-9]{1,7}\s*(?:n[°o]\.?|N\.)?\s*20\d{2}\b/g, // PLF 2027, LFSS 2026
+  /\b[A-Z]{1,3}-\d+\/\d+\b/g, // T-57/24
+  /\b\d{2,5}\/\d{3,6}\b/g, // 21/7570
+  /\b\d{3,5}\s+[A-Z]{2,4}\b/g, // 1037 SE
+  /(?:^|[^\w.])(v?\d+\.\d+\.\d+)\b/gi, // semver v26.14.0
+];
+
+function normText(s: string): string {
+  return s.toLowerCase().replace(/\s+/g, " ");
+}
+
+function normId(s: string): string {
+  return normText(s).replace(/^v(?=\d)/, "");
+}
+
+/** Document identifiers the market question/resolution criteria names. */
+export function questionIdentifiers(
+  market: Pick<CompetitionMarket, "question" | "resolutionCriteria">,
+): string[] {
+  const text = `${market.question} ${market.resolutionCriteria ?? ""}`;
+  const out = new Set<string>();
+  for (const re of TARGET_ID_RES) {
+    re.lastIndex = 0;
+    for (const m of text.matchAll(re)) {
+      out.add(normId(m[1] ?? m[0]));
+    }
+  }
+  return [...out];
+}
+
+/** Doc-family references ("scrutin n°145", "bill 21/7570", other semvers). */
+const DOC_REF_RES: RegExp[] = [
+  /\b(?:scrutin|bill|projet\s+de\s+loi|proposal|proposition|motion|amendment|amendement|docket|case|dossier|loi|decree|d[ée]cret|arr[êe]t|r[ée]solution|measure|act|vote)\s*(?:n[°o]\.?|no\.?|number|num[eé]ro|#|:)\s*[A-Z0-9][\w./-]{0,20}/gi,
+  /(?:^|[^\w.])(v?\d+\.\d+\.\d+)\b/gi,
+];
+
+/** Doc identifiers cited inside a blob that are NOT any of the target ids. */
+function competingDocIds(text: string, targetIds: string[]): string[] {
+  const targets = new Set(targetIds.map(normId));
+  const out: string[] = [];
+  for (const re of DOC_REF_RES) {
+    re.lastIndex = 0;
+    for (const m of text.matchAll(re)) {
+      const id = normId(m[1] ?? m[0]);
+      if (!targets.has(id)) out.push(id);
+    }
+  }
+  return out;
+}
+
+/**
+ * Deterministic exact-subject fast-fails:
+ *  1. note/claim admits no qualifying primary fact was found;
+ *  2. note/claim quotes scraped nav/footer chrome;
+ *  3. the question names a distinct doc/bill/docket/version identifier and
+ *     the note cites a DIFFERENT doc without ever naming the target.
+ */
+export function failsExactSubjectDeterministic(
+  market: CompetitionMarket,
+  candidate: FactCheckCandidate,
+): boolean {
+  const blob = `${candidate.claim ?? ""} ${candidate.note ?? ""}`;
+  if (NO_FACT_ADMISSION_RE.test(blob)) return true;
+  if (CHROME_QUOTE_RE.test(blob)) return true;
+  const ids = questionIdentifiers(market);
+  if (!ids.length) return false;
+  const norm = normText(blob);
+  if (ids.some((id) => norm.includes(id))) return false;
+  return competingDocIds(blob, ids).length > 0;
+}
+
+// ---------------------------------------------------------------------------
+// Absence-as-proof gate — before the market deadline, "not listed yet / no
+// tag / no vote record" is absence, not proof. Only an official
+// cancellation, formal defeat/rejection/withdrawal, official postponement
+// past the deadline, or an official published final figure/result/ruling
+// can ground a pre-deadline claim.
+// ---------------------------------------------------------------------------
+
+export const ABSENCE_RE =
+  /\b(no\s+\w{0,12}\s+(?:release\s+)?(?:tag|listing|record|tally|nomination|vote)s?\b|has\s+no\s+\w{0,12}\s+(?:tag|listing|record|tally)\b|not\s+yet\s+(?:listed|published|released|tagged|announced|adopted|voted|created|scheduled)|has\s+not\s+yet\s+(?:listed|published|released|tagged|announced|adopted|voted|created)|(?:is|remains?)\s+(?:unpublished|unreleased|unlisted|unannounced)|no\s+such\s+\w+\s+(?:record|listing|vote)\s+exists?|no\s+qualifying\s+primary\s+facts?|publishes?\s+no\s+(?:tally|record|listing|figure|result)|no\s+recorded\s+vote\b|no\s+nomination\s+record\b|0\s+open\s+(?:issues?|pull\s+requests?|PRs?)\b|does\s+not\s+(?:yet\s+)?(?:list|show|publish|contain)\b|has(?:n['’]t| not)\s+(?:listed|published|tagged|announced|released)|lists?\s+no\b|names?\s+no\b|shows?\s+no\b)/i;
+
+/** Official negative/final outcomes that DO count as proof pre-deadline. */
+export const POSITIVE_PROOF_RE =
+  /\b(cancel(?:led|ed|lation)\w*|defeated|rejected|rejection|refused|withdrawn|postponed|postponement|delayed\s+(?:until|past|beyond)|adjourned|voted\s+down|failed\s+to\s+(?:pass|reach|secure)|fell\s+short|below\s+the\s+(?:required\s+)?(?:threshold|quorum)|official(?:ly)?\s+(?:cancelled|rejected|defeated|postponed|ruled|confirmed)|final\s+(?:figure|result|ruling|count|tally|vote|reading)\b|published\s+(?:final\s+)?(?:figure|result|ruling|tally|count|reading)\b|declined\s+to\s+(?:nominate|appoint|adopt))\b/i;
+
+/** Weaker "the page has no listing yet" phrasing (direction = no only). */
+const NO_LISTING_YET_RE =
+  /\b(not\s+(?:yet\s+)?(?:listed|published|appears?|shown|present)|no\s+(?:entry|listing|mention|appearance)\s+(?:yet|found|on)|absence\s+(?:of|from)|does\s+not\s+(?:appear|show|list)|nothing\s+(?:yet|new)\b|still\s+(?:unlisted|awaiting|absent|not))\b/i;
+
+/**
+ * Deterministic absence-as-proof check. Before the deadline an absence
+ * claim needs explicit positive proof (official cancellation/defeat/
+ * postponement/published final figure); after the deadline, absence on the
+ * official resolution source is permitted.
+ */
+export function failsAbsenceAsProofCheck(
+  market: CompetitionMarket,
+  candidate: FactCheckCandidate,
+  nowMs = Date.now(),
+): boolean {
+  const deadlineMs =
+    Date.parse(market.closesAt) || Date.parse(market.evidenceCutoffAt);
+  if (!Number.isFinite(deadlineMs) || nowMs >= deadlineMs) return false;
+  const blob = `${candidate.claim ?? ""} ${candidate.note ?? ""}`;
+  const absence =
+    ABSENCE_RE.test(blob) ||
+    (candidate.direction === "no" && NO_LISTING_YET_RE.test(blob));
+  if (!absence) return false;
+  return !POSITIVE_PROOF_RE.test(blob);
+}
+
+// ---------------------------------------------------------------------------
+// Release-market proof gate — release/version markets must positively show
+// the exact target version listed on the official release page/feed, with a
+// concrete in-window release date AND a verbatim quote containing both the
+// version string and the date (never absence, never a milestone/issue page
+// standing in for the release feed).
+// ---------------------------------------------------------------------------
+
+/** Version-shaped tokens: v26.14.0, go1.27.5, v1.37, version 1.37. */
+const VERSION_TOKEN_RE =
+  /\b(?:[a-z]{1,8}-?v?\d+\.\d+\.\d+|v\d+\.\d+|go\d+\.\d+|version\s+v?\d+\.\d+)\b/i;
+
+/** True when this market asks whether a version will be released/listed. */
+export function isReleaseMarket(market: CompetitionMarket): boolean {
+  if (/\breleases_standards\b/i.test(market.category ?? "")) return true;
+  const q = `${market.question} ${market.resolutionCriteria ?? ""}`;
+  return (
+    VERSION_TOKEN_RE.test(q) &&
+    /(publish|release|listed?|availab|ship|tag)/i.test(q)
+  );
+}
+
+function semverNums(v: string): number[] {
+  return v
+    .replace(/^[a-z-]*v?/i, "")
+    .split(".")
+    .map((n) => Number(n));
+}
+
+function semverGte(a: number[], b: number[]): boolean {
+  for (let i = 0; i < 3; i++) {
+    const x = a[i] ?? 0;
+    const y = b[i] ?? 0;
+    if (x !== y) return x > y;
+  }
+  return true;
+}
+
+function versionsSatisfying(
+  text: string,
+  targetNums: number[],
+  orLater: boolean,
+): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(/\bv?\d+\.\d+(?:\.\d+)?\b/g)) {
+    const nums = semverNums(m[0]);
+    if (orLater ? semverGte(nums, targetNums) : nums.every((n, i) => n === targetNums[i]) && nums.length === targetNums.length) {
+      out.push(m[0]);
+    }
+  }
+  return out;
+}
+
+const ISO_OR_MONTH_DATE_RE =
+  /\b20\d{2}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?Z?)?\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+20\d{2}\b|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?,?\s+20\d{2}\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+20\d{2}\b/gi;
+
+function monthOf(tok: string): number | undefined {
+  const t = tok.toLowerCase().slice(0, 9);
+  for (const k of Object.keys(MONTH_FULL)) {
+    if (t.startsWith(k.slice(0, 3)) && k.startsWith(t.slice(0, 3))) {
+      return MONTH_FULL[k];
+    }
+  }
+  return undefined;
+}
+
+/** All parseable timestamps (ISO or month-name dates) inside text. */
+export function extractDateTimesMs(text: string): number[] {
+  const out: number[] = [];
+  for (const m of text.matchAll(ISO_OR_MONTH_DATE_RE)) {
+    const raw = m[0];
+    let ms = Date.parse(raw);
+    if (!Number.isFinite(ms)) {
+      const dm =
+        /(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]+)\.?,?\s+(20\d{2})/i.exec(raw) ??
+        /([a-z]+)\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(20\d{2})/i.exec(raw);
+      if (dm) {
+        const swapped = /^\d/.test(dm[1]) ? [dm[2], dm[1], dm[3]] : [dm[1], dm[2], dm[3]];
+        const mo = monthOf(swapped[0]);
+        if (mo) ms = Date.UTC(Number(swapped[2]), mo - 1, Number(swapped[1]));
+      } else {
+        const my = /([a-z]+)\.?\s+(20\d{2})/i.exec(raw);
+        const mo = my ? monthOf(my[1]) : undefined;
+        if (my && mo) ms = Date.UTC(Number(my[2]), mo - 1, 1);
+      }
+    }
+    if (Number.isFinite(ms)) out.push(ms);
+  }
+  return out;
+}
+
+/** Official release URLs/hosts named in the question or dataSources. */
+export function namedReleaseSources(
+  market: Pick<CompetitionMarket, "question" | "resolutionCriteria" | "dataSources">,
+): { host: string; path: string }[] {
+  const urls = new Set<string>();
+  const urlRe = /https?:\/\/[^\s)"'<>|]+/g;
+  // Bare host/path tokens (live questions often drop the scheme):
+  // "nodejs.org/dist/index.json", "go.dev/doc/devel/release". The
+  // `\.[a-z]{2,}` TLD requirement excludes decimal versions like "1.27.5/x".
+  const bareRe =
+    /\b((?:[a-z0-9-]+\.)+[a-z]{2,}\/[\w.~:/?#[\]@!$&'()*+,;=%-]*)/gi;
+  for (const text of [
+    market.question,
+    market.resolutionCriteria ?? "",
+    ...(market.dataSources ?? []),
+  ]) {
+    for (const m of text.matchAll(urlRe)) urls.add(m[0]);
+    for (const m of text.matchAll(bareRe)) {
+      urls.add(`https://${m[1].replace(/[.,;:)\]?]+$/, "")}`);
+    }
+  }
+  const out: { host: string; path: string }[] = [];
+  for (const u of urls) {
+    try {
+      const p = new URL(u);
+      out.push({
+        host: p.hostname.toLowerCase().replace(/^www\./, ""),
+        path: p.pathname.replace(/\/+$/, ""),
+      });
+    } catch {
+      /* ignore unparseable */
+    }
+  }
+  return out;
+}
+
+function urlMatchesNamedSource(
+  url: string,
+  named: { host: string; path: string }[],
+): boolean {
+  let host: string;
+  let path: string;
+  try {
+    const u = new URL(url);
+    host = u.hostname.toLowerCase().replace(/^www\./, "");
+    path = u.pathname.replace(/\/+$/, "");
+  } catch {
+    return false;
+  }
+  return named.some((n) => {
+    if (!(host === n.host || host.endsWith(`.${n.host}`))) return false;
+    const segs = n.path.split("/").filter(Boolean);
+    if (segs.length && !path.toLowerCase().includes(segs[0].toLowerCase())) {
+      return false;
+    }
+    if (segs.length > 1 && !path.toLowerCase().includes(segs[1].toLowerCase())) {
+      return false;
+    }
+    // Repo milestone/issue/PR pages are never the release feed itself.
+    if (
+      /\/(milestone|issues|pull)\/?\d*$/i.test(path) ||
+      /\/(milestone|issues|pull)s?\//i.test(path)
+    ) {
+      return false;
+    }
+    return true;
+  });
+}
+
+/**
+ * Deterministic release-market proof check. For release markets ALL of:
+ *  1. positively confirms the target (or qualifying higher) version IS
+ *     listed/published/released — never absence;
+ *  2. cites the official release page/feed when the market names one
+ *     (sourceUrl or a URL quoted in the note — never a milestone/issue page);
+ *  3. states a concrete release date inside the evidence window;
+ *  4. includes a verbatim quote containing BOTH the version and the date.
+ */
+export function failsReleaseMarketCheck(
+  market: CompetitionMarket,
+  candidate: FactCheckCandidate,
+): boolean {
+  if (!isReleaseMarket(market)) return false;
+  const blob = `${candidate.claim ?? ""} ${candidate.note ?? ""}`;
+  const q = `${market.question} ${market.resolutionCriteria ?? ""}`;
+  const targetTok = new RegExp(VERSION_TOKEN_RE.source, "i").exec(q)?.[0];
+  const targetNums = targetTok ? semverNums(targetTok) : null;
+  const orLater =
+    /\bor\s+(?:later|higher|newer)|>=|≥|at\s+least|plus\b/i.test(q);
+
+  // 1. Positive confirmation of the version's release (never absence).
+  if (ABSENCE_RE.test(blob)) return true;
+  if (targetNums) {
+    const hits = versionsSatisfying(blob, targetNums, orLater);
+    if (!hits.length) return true;
+    const positive =
+      /\b(?:is|was|has\s+been|are|now)\s+(?:listed|published|released|tagged|available|live|out)\b|\b(?:listed|published|released|tagged|available)\s+(?:on|in|at|as|per)\b|lists?\s+v?\d|entry\s+(?:for|of)|shows?\s+v?\d+\./i;
+    if (!positive.test(blob)) return true;
+  }
+
+  // 2. Official release page citation when the market names one.
+  const named = namedReleaseSources(market);
+  if (named.length) {
+    const noteUrls = [
+      ...blob.matchAll(/https?:\/\/[^\s)"'<>|]+/g),
+    ].map((m) => m[0]);
+    const urls = [candidate.sourceUrl ?? "", ...noteUrls].filter(Boolean);
+    if (!urls.some((u) => urlMatchesNamedSource(u, named))) return true;
+  }
+
+  // 3. Concrete release date inside the window (after open, <= deadline).
+  const listedMs = Date.parse(market.listedAt);
+  const deadlineMs =
+    Date.parse(market.closesAt) || Date.parse(market.evidenceCutoffAt);
+  const dates = extractDateTimesMs(blob);
+  const inWindow = dates.some(
+    (d) =>
+      (!Number.isFinite(listedMs) || d > listedMs) &&
+      (!Number.isFinite(deadlineMs) || d <= deadlineMs),
+  );
+  if (!inWindow) return true;
+
+  // 4. Verbatim quote containing BOTH version AND date, never chrome.
+  if (targetNums) {
+    const quotes = [...blob.matchAll(/["“«]([^"”»]{8,600})["”»]/g)].map(
+      (m) => m[1],
+    );
+    const quoteOk = quotes.some((qt) => {
+      ISO_OR_MONTH_DATE_RE.lastIndex = 0;
+      return (
+        versionsSatisfying(qt, targetNums, orLater).length > 0 &&
+        ISO_OR_MONTH_DATE_RE.test(qt) &&
+        !CHROME_QUOTE_RE.test(qt)
+      );
+    });
+    if (!quoteOk) return true;
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// Minimum-value gate — the note must carry a NEW, specific, cited fact that
+// materially bears on the outcome. Boilerplate/meta notes, truncated notes,
+// concrete-element-free notes, homepage-only sources, and stale raced-feed
+// facts (checked against the fact's own in-note date, not fetch time) all
+// fail deterministically before the LLM half runs.
+// ---------------------------------------------------------------------------
+
+const BOILERPLATE_NOTE_RE =
+  /\b(reviewed\s+against\s+the\s+market\s+question|no\s+qualifying\s+primary\s+facts?|qualifying\s+primary\s+facts?\s*=\s*0|only\s+site-?navigation|contained\s+only\s+site-?navigation|nothing\s+has\s+changed|no\s+relevant\s+primary\s+facts?|no\s+actionable\s+facts?)\b/i;
+
+export function failsMinimumValueDeterministic(
+  market: CompetitionMarket,
+  candidate: FactCheckCandidate,
+  nowMs = Date.now(),
+  skipRacedFeed = false,
+): boolean {
+  const note = (candidate.note ?? "").trim();
+  const blob = `${candidate.claim ?? ""} ${note}`;
+  if (BOILERPLATE_NOTE_RE.test(blob)) return true;
+  if (note) {
+    if (note.length < 80) return true;
+    // Truncated mid-token (e.g. a half-cut ISO timestamp) or dangling bracket.
+    if (/20\d{2}-\d{2}-\d{2}T\d{1,2}:\d{1,2}$/.test(note)) return true;
+    if (/[:T]/u.test(note.slice(-2))) return true;
+    const openP = (note.match(/\(/g) ?? []).length;
+    const closeP = (note.match(/\)/g) ?? []).length;
+    if (openP > closeP && note.length >= 1450) return true;
+  }
+  // At least one concrete verifiable element: a number/measurement, ISO
+  // date, verbatim quote, official ID, or version — pure-prose notes fail.
+  const hasConcrete =
+    /\b\d+(?:[.,:/-]\d+)*\b/.test(blob) ||
+    /["“][^"”]{12,}["”]/.test(blob) ||
+    /\b[A-Z][A-Z0-9]{1,7}\s*(?:n[°o]\.?|N\.|no\.?|#)\s*\d+\b/.test(blob);
+  if (!hasConcrete) return true;
+  // Non-homepage deep official URL required.
+  if (!candidate.sourceUrl) return true;
+  try {
+    const p = new URL(candidate.sourceUrl);
+    if (p.pathname.replace(/\/+$/, "").length === 0) return true;
+  } catch {
+    return true;
+  }
+  // Raced-feed staleness: a stale upstream fact can't sneak through on a
+  // fresh fetch timestamp. Check candidate.dateUtc AND the newest
+  // publication-verb-attached date inside the note ("released/published/
+  // tagged/dated <ISO>") — fail if EITHER is older than the raced window.
+  // Bare window/deadline dates in prose are deliberately NOT scanned (a
+  // brand-new note may mention the market's window-start date).
+  if (!skipRacedFeed && isFastRacedPublicFeed(candidate.sourceUrl, candidate.sourceType)) {
+    const dateMs = Date.parse(candidate.dateUtc ?? "");
+    if (!Number.isFinite(dateMs)) return true;
+    if (nowMs - dateMs > RACED_PUBLIC_FEED_MAX_AGE_MS) return true;
+    const cited = publicationVerbDatesMs(blob);
+    if (
+      cited.length &&
+      nowMs - Math.max(...cited) > RACED_PUBLIC_FEED_MAX_AGE_MS
+    ) {
+      return true;
     }
   }
   return false;
+}
+
+/** ISO datetimes explicitly attached to a release/publication verb. */
+const PUB_VERB_DATE_RE =
+  /(?:released|published|tagged|dated|created|release\s+timestamp(?:\s+of)?)\s+(?:on\s+|at\s+)?(20\d{2}-\d{2}-\d{2}(?:T[\d:.]+Z?)?)/gi;
+
+function publicationVerbDatesMs(text: string): number[] {
+  const out: number[] = [];
+  for (const m of text.matchAll(PUB_VERB_DATE_RE)) {
+    const ms = Date.parse(m[1]);
+    if (Number.isFinite(ms)) out.push(ms);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Shared LLM-gate plumbing — all gates route through generateGateJson
+// (gemini_lite > groq > openrouter — NEVER SubQ/DeepSeek), cache their
+// pass/fail verdict in fact_check_cache, and fail closed on any error.
+// ---------------------------------------------------------------------------
+
+function resolvePrecisionMode(deps: FactCheckDeps): boolean {
+  if (deps.precisionMode !== undefined) return deps.precisionMode;
+  try {
+    return deps.db ? isPrecisionMode(deps.db.qualificationCounts()) : false;
+  } catch {
+    return false;
+  }
+}
+
+/** Cached gate verdict: 1 = pass, 0 = fail; null fetches are never cached. */
+async function gateCached<T>(
+  deps: FactCheckDeps,
+  prefix: string,
+  key: string,
+  evaluate: (v: T | null) => boolean,
+  fetcher: () => Promise<T | null>,
+): Promise<boolean> {
+  const ck = `${prefix}:${key}`;
+  if (deps.db) {
+    const c = deps.db.factCheckCacheGet(ck, FC_CACHE_TTL_MS);
+    if (c !== null) return c >= 0.5;
+  }
+  const v = await fetcher();
+  if (v === null) return false; // fail closed, never cached
+  const pass = evaluate(v);
+  deps.db?.factCheckCacheSet(ck, pass ? 1 : 0);
+  return pass;
+}
+
+/** Exact-subject gate: deterministic fast-fails + LLM entity/event match. */
+export async function matchesExactSubject(
+  deps: FactCheckDeps,
+  market: CompetitionMarket,
+  candidate: FactCheckCandidate,
+): Promise<boolean> {
+  if (failsExactSubjectDeterministic(market, candidate)) return false;
+  const checker =
+    deps.checkExactSubject ??
+    (deps.router ? defaultExactSubjectChecker(deps.router, deps.mode) : null);
+  if (!checker) return true;
+  const threshold = resolvePrecisionMode(deps) ? 0.85 : 0.75;
+  return gateCached(
+    deps,
+    "subj",
+    fcKey(market, candidate),
+    (v) =>
+      v !== null &&
+      v.exact_entity_match === true &&
+      v.exact_event_match === true &&
+      typeof v.confidence === "number" &&
+      v.confidence >= threshold,
+    () => checker({ market, candidate }).catch(() => null),
+  );
+}
+
+/** Minimum-value gate: deterministic fast-fails + LLM material-value check. */
+export async function passesMinimumValueGate(
+  deps: FactCheckDeps,
+  market: CompetitionMarket,
+  candidate: FactCheckCandidate,
+): Promise<boolean> {
+  if (
+    failsMinimumValueDeterministic(
+      market,
+      candidate,
+      deps.nowMs,
+      deps.qualifyMode === true,
+    )
+  ) {
+    return false;
+  }
+  const checker =
+    deps.checkMinimumValue ??
+    (deps.router ? defaultMinValueChecker(deps.router, deps.mode) : null);
+  if (!checker) return true;
+  const threshold = resolvePrecisionMode(deps) ? 0.85 : 0.7;
+  return gateCached(
+    deps,
+    "val",
+    fcKey(market, candidate),
+    (v) =>
+      v !== null &&
+      v.adds_material_value === true &&
+      v.expected_verdict === "paid" &&
+      typeof v.confidence === "number" &&
+      v.confidence >= threshold,
+    () => checker({ market, candidate }).catch(() => null),
+  );
+}
+
+function gatePromptBase(
+  market: CompetitionMarket,
+  candidate: FactCheckCandidate,
+): string {
+  return [
+    `MARKET QUESTION: ${market.question}`,
+    `RESOLUTION CRITERIA: ${market.resolutionCriteria ?? "(none)"}`,
+    `MARKET DEADLINE: ${market.closesAt ?? market.evidenceCutoffAt ?? "(none)"}`,
+    `CANDIDATE FACT: ${candidate.claim ?? ""}`,
+    `SOURCE URL: ${candidate.sourceUrl ?? ""}`,
+    `FACT DATE UTC: ${candidate.dateUtc ?? ""}`,
+    candidate.note ? `SUBMITTED NOTE: ${candidate.note.slice(0, 1500)}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+function defaultExactSubjectChecker(
+  router: ProviderRouter,
+  mode: QuotaMode = "background",
+): NonNullable<FactCheckDeps["checkExactSubject"]> {
+  return async ({ market, candidate }) => {
+    const prompt = [
+      gatePromptBase(market, candidate),
+      `Does the candidate prove the EXACT entity named by the market AND the EXACT event/document/bill/vote/version/date the question asks about? Any different vote, scrutin, bill, milestone, version, or date counts as false.`,
+      `Reply JSON {"exact_entity_match": <bool>, "exact_event_match": <bool>, "confidence": <0.0-1.0>, "reason": "<short>"} only.`,
+    ]
+      .join("\n")
+      .slice(0, 8000);
+    const res = await router
+      .generateGateJson<{
+        exact_entity_match?: boolean;
+        exact_event_match?: boolean;
+        confidence?: number;
+        reason?: string;
+      }>(prompt, { label: "exact_subject", mode })
+      .catch(() => null);
+    return res?.data ?? null;
+  };
+}
+
+function defaultMinValueChecker(
+  router: ProviderRouter,
+  mode: QuotaMode = "background",
+): NonNullable<FactCheckDeps["checkMinimumValue"]> {
+  return async ({ market, candidate }) => {
+    const prompt = [
+      gatePromptBase(market, candidate),
+      `Does this note supply a NEW, specific, cited fact that materially changes or confirms the market outcome beyond a basic check of the listed sources? Predict the verdict a strict judge would return.`,
+      `Reply JSON {"adds_material_value": <bool>, "expected_verdict": "<paid|below_minimum|duplicate|irrelevant|manipulation>", "confidence": <0.0-1.0>, "reason": "<short>"} only.`,
+    ]
+      .join("\n")
+      .slice(0, 8000);
+    const res = await router
+      .generateGateJson<{
+        adds_material_value?: boolean;
+        expected_verdict?: string;
+        confidence?: number;
+        reason?: string;
+      }>(prompt, { label: "minimum_value", mode })
+      .catch(() => null);
+    return res?.data ?? null;
+  };
+}
+
+function defaultDuplicateChecker(
+  router: ProviderRouter,
+  mode: QuotaMode = "background",
+): NonNullable<FactCheckDeps["checkDuplicate"]> {
+  return async ({ market, candidate, knownNotes, potAlreadyDropped }) => {
+    const prompt = [
+      gatePromptBase(market, candidate),
+      `JUDGEMENT POT ALREADY DROPPED (earlier entrants already submitted the obvious public sources): ${potAlreadyDropped}`,
+      knownNotes.length
+        ? `KNOWN NOTES ON THIS MARKET:\n${knownNotes.slice(0, 12).map((n) => `- ${n.slice(0, 400)}`).join("\n")}`
+        : "KNOWN NOTES ON THIS MARKET: (none)",
+      `Does this candidate add a genuinely new fact vs everything already submitted/known on this market?`,
+      `Reply JSON {"adds_new_fact": <bool>, "likely_duplicate": <bool>, "confidence": <0.0-1.0>, "reason": "<short>"} only.`,
+    ]
+      .join("\n")
+      .slice(0, 8000);
+    const res = await router
+      .generateGateJson<{
+        adds_new_fact?: boolean;
+        likely_duplicate?: boolean;
+        confidence?: number;
+        reason?: string;
+      }>(prompt, { label: "duplicate_check", mode })
+      .catch(() => null);
+    return res?.data ?? null;
+  };
 }
 
 /** Check 5 — one market, one direction (chosen_direction lock). */
@@ -482,7 +1240,8 @@ export async function hitsResolutionCriteria(
     score = await matcher({ market, candidate }).catch(() => null);
     if (score !== null) deps.db?.factCheckCacheSet(key, score);
   }
-  return score !== null && score >= 0.55;
+  const threshold = resolvePrecisionMode(deps) ? 0.8 : 0.55;
+  return score !== null && score >= threshold;
 }
 
 /** Production matcher: decisions provider (gemini decisions / groq / free). */
@@ -503,9 +1262,8 @@ function defaultCriteriaMatcher(
       .join("\n")
       .slice(0, 8000);
     const res = await router
-      .generateReaderJson<{ matches_resolution_criteria?: number }>(prompt, {
+      .generateGateJson<{ matches_resolution_criteria?: number }>(prompt, {
         label: "fact_check_criteria",
-        task: "fact_check_criteria",
         mode,
       })
       .catch(() => null);
@@ -525,6 +1283,7 @@ export async function runFactChecks(
 ): Promise<FactCheckResult> {
   const direction = candidate.direction ?? "yes";
   const failed: FactCheckName[] = [];
+  const nowMs = deps.nowMs ?? Date.now();
 
   if (!publishedAfterMarketOpened(market, candidate)) {
     failed.push("publishedAfterMarketOpened");
@@ -541,6 +1300,19 @@ export async function runFactChecks(
   if (failsNonEventCheck(candidate)) {
     failed.push("notNonEvent");
   }
+  // Exact-subject gate — deterministic fast-fails + LLM entity/event match
+  // (gate chain only: gemini_lite > groq > openrouter, NEVER SubQ/DeepSeek).
+  if (!(await matchesExactSubject(deps, market, candidate))) {
+    failed.push("matchesExactSubject");
+  }
+  // No absence-as-proof before the market deadline.
+  if (failsAbsenceAsProofCheck(market, candidate, nowMs)) {
+    failed.push("noAbsenceAsProof");
+  }
+  // Release markets: official page + version + in-window date + quote.
+  if (failsReleaseMarketCheck(market, candidate)) {
+    failed.push("releaseMarketProof");
+  }
   // Qualify mode skips ONLY this external yield gate (raced-feed staleness).
   if (!deps.qualifyMode && failsRacedPublicFeedCheck(candidate, deps.nowMs)) {
     failed.push("notStalePublicFeed");
@@ -553,6 +1325,10 @@ export async function runFactChecks(
   }
   if (await failsAlreadyKnown(deps, market, candidate)) {
     failed.push("notAlreadyKnown");
+  }
+  // Minimum-value gate — deterministic fast-fails + LLM verdict check.
+  if (!(await passesMinimumValueGate(deps, market, candidate))) {
+    failed.push("passesMinimumValue");
   }
 
   return {

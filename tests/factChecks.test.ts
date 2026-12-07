@@ -118,7 +118,7 @@ describe("the 6 factual checks", () => {
       direction: "yes",
       sourceUrl: "https://www.bundestag.de/dokumente/21/886",
       sourceType: "swiss_parlament",
-      note: "The official Bundestag docket lists the third reading on Dec 9, 2026.",
+      note: "The official Bundestag docket BT-Drs. 21/886 lists the third reading scheduled for Dec 9, 2026 at 14:00 UTC.",
     });
     expect(res.pass).toBe(true);
     expect(res.failed).toEqual([]);

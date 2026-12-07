@@ -21,6 +21,7 @@ import {
   checkNeutralWording,
   isNearDuplicateText,
   sanitizeScrapedText,
+  trimNoteToSentence,
 } from "../utils/sanitize.js";
 import {
   fetchOfficialEvidence,
@@ -42,11 +43,16 @@ import {
   failsNonEventCheck,
   failsRacedPublicFeedCheck,
   failsExternalNovelty,
+  failsExactSubjectDeterministic,
+  failsAbsenceAsProofCheck,
+  failsReleaseMarketCheck,
+  failsMinimumValueDeterministic,
   sameDirectionOnly,
   type FactCheckName,
 } from "./factChecks.js";
 import {
   evaluateQualifyMode,
+  isPrecisionMode,
   QUALIFY_DAILY_CAP,
   syncQualifyMode,
 } from "./qualifyMode.js";
@@ -357,7 +363,7 @@ export async function rebuildFreshBeforeSubmit(
   const csvPath = best.csvPath ?? fresh.find((o) => o.csvPath)?.csvPath;
   const freshCandidate: EvidenceCandidate = {
     claim: best.summary,
-    dateUtc: best.retrievedAtUtc,
+    dateUtc: best.sourceUpdatedAtUtc ?? best.retrievedAtUtc,
     direction: (expected ?? inferred ?? "yes") as Direction,
     sourceUrl: best.sourceUrl,
     sourceTitle: best.title,
@@ -379,7 +385,59 @@ export async function rebuildFreshBeforeSubmit(
   );
   const neutral = noteRes?.note ? checkNeutralWording(noteRes.note) : { safe: false };
   const note =
-    noteRes?.note && neutral.safe ? noteRes.note.slice(0, 1500) : undefined;
+    noteRes?.note && neutral.safe ? trimNoteToSentence(noteRes.note, 1500) : undefined;
+
+  // A rewritten note must still pass every deterministic precision gate —
+  // never submit a rebuild that reintroduces absence, wrong-doc chrome,
+  // boilerplate, or unverified release claims. Full runFactChecks re-runs
+  // on the rewritten text so the submit queue can never carry a stale pass.
+  if (note) {
+    const fcCandidate = {
+      claim: best.summary,
+      dateUtc: best.sourceUpdatedAtUtc ?? best.retrievedAtUtc,
+      direction: (expected ?? candidate.direction ?? "yes") as Direction,
+      sourceUrl: best.sourceUrl,
+      sourceType: best.fetcher,
+      note,
+    };
+    const detReasons: FactCheckName[] = [];
+    if (failsExactSubjectDeterministic(market, fcCandidate)) {
+      detReasons.push("matchesExactSubject");
+    }
+    if (failsAbsenceAsProofCheck(market, fcCandidate)) {
+      detReasons.push("noAbsenceAsProof");
+    }
+    if (failsReleaseMarketCheck(market, fcCandidate)) {
+      detReasons.push("releaseMarketProof");
+    }
+    if (failsMinimumValueDeterministic(market, fcCandidate)) {
+      detReasons.push("passesMinimumValue");
+    }
+    if (detReasons.length) {
+      return {
+        ok: false,
+        official,
+        reason: `rebuilt note failed gates: ${detReasons.join(", ")}`,
+      };
+    }
+    const fc = await runFactChecks(
+      {
+        db: deps.db,
+        router: deps.router,
+        mode: "background",
+        precisionMode: isPrecisionMode(deps.db.qualificationCounts()),
+      },
+      market,
+      fcCandidate,
+    );
+    if (!fc.pass) {
+      return {
+        ok: false,
+        official,
+        reason: `post-rebuild fact-check fail: ${fc.failed.join(", ")}`,
+      };
+    }
+  }
 
   return {
     ok: true,
@@ -1158,6 +1216,14 @@ export async function runResearchCycle(
         if (failsNonEventCheck(candidate)) {
           detFailed.push("notNonEvent");
         }
+        // Precision gates: admission/chrome/wrong-doc subject fails and
+        // pre-deadline absence-as-proof never reach the note writer.
+        if (failsExactSubjectDeterministic(market, candidate)) {
+          detFailed.push("matchesExactSubject");
+        }
+        if (failsAbsenceAsProofCheck(market, candidate)) {
+          detFailed.push("noAbsenceAsProof");
+        }
         // Qualify mode skips ONLY this external yield gate — all
         // safety/accuracy checks above stay enforced.
         if (!opts.qualifyMode && failsRacedPublicFeedCheck(candidate)) {
@@ -1201,7 +1267,7 @@ export async function runResearchCycle(
         );
         if (!noteRes?.note) continue;
         out.notesWritten++;
-        const noteText = noteRes.note.slice(0, 1500);
+        const noteText = trimNoteToSentence(noteRes.note, 1500);
 
         // Deterministic neutral-wording screen — no judge-addressing or
         // pipeline vocabulary may survive into a submitted note.
@@ -1224,6 +1290,9 @@ export async function runResearchCycle(
             mainstreamHeadlines: async () => headlines,
             mode: quotaMode,
             qualifyMode: opts.qualifyMode === true,
+            precisionMode: isPrecisionMode(deps.db.qualificationCounts()),
+            knownMarketNotes: ownNotesList,
+            dataSourcesSnippets,
           },
           market,
           {

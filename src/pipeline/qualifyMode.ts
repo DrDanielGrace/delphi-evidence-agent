@@ -17,6 +17,12 @@ export const QUALIFY_BUFFER_TARGET = 12;
 export const QUALIFY_MIN_MARKETS = 3;
 /** Max qualify-mode submits per UTC day. */
 export const QUALIFY_DAILY_CAP = 6;
+/**
+ * Judged submissions needed to qualify. Once reached across >=
+ * QUALIFY_MIN_MARKETS markets the miner graduates to precision mode and
+ * qualify mode stays OFF for good.
+ */
+export const QUALIFY_QUALIFIED_JUDGED = 10;
 // Checkpoints in UTC (WAT = UTC+1): Dec 8/9/10 18:00 WAT and the Dec 11
 // 06:00 WAT stop — 12h before the deadline so submits finish judging.
 // (Date.UTC args — no literal date strings, per the zero-hardcoding rule.)
@@ -37,6 +43,24 @@ export interface QualifyEval {
   target: number;
   total: number;
   nextCheckpointWat: string | null;
+  /**
+   * Qualified miner running in precision mode — >= QUALIFY_QUALIFIED_JUDGED
+   * judged submissions across >= QUALIFY_MIN_MARKETS markets (rejected and
+   * manipulation verdicts excluded). Qualify mode stays OFF permanently;
+   * all LLM fact-check thresholds tighten.
+   */
+  precisionMode: boolean;
+}
+
+/**
+ * Has the miner qualified? judged >= 10 across >= 3 distinct markets.
+ * `qualificationCounts()` excludes rejected/manipulation rows already.
+ */
+export function isPrecisionMode(counts: QualifyCounts): boolean {
+  return (
+    counts.judged >= QUALIFY_QUALIFIED_JUDGED &&
+    counts.distinctMarkets >= QUALIFY_MIN_MARKETS
+  );
 }
 
 function nextCheckpointWat(nowMs: number): string | null {
@@ -57,7 +81,18 @@ export function evaluateQualifyMode(
     target: QUALIFY_BUFFER_TARGET,
     total,
     nextCheckpointWat: nextCheckpointWat(nowMs),
+    precisionMode: false,
   };
+  // Qualified miner: precision mode for good — qualify mode NEVER turns on
+  // again, even at the Dec 8/9/10 checkpoints or past the stop.
+  if (isPrecisionMode(counts)) {
+    return {
+      ...base,
+      active: false,
+      reason: "qualified_precision_mode",
+      precisionMode: true,
+    };
+  }
   if (nowMs >= QUALIFY_STOP_MS) {
     return { ...base, active: false, reason: "past_stop_cutoff_dec11_06wat" };
   }

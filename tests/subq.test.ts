@@ -182,12 +182,12 @@ describe("subq", () => {
   it("mode=primary tries SubQ first with low effort for reader tasks + no temperature", async () => {
     const db = new DelphiDb(":memory:");
     const { router, calls } = makeRouter(testCfg({ subqMode: "primary" }), db, (url) => {
-      if (url.includes("api.subq.ai")) return chatOk({ matches_resolution_criteria: 0.8 });
-      return geminiOk({ matches_resolution_criteria: 0.8 });
+      if (url.includes("api.subq.ai")) return chatOk({ candidates: [] });
+      return geminiOk({ candidates: [] });
     });
-    const r = await router.generateReaderJson<{ matches_resolution_criteria: number }>("p", {
-      label: "fact_check_criteria",
-      task: "fact_check_criteria",
+    const r = await router.generateReaderJson<{ candidates: unknown[] }>("p", {
+      label: "extract",
+      task: "extract",
     });
     expect(r.provider).toBe("subq");
     const subq = subqCalls(calls)[0];
@@ -199,21 +199,29 @@ describe("subq", () => {
     expect(calls.filter((c) => !c.url.includes("api.subq.ai"))).toHaveLength(0);
   });
 
-  it("mode=primary writeNoteJson uses high effort and falls back on failure", async () => {
+  it("mode=primary generateGateJson + writeNoteJson NEVER call api.subq.ai", async () => {
     const db = new DelphiDb(":memory:");
-    let subqOk = true;
     const { router, calls } = makeRouter(testCfg({ subqMode: "primary" }), db, (url) => {
-      if (url.includes("api.subq.ai"))
-        return subqOk ? chatOk({ note: "n" }) : res({ error: { message: "boom" } }, 500);
+      if (url.includes("api.subq.ai")) return chatOk({ note: "n" });
       if (url.includes("api.deepseek.com")) return chatOk({ note: "d" });
-      return geminiOk({ note: "g" });
+      return geminiOk({ note: "g", exact_entity_match: true });
     });
-    const ok = await router.writeNoteJson<{ note: string }>("p", "note-writer");
-    expect(ok.provider).toBe("subq");
-    expect(subqCalls(calls)[0].body.reasoning_effort).toBe("high");
-    subqOk = false;
-    const fb = await router.writeNoteJson<{ note: string }>("p", "note-writer");
-    expect(fb.provider).toBe("deepseek"); // clean fallback
+    // Gate checks route strictly gemini_lite > groq > openrouter.
+    const g = await router.generateGateJson<{ exact_entity_match?: boolean }>("p", {
+      label: "exact_subject",
+    });
+    expect(g.provider).toBe("gemini_lite");
+    // Non-reader task on generateReaderJson also skips SubQ in primary.
+    const fc = await router.generateReaderJson<{ matches_resolution_criteria?: number }>("p", {
+      label: "fact_check_criteria",
+      task: "fact_check_criteria",
+    });
+    expect(fc.provider).not.toBe("subq");
+    // Note writer returns to the deepseek-first chain.
+    const w = await router.writeNoteJson<{ note: string }>("p", "note-writer");
+    expect(w.provider).toBe("deepseek");
+    // Zero SubQ calls happened anywhere.
+    expect(subqCalls(calls)).toHaveLength(0);
   });
 
   it("search order: SearXNG fail -> SubQ web_search_preview -> never reaches Serper", async () => {

@@ -652,6 +652,16 @@ export class ProviderRouter {
   }
 
   /**
+   * SubQ is a READER ONLY — page reading/extraction ("extract",
+   * "query-plan") and web_search_preview. It must never answer a yes/no
+   * gate (fact_check_criteria, exact_subject, minimum_value,
+   * duplicate_check, presubmit_check) nor write notes.
+   */
+  private subqReaderTask(task: SubQTask | undefined): task is SubQTask {
+    return task === "extract" || task === "query-plan";
+  }
+
+  /**
    * Reader/extractor: subq(primary) -> (gemini_hard?) -> gemini_lite -> groq
    * -> openrouter -> (sniper? deepseek). Shadow mode fires a detached SubQ
    * comparison after the normal chain resolves.
@@ -665,7 +675,8 @@ export class ProviderRouter {
     } & SubQCallOpts = {},
   ): Promise<{ data: T; provider: ProviderName; model?: string }> {
     const mode = opts.mode ?? "background";
-    const subqMode = this.effectiveSubqMode();
+    // Defensive: SubQ never runs for non-reader tasks, primary or shadow.
+    const subqMode = this.subqReaderTask(opts.task) ? this.effectiveSubqMode() : "off";
     const steps: { provider: ProviderName; model?: string; fn: () => Promise<T> }[] = [];
     if (subqMode === "primary" && this.subq) {
       steps.push({
@@ -770,37 +781,59 @@ export class ProviderRouter {
    * DeepSeekBudgetError or any DeepSeek failure it falls back cleanly to
    * the free reader chain so note writing NEVER stalls at the $2.00 cap.
    */
+  /**
+   * Yes/no GATE checks (exact-subject, minimum-value, duplicate/novelty,
+   * criteria match) — STRICTLY gemini_lite -> groq -> openrouter.
+   * NEVER SubQ, NEVER DeepSeek: gates must stay deterministic-grade and
+   * free, independent of the reader/extractor chain.
+   */
+  async generateGateJson<T>(
+    prompt: string,
+    opts: { label?: string; mode?: QuotaMode } = {},
+  ): Promise<{ data: T; provider: ProviderName; model?: string }> {
+    const mode = opts.mode ?? "background";
+    const steps: { provider: ProviderName; model?: string; fn: () => Promise<T> }[] = [
+      {
+        provider: "gemini_lite",
+        model: this.cfg.geminiModel,
+        fn: () => this.geminiCall<T>("gemini_lite", this.cfg.geminiModel, prompt, opts.label, mode),
+      },
+      {
+        provider: "groq",
+        model: this.cfg.groqModel,
+        fn: () => this.groqJson<T>(prompt, opts.label, mode),
+      },
+      {
+        provider: "openrouter",
+        model: OPENROUTER_FREE_MODELS[0],
+        fn: () =>
+          this.openAiCompatCall<T>(
+            "openrouter",
+            "https://openrouter.ai/api/v1/chat/completions",
+            this.cfg.openrouterApiKey,
+            OPENROUTER_FREE_MODELS[0],
+            prompt,
+            opts.label,
+            {},
+            mode,
+          ),
+      },
+    ];
+    return this.through(steps);
+  }
+
   async writeNoteJson<T>(
     prompt: string,
     label?: string,
     opts: { mode?: QuotaMode } & SubQCallOpts = {},
   ): Promise<{ data: T; provider: ProviderName; model?: string }> {
-    const subqMode = this.effectiveSubqMode();
-    if (subqMode === "primary" && this.subq) {
-      try {
-        const r = await this.subq.generateJson<T>({
-          prompt: opts.fullPrompt ?? prompt,
-          task: label === "rebuild-note" ? "rebuild-note" : "note-writer",
-          label,
-        });
-        return { data: r.data, provider: "subq", model: this.cfg.subqModel };
-      } catch {
-        // SubQ failed (error/paused/billing) — fall through to the normal chain.
-      }
-    }
+    // SubQ is reader-only — note writing returns to the classic chain.
     try {
       const r = await this.deepseek.generateJson<T>({
         prompt,
         thinking: "disabled",
         label,
       });
-      if (subqMode === "shadow") {
-        this.shadowCall(
-          prompt,
-          { ...opts, task: label === "rebuild-note" ? "rebuild-note" : "note-writer", label },
-          r.data,
-        );
-      }
       return { data: r.data, provider: "deepseek" };
     } catch (e) {
       if (!(e instanceof DeepSeekBudgetError)) {
@@ -836,15 +869,7 @@ export class ProviderRouter {
           ),
       },
     ];
-    const result = await this.through(steps);
-    if (subqMode === "shadow") {
-      this.shadowCall(
-        prompt,
-        { ...opts, task: label === "rebuild-note" ? "rebuild-note" : "note-writer", label },
-        result.data,
-      );
-    }
-    return result;
+    return this.through(steps);
   }
 
   /** Primary scorer: DeepSeek only (thinking enabled). */

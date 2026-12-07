@@ -99,14 +99,21 @@ describe("evaluateQualifyMode — checkpoint ladder", () => {
     expect(r.reason).toBe("checkpoint_dec9_18wat_below_12");
   });
 
-  it("Dec 10 18:00 WAT with 11: ON", () => {
-    const r = evaluateQualifyMode(c(10, 1, 6), T.dec10_18wat);
+  it("Dec 10 18:00 WAT with 11 (9 judged + 2 pending): ON", () => {
+    const r = evaluateQualifyMode(c(9, 2, 6), T.dec10_18wat);
     expect(r.active).toBe(true);
     expect(r.reason).toBe("checkpoint_dec10_18wat_below_12");
   });
 
+  it("Dec 10 18:00 WAT with 10 judged across 3+ markets: OFF — precision mode for good", () => {
+    const r = evaluateQualifyMode(c(10, 1, 6), T.dec10_18wat);
+    expect(r.active).toBe(false);
+    expect(r.reason).toBe("qualified_precision_mode");
+    expect(r.precisionMode).toBe(true);
+  });
+
   it("Dec 11 06:00 WAT with 11: OFF — stops new qualify submits", () => {
-    const r = evaluateQualifyMode(c(10, 1, 6), T.dec11_06wat);
+    const r = evaluateQualifyMode(c(9, 2, 6), T.dec11_06wat);
     expect(r.active).toBe(false);
     expect(r.reason).toBe("past_stop_cutoff_dec11_06wat");
   });
@@ -288,6 +295,7 @@ describe("qualify mode relaxes ONLY external yield gates", () => {
 
   it("relaxes raced-feed staleness + dataSources novelty; strict mode still fails both", async () => {
     const m = bunMarket();
+    const relIso = new Date(Date.now() - 2 * 3600e3).toISOString().slice(0, 10);
     const cand = {
       claim:
         "the bun-v1.4.6 release candidate builds passed CI on December 5 with zero failures reported",
@@ -295,6 +303,9 @@ describe("qualify mode relaxes ONLY external yield gates", () => {
       direction: "yes" as const,
       sourceUrl: "https://github.com/oven-sh/bun/releases",
       sourceType: "software-release-pipeline",
+      note:
+        `bun-v1.4.6 was published on the official releases page at ${relIso}. ` +
+        `Direct quote: "bun-v1.4.6 ${relIso}".`,
     };
     const strict = await runFactChecks(passDeps(), m, cand);
     expect(strict.failed).toContain("notStalePublicFeed");

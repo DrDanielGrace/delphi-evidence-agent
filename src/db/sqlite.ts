@@ -1826,7 +1826,7 @@ export class DelphiDb {
     const row = this.db
       .prepare(
         `SELECT
-           SUM(CASE WHEN judged_at IS NOT NULL AND COALESCE(verdict,'') != 'manipulation' THEN 1 ELSE 0 END) AS judged,
+           SUM(CASE WHEN judged_at IS NOT NULL AND COALESCE(verdict,'') NOT IN ('manipulation','rejected') AND COALESCE(status,'') != 'rejected' THEN 1 ELSE 0 END) AS judged,
            SUM(CASE WHEN judged_at IS NULL AND status IN ('queued','judging','submitted','pending') THEN 1 ELSE 0 END) AS pending
          FROM submissions`,
       )
@@ -1834,7 +1834,7 @@ export class DelphiDb {
     const dm = this.db
       .prepare(
         `SELECT COUNT(DISTINCT market_address) AS n FROM submissions
-         WHERE (judged_at IS NOT NULL AND COALESCE(verdict,'') != 'manipulation')
+         WHERE (judged_at IS NOT NULL AND COALESCE(verdict,'') NOT IN ('manipulation','rejected') AND COALESCE(status,'') != 'rejected')
             OR (judged_at IS NULL AND status IN ('queued','judging','submitted','pending'))`,
       )
       .get() as { n: number };
