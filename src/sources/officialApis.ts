@@ -173,7 +173,11 @@ async function fetchSwpc(
 
 function matchWikipedia(m: CompetitionMarket): Record<string, never> | null {
   const hay = haystack(m);
-  if (hay.includes("wikipedia") || hay.includes("siteinfo") || hay.includes("wikimedia")) {
+  if (
+    /siteinfo|wikipedia[^\n]{0,60}articles?|articles?[^\n]{0,60}wikipedia|special:statistics|wikimedia\.org\/api/i.test(
+      hay,
+    )
+  ) {
     return {};
   }
   return null;
