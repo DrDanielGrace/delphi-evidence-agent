@@ -414,6 +414,8 @@ export function getDelphiPrivateDashboard(db: DelphiDb) {
         : null,
     strikes24h: db.strikesInLast24h(),
     disabledFeatures: wstats.disabledFeatures ?? [],
+    // Full-market rotation coverage — PRIVATE admin only (never public).
+    coverage: db.coverageStats(),
   };
 
   return {

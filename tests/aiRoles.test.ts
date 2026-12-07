@@ -446,7 +446,7 @@ describe("deterministic fast-fail before the LLM checker", () => {
         claim: "old news",
         dateUtc: new Date(Date.now() - 96 * 3600e3).toISOString(), // before listedAt (-48h)
         direction: "yes",
-        sourceUrl: "https://www.bbc.com/news/x", // non-official too
+        sourceUrl: "https://random-blog.example/x", // non-official + non-trusted
         note: "n",
       },
     );

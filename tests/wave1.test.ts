@@ -277,13 +277,16 @@ describe("C2 DeepSeek protection", () => {
 // ---------------------------------------------------------------------------
 
 describe("C3 dead forecast fetchers", () => {
-  it("grid-energy fetcher is removed — elexon markets match nothing", () => {
+  it("dead grid-energy fetcher stays gone — elexon resolves via official grid-tso", () => {
     const m = makeMarket({
       question: "Will GB electricity demand on bmrs/elexon exceed 42,500 MW?",
       dataSources: ["https://bmrs.elexon.co.uk/"],
     });
+    // The banned public-forecast restater (grid-energy) is still removed;
+    // the official TSO demand feed is a primary source, not a restatement.
     expect(officialApiMatchName(m)).not.toBe("grid-energy");
-    expect(hasOfficialApiMatch(m)).toBe(false);
+    expect(officialApiMatchName(m)).toBe("grid-tso");
+    expect(hasOfficialApiMatch(m)).toBe(true);
   });
 
   it("swpc emits a submittable candidate only when observed Kp reached threshold", async () => {

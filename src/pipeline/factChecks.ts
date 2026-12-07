@@ -2,7 +2,10 @@ import type { CompetitionMarket, Direction } from "../types.js";
 import type { DelphiDb } from "../db/sqlite.js";
 import type { ProviderRouter, QuotaMode } from "../llm/providerRouter.js";
 import { CheckerUnavailableError } from "../llm/providerRouter.js";
-import { isOfficialPrimaryDomain } from "../sources/search.js";
+import {
+  isOfficialPrimaryDomain,
+  isTrustedNewsDomain,
+} from "../sources/search.js";
 import { isNearDuplicateText } from "../utils/sanitize.js";
 import { isPrecisionMode } from "./qualifyMode.js";
 import { createHash } from "node:crypto";
@@ -131,6 +134,11 @@ export interface FactCheckDeps {
    * every numeric threshold to 0.90 and requires all boolean fields true.
    */
   writerProvider?: string;
+  /**
+   * Restrict the consolidated checker to ONE provider (pre-submit rebuilds
+   * must re-check with the SAME checker that passed — never a second model).
+   */
+  onlyCheckerProvider?: "gemini_lite" | "deepseek";
   /** Internal: memoized result of the single consolidated checker call. */
   consolidatedCheck?: {
     fetched: boolean;
@@ -158,20 +166,56 @@ export interface FactCheckResult {
  * extrapolation math) is not a newly published primary fact.
  */
 export const PROJECTION_RE =
-  /nwps|national water prediction|\brfc\b|river forecast|interpolat|forecast stage|projected stage|model ensemble|open-?meteo|linear extrapolat|extrapolat|pegelonline|wsv\.de|elwis|wasserstand|\bgauge\b|\briver\b|stage (?:forecast|level)|forecast points|ensemble forecast|trend extrapolat|our (?:own )?project|swpc\.noaa\.gov\/.*forecast|3-day-geomag-forecast|bmrs\/api\/v1\/forecast|\/forecast\/demand|api\.open-meteo\.com|public forecast/i;
+  /nwps|national water prediction|\brfc\b|river forecast|interpolat|forecast stage|projected stage|model ensemble|open-?meteo|linear extrapolat|extrapolat|pegelonline|wsv\.de|elwis|wasserstand|\bgauge\b|\briver\b|stage (?:forecast|level)|forecast points|ensemble forecast|trend extrapolat|our (?:own )?project|swpc\.noaa\.gov\/.*forecast|3-day-geomag-forecast|api\.open-meteo\.com|public forecast/i;
 
 /** River/gauge market ban — mirrors the scorer's market-level ban. */
 export { isRiverGaugeMarket } from "../config/scoring.js";
 import { isRiverGaugeMarket } from "../config/scoring.js";
 
+/** Forecast-only weather/river sources — banned for every market, always. */
+const BANNED_FORECAST_SOURCE_RE =
+  /open-meteo\.com|water\.noaa\.gov|nwps|pegelonline|wsv\.de|elwis\.de/i;
+
+/** Official transmission-system-operator / grid-data domains — real
+ *  operator-published demand series ARE primary evidence (unlike the
+ *  public weather-forecast restatements that earned $0). */
+const OFFICIAL_GRID_OPERATOR_RE =
+  /(?:^|\.)(?:data\.elexon\.co\.uk|bmrs\.elexon\.co\.uk|elexon\.co\.uk|apidatos\.ree\.es|esios\.ree\.es|ree\.es|oasis\.caiso\.com|caiso\.com|eia\.gov|entsoe\.eu|rte-france\.com|netztransparenz\.de|fingrid\.fi|svk\.se|energinet\.dk|aemo\.com\.au|ercot\.com|pjm\.com|nyiso\.com|iso-ne\.com|misoenergy\.org)$/i;
+
+/** Is this URL an official grid/system operator data source? */
+export function isOfficialGridOperatorSource(
+  url: string | null | undefined,
+): boolean {
+  if (!url) return false;
+  let host: string;
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    host = url;
+  }
+  return OFFICIAL_GRID_OPERATOR_RE.test(host.replace(/^www\./, "").toLowerCase());
+}
+
 /**
  * Check 6 — reject public forecast restatements, river/gauge submissions,
  * and our own projection/extrapolation math built on old public data.
+ * Official TSO/grid-operator data is explicitly ALLOWED: real operator
+ * readings and day-ahead operator schedules are newly published primary
+ * facts, not restated public weather models.
  */
 export function failsProjectionCheck(
   market: CompetitionMarket,
   candidate: FactCheckCandidate,
 ): boolean {
+  // River/gauge markets and forecast-only sources are banned, always.
+  if (
+    isRiverGaugeMarket(market) ||
+    BANNED_FORECAST_SOURCE_RE.test(candidate.sourceUrl ?? "")
+  ) {
+    return true;
+  }
+  // Official grid/system-operator data is primary evidence — allowed.
+  if (isOfficialGridOperatorSource(candidate.sourceUrl)) return false;
   const blob = [
     candidate.claim ?? "",
     candidate.note ?? "",
@@ -180,7 +224,7 @@ export function failsProjectionCheck(
     market.question,
     market.resolutionCriteria ?? "",
   ].join("\n");
-  return PROJECTION_RE.test(blob) || isRiverGaugeMarket(market);
+  return PROJECTION_RE.test(blob);
 }
 
 /**
@@ -1174,7 +1218,11 @@ async function getCheckerOutcome(
   try {
     const res = await deps.router.checkGateJson<ConsolidatedCheckResult>(
       buildConsolidatedCheckPrompt(deps, market, candidate),
-      { label: "consolidated_check", mode: deps.mode },
+      {
+        label: "consolidated_check",
+        mode: deps.mode,
+        onlyProvider: deps.onlyCheckerProvider,
+      },
     );
     outcome.result = res.data ?? null;
     outcome.provider = res.provider ?? null;
@@ -1357,14 +1405,18 @@ function gatePromptBase(
     .join("\n");
 }
 
-/** Check 5 — one market, one direction (chosen_direction lock). */
+/** Check 5 — one market, one direction (chosen_direction lock; a verified
+ *  official-API reading also fixes the estimated side pre-first-submit —
+ *  settlement netting makes an opposite-direction note a guaranteed loss). */
 export function sameDirectionOnly(
   db: DelphiDb | undefined,
   market: CompetitionMarket,
   direction: Direction,
 ): boolean {
   if (!db) return true;
-  const locked = db.getChosenDirection(market.address);
+  const locked =
+    db.getChosenDirection(market.address) ??
+    (db.getState(`estimated_direction_${market.address}`) as Direction | null);
   return !locked || locked === direction;
 }
 
@@ -1379,6 +1431,25 @@ export function isContrarian(
 }
 
 const FC_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+
+/** Trusted-news rule: the note/claim must name the outlet it cites
+ *  ("Reuters reported …"), never an unattributed wire story. */
+function noteCitesOutlet(candidate: FactCheckCandidate): boolean {
+  if (!candidate.sourceUrl) return false;
+  const blob = `${candidate.note ?? ""} ${candidate.claim ?? ""}`;
+  let host: string;
+  try {
+    host = new URL(candidate.sourceUrl).hostname;
+  } catch {
+    host = candidate.sourceUrl;
+  }
+  const sld = host.replace(/^www\./, "").split(".")[0] ?? "";
+  if (sld.length < 2) return false;
+  return new RegExp(
+    `\\b${sld.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`,
+    "i",
+  ).test(blob);
+}
 
 function fcKey(m: CompetitionMarket, c: FactCheckCandidate): string {
   return createHash("sha256")
@@ -1451,7 +1522,15 @@ export async function runFactChecks(
   if (!publishedAfterMarketOpened(market, candidate)) {
     failed.push("publishedAfterMarketOpened");
   }
-  if (!isOfficialPrimaryDomain(candidate.sourceUrl, market)) {
+  // Non-primary sources survive ONLY as trusted news of record — and then
+  // they must clear the extra 0.90 checker bar in Phase 2 below.
+  const trustedNewsMode =
+    !isOfficialPrimaryDomain(candidate.sourceUrl, market) &&
+    isTrustedNewsDomain(candidate.sourceUrl);
+  if (
+    !isOfficialPrimaryDomain(candidate.sourceUrl, market) &&
+    !trustedNewsMode
+  ) {
     failed.push("isOfficialPrimarySource");
   }
   if (failsProjectionCheck(market, candidate)) {
@@ -1538,6 +1617,30 @@ export async function runFactChecks(
     !(await passesMinimumValueGate(deps, market, candidate))
   ) {
     failed.push("passesMinimumValue");
+  }
+
+  // Trusted-news extra bar: a non-primary wire/national outlet clears the
+  // deterministic source gate ONLY when the checker is >=0.90 certain on
+  // resolution-criteria match AND overall confidence, and the note cites
+  // the outlet itself (same bar as the DeepSeek self-check).
+  if (trustedNewsMode) {
+    const cited = noteCitesOutlet(candidate);
+    const tnPass =
+      cited &&
+      (await consolidatedGate(
+        deps,
+        "tnws",
+        market,
+        candidate,
+        0.9,
+        0.9,
+        (v) =>
+          typeof v.matches_resolution_criteria === "number" &&
+          v.matches_resolution_criteria >= 0.9 &&
+          typeof v.confidence === "number" &&
+          v.confidence >= 0.9,
+      ));
+    if (!tnPass) failed.push("isOfficialPrimarySource");
   }
 
   // Both checkers down: NEVER submit — caller defers to the Gemini reset.

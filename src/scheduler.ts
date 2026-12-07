@@ -399,6 +399,35 @@ async function handleTerminalSubmission(
  * Rank pings go to Telegram only when we EARNED or CLIMBED —
  * rank drops and flat $0 snapshots never ping.
  */
+/**
+ * Full-market rotation for the periodic sweep — every eligible open market
+ * gets researched within 2–3 sweeps: never-researched markets first
+ * (score DESC), then least-recently-researched (oldest first, score DESC).
+ */
+export function selectNextSweepBatch<
+  T extends {
+    market: Pick<CompetitionMarket, "address">;
+    ranking: Pick<MarketRanking, "score">;
+  },
+>(
+  ranked: T[],
+  db: Pick<DelphiDb, "lastResearchedAt">,
+  batchSize = 20,
+): T[] {
+  return [...ranked]
+    .sort((a, b) => {
+      const aT = db.lastResearchedAt(a.market.address);
+      const bT = db.lastResearchedAt(b.market.address);
+      if (aT === null && bT !== null) return -1;
+      if (aT !== null && bT === null) return 1;
+      if (aT !== null && bT !== null && aT !== bT) {
+        return aT < bT ? -1 : 1; // ISO timestamps sort chronologically
+      }
+      return b.ranking.score - a.ranking.score;
+    })
+    .slice(0, batchSize);
+}
+
 export function shouldPingRankChange(r: {
   rankDelta: number | null;
   settlementDeltaUsd: number | null;
@@ -841,10 +870,12 @@ export function startScheduler(deps: SchedulerDeps): () => void {
     );
   };
 
-  /** searchSweep (8m) — top-ranked markets back into the pool at priority 10. */
+  /** searchSweep (8m) — full-market rotation back into the pool at priority 10. */
   const searchSweep = async () => {
     await syncQualifyMode(deps.db, deps.telegram).catch(() => undefined);
-    for (const r of latestRanked.slice(0, 20)) enqueue(r, 10, "periodic");
+    for (const r of selectNextSweepBatch(latestRanked, deps.db, 20)) {
+      enqueue(r, 10, "periodic");
+    }
   };
 
   /** pollSubmissions (2m) — verdict polling + the submit-queue drain. */

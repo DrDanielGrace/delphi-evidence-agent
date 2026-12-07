@@ -14,6 +14,7 @@ import {
   officialUrlFor,
 } from "./releaseCalendar.js";
 import { matchLocalPrimary } from "../sources/recipes/localPrimary.js";
+import { marketOrganizerSlugs } from "../sources/search.js";
 import { namedReleaseUrls } from "../sources/recipes/softwareReleases.js";
 import { sanitizeScrapedText } from "../utils/sanitize.js";
 import {
@@ -165,6 +166,28 @@ export function officialFeedsForUrl(
   if (/(^|\.)parlament\.ch$/.test(host)) {
     add("https://ws-old.parlament.ch/affairs?format=json&pageNumber=1", "api");
   }
+  // Official grid/system-operator data — real TSO demand series, not the
+  // banned public forecast restatements.
+  if (/(^|\.)(?:elexon\.co\.uk|bmreports\.com)$/.test(host)) {
+    add(
+      "https://data.elexon.co.uk/bmrs/api/v1/forecast/demand/day-ahead?format=json",
+      "api",
+    );
+    add(
+      "https://data.elexon.co.uk/bmrs/api/v1/demand/outturn?format=json",
+      "api",
+    );
+  }
+  if (/(^|\.)(?:ree\.es|esios\.ree\.es|apidatos\.ree\.es)$/.test(host)) {
+    const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+    add(
+      `https://apidatos.ree.es/en/datos/demanda/evolucion?start_date=${day(Date.now())}T00:00&end_date=${day(Date.now() + 2 * 86400e3)}T23:59&time_trunc=hour`,
+      "api",
+    );
+  }
+  if (/(^|\.)caiso\.com$/.test(host)) {
+    add("https://www.caiso.com/outlook/SP/demand.csv", "api");
+  }
   const gh = host === "github.com" ? /^\/([^/]+)\/([^/]+)/.exec(u.pathname) : null;
   if (gh) {
     add(
@@ -209,6 +232,14 @@ export function discoverWatchedSourcesForMarket(
   for (const u of namedReleaseUrls(market)) push(u);
   const lp = matchLocalPrimary(market);
   if (lp) push(officialUrlFor(market));
+
+  // Organizer-domain fallback — a market whose only listed source was an
+  // aggregator (filtered out above) still gets watched on the event
+  // organizer's own domain derived from the question's brand slug.
+  if (feeds.length + pages.length === 0) {
+    const slug = [...marketOrganizerSlugs(market)][0];
+    if (slug) push(`https://www.${slug}.com/`);
+  }
 
   const kept = [...feeds, ...pages].slice(0, MAX_WATCHED_SOURCES_PER_MARKET);
   for (const s of kept) {

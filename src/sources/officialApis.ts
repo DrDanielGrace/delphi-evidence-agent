@@ -6,6 +6,7 @@ import {
   extractTargetInstants,
   extractThreshold,
   getJson,
+  getText,
   haystack,
   round2,
   writeCsv,
@@ -209,6 +210,147 @@ async function fetchWikipedia(
 }
 
 // ---------------------------------------------------------------------------
+// 8. Official grid / system-operator demand data — Elexon BMRS (GB), REE
+//    esios (Spain), CAISO (California). Operator-published demand series are
+//    primary facts, NOT the banned public weather/forecast restatements.
+// ---------------------------------------------------------------------------
+
+type TsoKind = "elexon" | "ree" | "caiso";
+
+function matchGridTso(m: CompetitionMarket): TsoKind | null {
+  const hay = haystack(m);
+  if (/elexon|bmrs|\bindo\b/i.test(hay)) return "elexon";
+  if (/ree\.es|esios|red el[ée]ctrica/i.test(hay)) return "ree";
+  if (/caiso/i.test(hay)) return "caiso";
+  return null;
+}
+
+const ELEXON_FORECAST_URL =
+  "https://data.elexon.co.uk/bmrs/api/v1/forecast/demand/day-ahead?format=json";
+const CAISO_DEMAND_URL = "https://www.caiso.com/outlook/SP/demand.csv";
+
+/**
+ * Official TSO JSON/CSV fetcher. Extracts MW demand readings vs the market
+ * threshold, writes a CSV artifact, and reports the feed's own publish
+ * timestamp for staleness checks. Strictly operator endpoints — never
+ * weather models, never Open-Meteo.
+ */
+export async function fetchOfficialGridTso(
+  m: CompetitionMarket,
+  artifactsDir: string,
+): Promise<OfficialApiResult[]> {
+  const kind = matchGridTso(m);
+  if (!kind) return [];
+  const threshold = extractThreshold(m);
+  const rows: { at: string; mw: number; published?: string }[] = [];
+  let sourceUrl = "";
+  let title = "";
+  let publisher = "";
+  let sourceUpdatedAtUtc: string | undefined;
+
+  if (kind === "elexon") {
+    sourceUrl = ELEXON_FORECAST_URL;
+    title = "Elexon BMRS day-ahead national demand (MW)";
+    publisher = "Elexon BMRS";
+    const data = await getJson<
+      { startTime?: string; publishTime?: string; demand?: number }[]
+    >(sourceUrl);
+    for (const r of data ?? []) {
+      if (typeof r.demand !== "number" || !r.startTime) continue;
+      rows.push({ at: r.startTime, mw: r.demand, published: r.publishTime });
+    }
+    const pubs = rows.map((r) => r.published).filter((p): p is string => !!p);
+    if (pubs.length) sourceUpdatedAtUtc = pubs.sort().at(-1);
+  } else if (kind === "ree") {
+    const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+    sourceUrl =
+      `https://apidatos.ree.es/en/datos/demanda/evolucion` +
+      `?start_date=${day(Date.now())}T00:00` +
+      `&end_date=${day(Date.now() + 2 * 86400e3)}T23:59&time_trunc=hour`;
+    title = "REE esios peninsular demand evolution (MW)";
+    publisher = "Red Eléctrica de España (esios)";
+    const data = await getJson<{
+      data?: { attributes?: { content?: { attributes?: { title?: string; values?: { value?: number; datetime?: string }[] } }[] } };
+    }>(sourceUrl);
+    for (const c of data?.data?.attributes?.content ?? []) {
+      for (const v of c?.attributes?.values ?? []) {
+        if (typeof v.value !== "number" || !v.datetime) continue;
+        rows.push({ at: v.datetime, mw: v.value });
+      }
+    }
+    if (rows.length) sourceUpdatedAtUtc = rows.map((r) => r.at).sort().at(-1);
+  } else {
+    sourceUrl = CAISO_DEMAND_URL;
+    title = "CAISO SP demand outlook (MW)";
+    publisher = "California ISO";
+    const csv = await getText(sourceUrl);
+    for (const line of csv.split("\n").slice(1)) {
+      const cols = line.split(",");
+      if (cols.length < 2) continue;
+      const ms = Date.parse(cols[0]!.trim());
+      if (!Number.isFinite(ms)) continue;
+      const at = new Date(ms).toISOString();
+      const mw = cols
+        .slice(1)
+        .map((c) => Number(c.trim()))
+        .find((n) => Number.isFinite(n) && n > 100);
+      if (mw === undefined) continue;
+      rows.push({ at, mw });
+    }
+    if (rows.length) sourceUpdatedAtUtc = rows.map((r) => r.at).sort().at(-1);
+  }
+
+  if (!rows.length) {
+    return [
+      {
+        fetcher: "grid-tso",
+        title: `${title} — no rows parsed`,
+        summary: `Fetcher error: no MW readings parsed from ${sourceUrl}`,
+        sourceUrl,
+        publisher,
+        retrievedAtUtc: new Date().toISOString(),
+        contextOnly: true,
+      },
+    ];
+  }
+
+  rows.sort((a, b) => a.at.localeCompare(b.at));
+  const peak = rows.reduce((p, r) => (r.mw > p.mw ? r : p), rows[0]!);
+  const latest = rows[rows.length - 1]!;
+  const delta =
+    threshold !== null ? round2(latest.mw - threshold) : null;
+  const csvPath = writeCsv(
+    artifactsDir,
+    `grid_tso_${kind}`,
+    ["time_utc", "demand_mw", "publish_time"],
+    rows.map((r) => [r.at, r.mw, r.published ?? ""]),
+  );
+
+  return [
+    {
+      fetcher: `grid-tso-${kind}`,
+      title,
+      summary:
+        `${publisher}: latest demand ${round2(latest.mw)} MW at ${latest.at}` +
+        `; peak ${round2(peak.mw)} MW at ${peak.at}` +
+        (threshold !== null
+          ? `; vs threshold ${threshold} MW (delta ${delta})`
+          : "") +
+        `. ${rows.length} interval(s) since ${rows[0]!.at}.`,
+      sourceUrl,
+      publisher,
+      retrievedAtUtc: new Date().toISOString(),
+      sourceUpdatedAtUtc,
+      csvPath,
+      mathSummary:
+        `latest=${round2(latest.mw)} MW peak=${round2(peak.mw)} MW` +
+        (delta !== null ? ` delta ${delta}` : "") +
+        ` n=${rows.length}`,
+    },
+  ];
+}
+
+// ---------------------------------------------------------------------------
 // registry
 // ---------------------------------------------------------------------------
 
@@ -239,6 +381,11 @@ const FETCHERS: Fetcher[] = [
   // disabled — pure forecast/extrapolation candidates earn $0, so the miner
   // must only propose newly published primary facts.
   { name: "swpc", match: matchSwpc, run: fetchSwpc },
+  {
+    name: "grid-tso",
+    match: matchGridTso,
+    run: (m, _p, dir) => fetchOfficialGridTso(m, dir),
+  },
   {
     name: "official-stats",
     match: matchOfficialStatsRecipe,

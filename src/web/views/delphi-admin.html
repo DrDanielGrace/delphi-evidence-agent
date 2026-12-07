@@ -154,6 +154,7 @@
       <div class="eb"><span id="wSources">—</span> <span class="dim muted" style="font-size:13px">sources</span></div>
       <div class="es" id="wChanges">— changes (24h)</div>
       <div class="es" id="wBurst">— burst windows</div>
+      <div class="es" id="wCoverage">— coverage</div>
       <div class="warn" id="wDisabled" hidden></div>
     </div>
     <div class="card e">
@@ -281,6 +282,9 @@ function load(){fetch("/api/delphi/private").then(r=>r.json()).then(d=>{
   document.getElementById("wSources").textContent=w.watchedSourcesCount??0;
   document.getElementById("wChanges").textContent=`${w.changesDetected24h??0} changes (24h)`;
   document.getElementById("wBurst").textContent=`${w.activeBurstWindows??0} burst windows`;
+  const cov=w.coverage||{};
+  document.getElementById("wCoverage").textContent=
+    `Coverage: ${cov.researchedMarkets??0}/${cov.openMarkets??0} open · ${cov.marketsWithAccepted??0} accepted`;
   const wd=document.getElementById("wDisabled");
   wd.hidden=!wBad;
   if(wBad)wd.textContent=`disabled: ${(w.disabledFeatures||[]).join(", ")}`;

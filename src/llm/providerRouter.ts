@@ -780,10 +780,18 @@ export class ProviderRouter {
    */
   async checkGateJson<T>(
     prompt: string,
-    opts: { label?: string; mode?: QuotaMode } = {},
+    opts: {
+      label?: string;
+      mode?: QuotaMode;
+      /**
+       * Pin the check to ONE provider (pre-submit rebuilds re-check with
+       * the SAME checker that passed — NEVER a second model fallback).
+       */
+      onlyProvider?: "gemini_lite" | "deepseek";
+    } = {},
   ): Promise<{ data: T; provider: ProviderName; model?: string }> {
     const mode = opts.mode ?? "background";
-    const steps: { provider: ProviderName; model?: string; fn: () => Promise<T> }[] = [
+    const all: { provider: ProviderName; model?: string; fn: () => Promise<T> }[] = [
       {
         provider: "gemini_lite",
         model: this.cfg.geminiModel,
@@ -799,6 +807,9 @@ export class ProviderRouter {
             .then((r) => r.data),
       },
     ];
+    const steps = opts.onlyProvider
+      ? all.filter((s) => s.provider === opts.onlyProvider)
+      : all;
     try {
       return await this.through(steps);
     } catch (e) {

@@ -26,9 +26,9 @@ describe("scoreMarketForRanking", () => {
     const r = scoreMarketForRanking(m, { ...baseCtx, isNewMarket: true });
     expect(r.priorityTier).toBe(1);
     expect(r.isNewMarket).toBe(true);
-    // base = $20 pot * 72h * oddsDistance(0.5/0.5 -> 1.0) * learn 1 = 1440;
+    // base = $20 pot * conf 0.4 (50/50) * 72h * oddsDistance 1.0 * learn 1 = 576;
     // full pot (>=90%) applies the 1.35x potPriority multiplier to the total.
-    expect(r.score).toBeCloseTo((1440 + 100_000) * 1.35, 0);
+    expect(r.score).toBeCloseTo((576 + 100_000) * 1.35, 0);
   });
 
   it("tier 2 (+500) when cutoff <= 6h and not new", () => {
@@ -95,10 +95,11 @@ describe("scoreMarketForRanking", () => {
       baseCtx,
     );
     // oddsDistance: 50/50 -> 1.0; 97/3 -> min(0.03)*2 = 0.06.
-    // base = $20 * 72h * distance -> mid 1440, extreme 86.4 — both get the
-    // 1.35x full-pot multiplier.
-    expect(mid.score).toBeCloseTo(1440 * 1.35, 0);
-    expect(extreme.score).toBeCloseTo(20 * 72 * 0.06 * 1.35);
+    // directionConfidence: 50/50 -> 0.4; 97/3 -> 0.4+0.6*0.94 = 0.964.
+    // base = $20 * conf * 72h * distance -> mid 576, extreme 83.29 — both get
+    // the 1.35x full-pot multiplier.
+    expect(mid.score).toBeCloseTo(576 * 1.35, 0);
+    expect(extreme.score).toBeCloseTo(20 * 0.964 * 72 * 0.06 * 1.35);
   });
 
   it("learnMultiplier scales the base score multiplicatively", () => {
@@ -114,9 +115,9 @@ describe("scoreMarketForRanking", () => {
       ...baseCtx,
       learnMultiplier: 0.7,
     });
-    expect(flat.score).toBeCloseTo(1440 * 1.35, 0);
-    expect(boosted.score).toBeCloseTo(1440 * 1.5 * 1.35, 0);
-    expect(penalized.score).toBeCloseTo(1440 * 0.7 * 1.35, 0);
+    expect(flat.score).toBeCloseTo(576 * 1.35, 0);
+    expect(boosted.score).toBeCloseTo(576 * 1.5 * 1.35, 0);
+    expect(penalized.score).toBeCloseTo(576 * 0.7 * 1.35, 0);
   });
 
   it("express tiers: +50000 sniper window, +25000 pre-cutoff rush", () => {
@@ -143,10 +144,10 @@ describe("scoreMarketForRanking", () => {
       makeMarket({ potsRemaining: { judgement: "10000000", settlement: "30000000" } }),
       baseCtx,
     );
-    // Half pot = $10 x 72h x 1.0 = 720 (falling -> 0.85x) vs full 1440
-    // (full -> 1.35x); pot-dropping is a flag, the multiplier shifts score.
+    // Half pot = $10 x conf 0.4 x 72h x 1.0 = 288 (falling -> 0.85x) vs
+    // full 576 (full -> 1.35x); pot-dropping is a flag, multiplier shifts.
     expect(half.potDropping).toBe(true);
-    expect(full.score - half.score).toBeCloseTo(1440 * 1.35 - 720 * 0.85);
+    expect(full.score - half.score).toBeCloseTo(576 * 1.35 - 288 * 0.85);
   });
 
   it("marks pot_empty markets ineligible", () => {
@@ -200,8 +201,8 @@ describe("pot-dropping + learn-loop boosts", () => {
       listedAt: new Date(Date.now() - 72 * 3600e3).toISOString(),
     });
     const r = scoreMarketForRanking(far, baseCtx);
-    // hours clamped to 120: $20 * 120 * 1.0 = 2400, x1.35 full-pot.
-    expect(r.score).toBeCloseTo(2400 * 1.35, 0);
+    // hours clamped to 120: $20 * conf 0.4 * 120 * 1.0 = 960, x1.35 full-pot.
+    expect(r.score).toBeCloseTo(960 * 1.35, 0);
   });
 });
 
@@ -397,9 +398,9 @@ describe("sourceFocusMultiplier — local-language + release-sniper priority", (
     const githubScore = scoreMarketForRanking(githubRelease(), baseCtx).score;
     const localScore = scoreMarketForRanking(local, baseCtx).score;
     // GitHub release markets are de-prioritized (0.45x) outside snipe windows.
-    expect(githubScore).toBeCloseTo(20 * 72 * 1 * 0.45 * 1.35, 0);
+    expect(githubScore).toBeCloseTo(20 * 0.4 * 72 * 1 * 0.45 * 1.35, 0);
     // Local-language official markets get a 1.6x boost.
-    expect(localScore).toBeCloseTo(20 * 72 * 1 * 1.6 * 1.35, 0);
+    expect(localScore).toBeCloseTo(20 * 0.4 * 72 * 1 * 1.6 * 1.35, 0);
     expect(localScore).toBeGreaterThan(githubScore);
   });
 
@@ -412,7 +413,7 @@ describe("sourceFocusMultiplier — local-language + release-sniper priority", (
     }).score;
     // Snipe window keeps full base score AND the +50000 express boost,
     // all under the 1.35x full-pot multiplier.
-    expect(snipe).toBeCloseTo((20 * 72 * 1 + 50_000) * 1.35, 0);
+    expect(snipe).toBeCloseTo((20 * 0.4 * 72 * 1 + 50_000) * 1.35, 0);
     expect(snipe).toBeGreaterThan(localScore);
   });
 });

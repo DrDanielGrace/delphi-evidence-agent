@@ -133,6 +133,31 @@ export function expectedMoveNats(
 /** Delphi's real rMinNats floor — smaller moves earn $0. */
 export const MIN_EXPECTED_MOVE_NATS = 0.02;
 
+/**
+ * Directional confidence for the 60% settlement pot: how certain we are
+ * that the crowd-leaning side is the side our evidence will actually move.
+ * `0.4` at a pure 50/50 coin-flip up to `1.0` when the odds (or a verified
+ * official reading supplied via `evidenceStrength`) lean strongly to one
+ * side. The settlement half of the pot is NETTED per market — backing the
+ * wrong direction forfeits it entirely, so confident directions rank
+ * higher and high-confidence markets invite 2–3 distinct-fact notes.
+ */
+export function estimateDirectionConfidence(
+  market: CompetitionMarket,
+  evidenceStrength?: number,
+): { direction: Direction; confidence: number } {
+  const direction: Direction = market.odds.yes >= 0.5 ? "yes" : "no";
+  // 50/50 -> 0.4; fully skewed odds -> 1.0 (|p-0.5|*2 is the odds lean).
+  const oddsConf = 0.4 + 0.6 * Math.min(1, Math.abs(market.odds.yes - 0.5) * 2);
+  const strength =
+    evidenceStrength !== undefined
+      ? Math.min(1, Math.max(0, evidenceStrength))
+      : null;
+  const confidence =
+    strength === null ? oddsConf : Math.min(1, (oddsConf + strength) / 2);
+  return { direction, confidence };
+}
+
 /** Queue-priority boost for the biggest expected forecast moves. */
 export function expectedMoveBoost(nats: number): number {
   if (nats >= 0.08) return 70;
@@ -287,17 +312,25 @@ export function scoreMarketForRanking(
         !sniperActive
         ? 0.85
         : 1;
-  // Already-submitted markets discount — gentler 0.7x while multi-note
-  // slots remain (fresh facts on the same market still compete); 0.4x when
-  // multi-note is off or slots are exhausted.
+  // Direction confidence: pot left × direction confidence × clamped time
+  // to cutoff — the settlement 60% is netted, so a clear side is worth
+  // more than a coin-flip market at equal pot/hours.
+  const directionConfidence = estimateDirectionConfidence(market).confidence;
+  // Already-submitted markets discount — gentler while multi-note slots
+  // remain: 0.7x normally, softened to 0.85x on high-confidence markets so
+  // we actively hunt 2–3 distinct same-direction facts (top agents sit at
+  // ~2.5/market); 0.4x when multi-note is off or slots are exhausted.
   const alreadySubmittedDiscount =
     ctx.alreadySubmitted === true
       ? ctx.multiNoteEnabled !== false && (ctx.remainingSlotsOnMarket ?? 0) > 0
-        ? 0.7
+        ? directionConfidence >= 0.7
+          ? 0.85
+          : 0.7
         : 0.4
       : 1;
   const score =
     (judgementRemainingUsd *
+      directionConfidence *
       Math.max(1, Math.min(120, Math.max(0, hoursToCutoff))) *
       oddsDistance *
       learnMultiplier *

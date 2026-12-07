@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import type { Config } from "../config/env.js";
 import type { DelphiDb } from "../db/sqlite.js";
@@ -62,9 +63,12 @@ import {
   fetchMainstreamNewsHeadlines,
   fetchSanitizedPage,
   isOfficialPrimaryDomain,
+  isTrustedNewsDomain,
+  marketOrganizerSlugs,
   searchWeb,
   type SearchResult,
 } from "../sources/search.js";
+import { officialUrlFor } from "./releaseCalendar.js";
 import { buildAlertEmbed, buildSubmissionEmbed, DiscordNotifier } from "../notify/discord.js";
 import { formatAlertHtml, TelegramNotifier } from "../notify/telegram.js";
 import type {
@@ -214,6 +218,11 @@ export interface SubmitCandidateLike {
   filePath?: string | null;
   /** Qualify-mode candidate: bypasses ONLY the zero-pay yield guard. */
   qualifyMode?: boolean;
+  /** Candidate row creation time — fresh-skip needs the mint timestamp. */
+  createdAt?: string;
+  /** The checker provider that passed this candidate originally — a
+   *  rebuild re-check must run the SAME checker, never a second model. */
+  checkerProvider?: string | null;
 }
 
 export interface RebuildFreshResult {
@@ -247,8 +256,11 @@ export async function rebuildFreshBeforeSubmit(
   if (deadReason) return { ok: false, official, reason: deadReason };
 
   // 1. Live entry-state + limits re-check.
+  let entry:
+    | Awaited<ReturnType<DelphiEvidenceClient["getEntryState"]>>
+    | null = null;
   if (deps.delphi && !deps.cfg.dryRun) {
-    const entry = await deps.delphi.getEntryState(market.address).catch(() => null);
+    entry = await deps.delphi.getEntryState(market.address).catch(() => null);
     if (entry && (!entry.data.canSubmit || entry.data.remainingOnMarket === 0)) {
       return {
         ok: false,
@@ -336,7 +348,9 @@ export async function rebuildFreshBeforeSubmit(
   //    direction — abort + flip-lock the market when they don't.
   const best = fresh.find((o) => o.csvPath) ?? fresh[0];
   const inferred = inferDirection(market, best);
-  const locked = deps.db.getChosenDirection(market.address);
+  const locked =
+    deps.db.getChosenDirection(market.address) ??
+    (deps.db.getState(`estimated_direction_${market.address}`) as Direction | null);
   const expected = locked ?? candidate.direction;
   if (inferred && expected && inferred !== expected) {
     deps.db.setDirectionFlipped(market.address);
@@ -351,6 +365,31 @@ export async function rebuildFreshBeforeSubmit(
       official,
       directionFlipped: true,
       reason: `fresh data implies ${inferred} vs locked ${expected}`,
+    };
+  }
+
+  // 3b. Fresh-skip: a candidate minted <2 min ago on an unchanged official
+  //     feed (sourceUpdatedAtUtc not newer than its createdAt, or the same
+  //     reading) needs NO note rewrite and NO second LLM check — the same
+  //     fact was just written and checked once. Deterministic guards only.
+  const createdMs = Date.parse(candidate.createdAt ?? "");
+  const srcUpdatedMs = Date.parse(best.sourceUpdatedAtUtc ?? "");
+  const sameReading =
+    Number.isFinite(createdMs) &&
+    Date.now() - createdMs < 2 * 60_000 &&
+    (!Number.isFinite(srcUpdatedMs) || srcUpdatedMs <= createdMs);
+  if (sameReading) {
+    if (candidate.note && containsUnfilledPlaceholder(candidate.note)) {
+      return { ok: false, official, reason: "unfilled_placeholder" };
+    }
+    const recheck = preSubmitRecheck(market, fresh, entry?.data ?? null);
+    if (!recheck.ok) return { ok: false, official, reason: recheck.reason };
+    return {
+      ok: true,
+      official,
+      note: candidate.note ?? undefined,
+      filePath: best.csvPath ?? candidate.filePath ?? undefined,
+      reason: "fresh <2m candidate on unchanged feed — skipped rewrite",
     };
   }
 
@@ -426,6 +465,13 @@ export async function rebuildFreshBeforeSubmit(
         mode: "background",
         precisionMode: isPrecisionMode(deps.db.qualificationCounts()),
         writerProvider: noteRes?.provider,
+        // Single-checker rebuild: the SAME checker that passed the note
+        // originally re-checks it — never a second model fallback.
+        onlyCheckerProvider:
+          candidate.checkerProvider === "gemini_lite" ||
+          candidate.checkerProvider === "deepseek"
+            ? candidate.checkerProvider
+            : undefined,
       },
       market,
       fcCandidate,
@@ -570,7 +616,13 @@ export async function gatherPrimaryContent(
   deps: ResearchDeps,
   lp: LocalPrimaryPlan | null = null,
   native?: { hl: string; gl: string } | null,
-  opts: { mode?: QuotaMode; preEvent?: boolean } = {},
+  opts: {
+    mode?: QuotaMode;
+    preEvent?: boolean;
+    /** Filled with sha256(pageText.slice(0,20000)) per fetched URL so the
+     *  caller can mark rejected-URL memory on deterministic rejects. */
+    urlHashes?: Map<string, string>;
+  } = {},
 ): Promise<string> {
   const parts: string[] = [];
   if (opts.preEvent) {
@@ -600,11 +652,9 @@ export async function gatherPrimaryContent(
     );
   }
   const results: SearchResult[] = [];
-  // Time-sensitive official records (parliament/court/council/speeches)
-  // decay fast — restrict Serper to the past month so we get fresh releases
-  // instead of static 2023 homepage index pages.
-  const TIME_SENSITIVE =
-    /parliament|assembly|bundestag|senat|sénat|curia|court|verfassungsgericht|cabinet|council|docket|hearing|sitzung|plenary|speech|fomc|minute|protocol|agenda|vorlage|decision|beschluss|arrêt|judgment|tribunal|volksinitiative|session/i;
+  // Freshness comes from the market's own listing date — listedAt drives
+  // qdr:d / qdr:w + SearXNG time_range/after: inside searchWeb (the stale
+  // month-wide window was removed; never re-add a per-query tbs override).
   const runQuery = async (q: string) => {
     try {
       results.push(
@@ -612,7 +662,7 @@ export async function gatherPrimaryContent(
           router: deps.router,
           hl: lp ? lp.hl : (native?.hl ?? undefined),
           gl: lp ? lp.gl : (native?.gl ?? undefined),
-          tbs: TIME_SENSITIVE.test(q) ? "qdr:m" : undefined,
+          listedAt: market.listedAt,
           mode: opts.mode,
         })),
       );
@@ -669,6 +719,16 @@ export async function gatherPrimaryContent(
   fetched.forEach((f, i) => {
     const r = topPages[i];
     const text = f.status === "fulfilled" ? f.value : "";
+    if (text) {
+      // Rejected-URL memory: same URL + same content hash was already
+      // dropped by a deterministic gate — never re-extract a stale
+      // pre-listing page. A changed page (new hash) passes through again.
+      const hash = createHash("sha256")
+        .update(text.slice(0, 20_000))
+        .digest("hex");
+      opts.urlHashes?.set(r.url, hash);
+      if (deps.db.isUrlRejected(r.url, hash)) return;
+    }
     // JS-shell pages ("RPEX"-style stubs) carry no evidence — fall back to
     // the search snippet instead of feeding the model a 4-char page.
     if (text.length >= 120) {
@@ -678,6 +738,98 @@ export async function gatherPrimaryContent(
     }
   });
   return parts.join("\n\n---\n\n").slice(0, 30_000);
+}
+
+/**
+ * Primary follow-through — a fresh secondary fact (post-listing, real
+ * evidence) that fails the official-domain gate gets ONE targeted
+ * `site:<officialHost>` search on the market's own official domain(s).
+ * When an official primary URL overlaps the claim's key tokens, the
+ * candidate upgrades to that primary source instead of dying on the
+ * deterministic domain check.
+ */
+export async function followThroughToOfficialSource(
+  market: CompetitionMarket,
+  candidate: Pick<EvidenceCandidate, "claim" | "sourceUrl">,
+  deps: ResearchDeps,
+): Promise<{ url: string; verifiedPrimary: boolean } | null> {
+  const hostOf = (u: string | null | undefined): string | null => {
+    try {
+      return u
+        ? new URL(u).hostname.replace(/^www\./, "").toLowerCase()
+        : null;
+    } catch {
+      return null;
+    }
+  };
+  // Official host(s) for this market: listed data sources, the release-
+  // calendar official URL, and the organizer domain the question names.
+  const hosts = new Set<string>();
+  for (const u of market.dataSources ?? []) {
+    const h = hostOf(u);
+    if (h) hosts.add(h);
+  }
+  const oh = hostOf(officialUrlFor(market));
+  if (oh) hosts.add(oh);
+  for (const slug of marketOrganizerSlugs(market)) hosts.add(`${slug}.com`);
+  const candHost = hostOf(candidate.sourceUrl);
+  const targets = [...hosts].filter(
+    (h) =>
+      h !== candHost && isOfficialPrimaryDomain(`https://${h}/`, market),
+  );
+  if (!targets.length) return null;
+
+  // Top 4–6 meaningful claim tokens drive the single targeted query.
+  const STOP = new Set([
+    "that", "this", "with", "from", "will", "have", "been", "were",
+    "than", "into", "their", "there", "about", "said", "says",
+    "report", "reports", "reported", "announced", "according",
+    "official", "published", "over", "under", "after", "before",
+  ]);
+  const words = (candidate.claim ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length > 3 && !STOP.has(w))
+    .slice(0, 6);
+  if (words.length < 2) return null;
+
+  for (const host of targets.slice(0, 2)) {
+    let hits: SearchResult[] = [];
+    try {
+      hits = await searchWeb(
+        `site:${host} ${words.join(" ")}`,
+        deps.db,
+        deps.cfg,
+        {
+          router: deps.router,
+          listedAt: market.listedAt,
+          allowPaidSearch: false,
+        },
+      );
+    } catch {
+      continue;
+    }
+    for (const r of hits.slice(0, 3)) {
+      if (hostOf(r.url) !== host || !isOfficialPrimaryDomain(r.url, market)) {
+        continue;
+      }
+      let text = "";
+      try {
+        text = await fetchSanitizedPage(r.url, deps.db, {
+          artifactsDir: deps.cfg.artifactsDir,
+        });
+      } catch {
+        text = "";
+      }
+      const hay = `${r.snippet ?? ""} ${text}`.toLowerCase();
+      const overlap = words.filter((w) => hay.includes(w)).length;
+      if (overlap >= Math.max(2, Math.ceil(words.length / 2))) {
+        return { url: r.url, verifiedPrimary: true };
+      }
+    }
+  }
+  return null;
 }
 
 /**
@@ -1033,6 +1185,20 @@ export async function runResearchCycle(
           }
         }
       }
+      // Estimated-direction lock: a verified official-API reading vs the
+      // market threshold fixes the side even before our first submit —
+      // settlement netting makes hedged opposite-direction notes a loss.
+      // A newer official reading may re-set it; nothing else may.
+      const bestOfficial = official.find((o) => o.csvPath) ?? official[0];
+      const estimatedDir = bestOfficial
+        ? inferDirection(market, bestOfficial)
+        : null;
+      if (estimatedDir) {
+        deps.db.setState(
+          `estimated_direction_${market.address}`,
+          estimatedDir,
+        );
+      }
 
       // 2. Query plan (reader chain: gemini_lite -> groq -> openrouter -> deepseek).
       let plan: QueryPlan = {};
@@ -1088,6 +1254,7 @@ export async function runResearchCycle(
         (Number.isFinite(Date.parse(market.closesAt)) &&
           Number.isFinite(Date.parse(market.evidenceCutoffAt)) &&
           Date.parse(market.closesAt) > Date.parse(market.evidenceCutoffAt));
+      const urlHashes = new Map<string, string>();
       const primaryContent = await gatherPrimaryContent(
         market,
         plan,
@@ -1095,7 +1262,7 @@ export async function runResearchCycle(
         deps,
         lp,
         native,
-        { mode: quotaMode, preEvent },
+        { mode: quotaMode, preEvent, urlHashes },
       );
 
       // 5. Extract + novelty pre-filter (reader chain). Never burn an LLM
@@ -1242,9 +1409,36 @@ export async function runResearchCycle(
         const detFailed: FactCheckName[] = [];
         if (!publishedAfterMarketOpened(market, candidate)) {
           detFailed.push("publishedAfterMarketOpened");
+          // Rejected-URL memory — same page content must never re-enter
+          // the extraction context on the next rotation pass.
+          if (candidate.sourceUrl) {
+            const h =
+              urlHashes.get(candidate.sourceUrl) ??
+              createHash("sha256")
+                .update(`${candidate.sourceUrl}|${candidate.claim ?? ""}`)
+                .digest("hex");
+            deps.db.markUrlRejected(
+              candidate.sourceUrl,
+              h,
+              "publishedAfterMarketOpened",
+            );
+          }
         }
         if (!isOfficialPrimaryDomain(candidate.sourceUrl, market)) {
-          detFailed.push("isOfficialPrimarySource");
+          const trusted = isTrustedNewsDomain(candidate.sourceUrl);
+          // Non-primary, non-news source — ONE targeted site: search on
+          // the market's own official host may upgrade it to primary.
+          const ft =
+            !trusted && detFailed.length === 0
+              ? await followThroughToOfficialSource(market, candidate, deps)
+              : null;
+          if (ft?.verifiedPrimary) {
+            candidate.sourceUrl = ft.url;
+          } else if (!trusted) {
+            detFailed.push("isOfficialPrimarySource");
+          }
+          // Trusted wire/national outlets pass deterministically here —
+          // runFactChecks applies the extra >=0.90 checker bar instead.
         }
         if (failsProjectionCheck(market, candidate)) {
           detFailed.push("notProjectionOrOwnMath");
@@ -1398,6 +1592,7 @@ export async function runResearchCycle(
                   ? "qualify"
                   : undefined,
           qualifyMode: relaxedOnly,
+          checkerProvider: factRes.checkerProvider,
         });
         // Stable Idempotency-Key — retries/drains can never double-post.
         deps.db.setCandidateIdempotencyKey(
@@ -1670,7 +1865,9 @@ async function drainSubmitQueueInner(
       deps.db.updateCandidateStatus(c.id, "blocked", "zero_pay_same_source");
       continue;
     }
-    const locked = deps.db.getChosenDirection(c.marketAddress);
+    const locked =
+      deps.db.getChosenDirection(c.marketAddress) ??
+      (deps.db.getState(`estimated_direction_${c.marketAddress}`) as Direction | null);
     if (locked && c.direction !== locked) {
       deps.db.updateCandidateStatus(c.id, "stale");
       continue;
@@ -1687,6 +1884,8 @@ async function drainSubmitQueueInner(
         sourceType: c.sourceType,
         filePath: c.attachmentPath,
         qualifyMode: c.qualifyMode,
+        createdAt: c.createdAt,
+        checkerProvider: c.checkerProvider,
       },
       deps,
     );

@@ -152,6 +152,13 @@ CREATE TABLE IF NOT EXISTS watched_sources (
   created_at TEXT NOT NULL,
   UNIQUE(market_address, url)
 );
+CREATE TABLE IF NOT EXISTS rejected_urls (
+  url TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (url, content_hash)
+);
 CREATE TABLE IF NOT EXISTS host_pacing (
   host TEXT PRIMARY KEY,
   interval_ms INTEGER NOT NULL DEFAULT 120000,
@@ -428,6 +435,7 @@ export class DelphiDb {
       "idempotency_key TEXT",
       "expected_move_nats REAL",
       "qualify_mode INTEGER DEFAULT 0",
+      "checker_provider TEXT",
     ]) {
       if (!cCols.some((c) => c.name === col.split(" ")[0])) {
         this.db.exec(`ALTER TABLE candidates ADD COLUMN ${col}`);
@@ -1516,6 +1524,8 @@ export class DelphiDb {
     expectedMoveNats?: number;
     /** Passed only under qualify-mode relaxations — counts vs the 6/day cap. */
     qualifyMode?: boolean;
+    /** Checker that passed this candidate — rebuild re-checks reuse ONLY it. */
+    checkerProvider?: string;
   }): number {
     const res = this.db
       .prepare(
@@ -1525,9 +1535,9 @@ export class DelphiDb {
           contradicts_strong_odds, safety_passed, verdict_prediction, rationale,
           queue_priority, attachment_path, decisions_precheck_json,
           source_type, source_language, our_prob_yes, settlement_edge, queue_flag,
-          block_reason, expected_move_nats, qualify_mode,
+          block_reason, expected_move_nats, qualify_mode, checker_provider,
           created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         c.marketAddress,
@@ -1556,6 +1566,7 @@ export class DelphiDb {
         c.blockReason ?? null,
         c.expectedMoveNats ?? null,
         c.qualifyMode ? 1 : 0,
+        c.checkerProvider ?? null,
         nowIso(),
       );
     return Number(res.lastInsertRowid);
@@ -1705,6 +1716,7 @@ export class DelphiDb {
     queueFlag: string | null;
     idempotencyKey: string | null;
     qualifyMode: boolean;
+    checkerProvider: string | null;
     scores: ScoreCandidate;
   }[] {
     const rows = this.db
@@ -1727,6 +1739,7 @@ export class DelphiDb {
       queueFlag: (r.queue_flag as string) ?? null,
       idempotencyKey: (r.idempotency_key as string) ?? null,
       qualifyMode: r.qualify_mode === 1,
+      checkerProvider: (r.checker_provider as string) ?? null,
       scores: {
         novelty: (r.novelty as number) ?? 0,
         relevance: (r.relevance as number) ?? 0,
@@ -1763,6 +1776,54 @@ export class DelphiDb {
       )
       .all(marketAddress) as { note: string }[];
     return rows.map((r) => r.note);
+  }
+
+  // ---------- rejected_urls (stale-source memory) ----------
+
+  /** Remember a fetched page that failed a gate — same URL+hash never refed. */
+  markUrlRejected(url: string, contentHash: string, reason: string): void {
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO rejected_urls (url, content_hash, reason, created_at)
+         VALUES (?, ?, ?, ?)`,
+      )
+      .run(url, contentHash, reason, nowIso());
+  }
+
+  /** True when THIS exact page content already failed — a changed page (new
+   *  hash) is a fresh candidate and passes through automatically. */
+  isUrlRejected(url: string, contentHash: string): boolean {
+    const row = this.db
+      .prepare(
+        "SELECT 1 AS x FROM rejected_urls WHERE url = ? AND content_hash = ?",
+      )
+      .get(url, contentHash);
+    return row !== undefined;
+  }
+
+  /** Research coverage for the private admin panel — never public. */
+  coverageStats(): {
+    openMarkets: number;
+    researchedMarkets: number;
+    marketsWithAccepted: number;
+  } {
+    const open = this.db
+      .prepare(
+        `SELECT COUNT(*) AS n,
+                SUM(CASE WHEN last_researched_at IS NOT NULL THEN 1 ELSE 0 END) AS researched
+         FROM markets WHERE status = 'open' AND evidence_open = 1`,
+      )
+      .get() as { n: number; researched: number | null };
+    const acc = this.db
+      .prepare(
+        "SELECT COUNT(DISTINCT market_address) AS n FROM submissions WHERE verdict = 'accepted'",
+      )
+      .get() as { n: number };
+    return {
+      openMarkets: open.n,
+      researchedMarkets: open.researched ?? 0,
+      marketsWithAccepted: acc.n,
+    };
   }
 
   // ---------- fact_check_cache ----------

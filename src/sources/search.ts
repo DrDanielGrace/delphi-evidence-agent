@@ -7,7 +7,12 @@ import { matchSoftwareRelease } from "./recipes/softwareReleases.js";
 import { sanitizeScrapedText } from "../utils/sanitize.js";
 
 const UA = "cg-research-miner/1.0";
-const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+/** Search-result cache: 20 min — markets move hourly; 6h results are stale. */
+export const SEARCH_CACHE_TTL_MS = 20 * 60 * 1000;
+/** Fetched page bodies: 60 min (watcher changes force a refetch anyway). */
+const URL_CACHE_TTL_MS = 60 * 60 * 1000;
+/** A market listed this recently gets a "past day" freshness window. */
+const FRESH_LISTING_WINDOW_MS = 48 * 60 * 60 * 1000;
 
 export interface SearchResult {
   title: string;
@@ -60,7 +65,7 @@ export function cleanResultUrl(url: string): string | null {
 
 /** Official primary domains (gov/court/parliament/central-bank/stats/council). */
 const OFFICIAL_DOMAIN_RE =
-  /(?:^|\.)(?:gov|gov\.uk|europa\.eu|admin\.ch|parlament\.ch|bundestag\.de|nrw\.de|senat\.fr|assemblee-nationale\.fr|go\.jp|gov\.br|gob\.mx|gov\.cn|riigikogu\.ee|rada\.gov\.ua|knesset\.gov\.il|assembly\.go\.kr|bankofcanada\.ca|federalreserve\.gov|ons\.gov\.uk|fipe\.org\.br|ibge\.gov\.br|bcb\.gov\.br|inegi\.org\.mx|statcan\.gc\.ca|rlp\.de|zuerich\.ch|toronto\.ca|calgary\.ca|newyorkfed\.org|chicagofed\.org|stlouisfed\.org|dallasfed\.org|atlantafed\.org|clevelandfed\.org|kansascityfed\.org|sanfranciscofed\.org|gouv\.fr|gob\.es|congreso\.es|senado\.es|gov\.au|aph\.gov\.au|gov\.ca|gc\.ca|canada\.ca|elections\.ca|parl\.ca|parliament\.uk|parliament\.nz|gov\.nz|gov\.ie|gov\.sg|gov\.in|nic\.in|gov\.pl|sejm\.gov\.pl|gov\.cz|gov\.za|gov\.il|gov\.it|governo\.it|go\.kr|bundesverfassungsgericht\.de|legifrance\.gouv\.fr|riksdagen\.se|tweedekamer\.nl|eerstekamer\.nl|parlamento\.it|senato\.it|camera\.it|diputados\.gob\.mx|senado\.gob\.mx|shugiin\.go\.jp|sangiin\.go\.jp|diet\.go\.jp|kantei\.go\.jp|cao\.go\.jp|un\.org|imf\.org|worldbank\.org|bis\.org|ecb\.europa\.eu|oecd\.org|wto\.org|who\.int|elexon\.co\.uk|bmreports\.com|ree\.es|caiso\.com|eia\.gov|usda\.gov|nodejs\.org|go\.dev|kubernetes\.io|bun\.sh|fide\.com|bolsadecereales\.com|bcr\.com\.ar)$/i;
+  /(?:^|\.)(?:gov|gov\.uk|europa\.eu|admin\.ch|parlament\.ch|bundestag\.de|nrw\.de|senat\.fr|assemblee-nationale\.fr|go\.jp|gov\.br|gob\.mx|gov\.cn|riigikogu\.ee|rada\.gov\.ua|knesset\.gov\.il|assembly\.go\.kr|bankofcanada\.ca|federalreserve\.gov|ons\.gov\.uk|fipe\.org\.br|ibge\.gov\.br|bcb\.gov\.br|inegi\.org\.mx|statcan\.gc\.ca|rlp\.de|zuerich\.ch|toronto\.ca|calgary\.ca|newyorkfed\.org|chicagofed\.org|stlouisfed\.org|dallasfed\.org|atlantafed\.org|clevelandfed\.org|kansascityfed\.org|sanfranciscofed\.org|gouv\.fr|gob\.es|congreso\.es|senado\.es|gov\.au|aph\.gov\.au|gov\.ca|gc\.ca|canada\.ca|elections\.ca|parl\.ca|parliament\.uk|parliament\.nz|gov\.nz|gov\.ie|gov\.sg|gov\.in|nic\.in|gov\.pl|sejm\.gov\.pl|gov\.cz|gov\.za|gov\.il|gov\.it|governo\.it|go\.kr|bundesverfassungsgericht\.de|legifrance\.gouv\.fr|riksdagen\.se|tweedekamer\.nl|eerstekamer\.nl|parlamento\.it|senato\.it|camera\.it|diputados\.gob\.mx|senado\.gob\.mx|shugiin\.go\.jp|sangiin\.go\.jp|diet\.go\.jp|kantei\.go\.jp|cao\.go\.jp|un\.org|imf\.org|worldbank\.org|bis\.org|ecb\.europa\.eu|oecd\.org|wto\.org|who\.int|elexon\.co\.uk|bmreports\.com|ree\.es|caiso\.com|eia\.gov|usda\.gov|entsoe\.eu|rte-france\.com|netztransparenz\.de|aemo\.com\.au|ercot\.com|pjm\.com|nyiso\.com|iso-ne\.com|misoenergy\.org|fingrid\.fi|svk\.se|energinet\.dk|nodejs\.org|go\.dev|kubernetes\.io|bun\.sh|fide\.com|bolsadecereales\.com|bcr\.com\.ar)$/i;
 
 /** Domains that can NEVER be an official primary source for our evidence. */
 const BANNED_DOMAIN_RE =
@@ -197,8 +202,11 @@ export function marketOrganizerSlugs(
     const slug = normSlug(s);
     if (slug.length >= min && !ORGANIZER_STOPWORDS.has(slug)) out.add(slug);
   };
-  // Possessive brand organizer: "Acme's", "AcmeHouse's".
+  // Possessive brand organizer: "Acme's", "AcmeHouse's" — the full
+  // possessive form is the real brand domain ("Acme's" -> acmes.com),
+  // so it is added before the bare stem.
   for (const m of text.matchAll(/\b([A-Z][A-Za-z0-9&]{2,})['’]s\b/g)) {
+    add(`${m[1]}s`, 3);
     add(m[1], 3);
   }
   // Capitalized token runs, optionally joined by small connectors. A
@@ -263,6 +271,37 @@ export function isOfficialPrimaryDomain(
     }
   }
   return OFFICIAL_DOMAIN_RE.test(host);
+}
+
+// ---------------------------------------------------------------------------
+// Trusted news evaluator — ONLY wire services & national papers/broadcasters
+// of record. Blogs, forums, social media, wikis and aggregators can never
+// carry a 0.90+ trusted-news submission.
+// ---------------------------------------------------------------------------
+
+const TRUSTED_NEWS_RE =
+  /(?:^|\.)(?:reuters\.com|apnews\.com|afp\.com|bloomberg\.com|ft\.com|wsj\.com|nytimes\.com|bbc\.com|bbc\.co\.uk|theguardian\.com|economist\.com|err\.ee|swissinfo\.ch|nzz\.ch|lemonde\.fr|lefigaro\.fr|faz\.net|spiegel\.de|zeit\.de|elpais\.com|valor\.globo\.com|nhk\.or\.jp|nikkei\.com|yna\.co\.kr|yonhapnews\.co\.kr|timesofisrael\.com|haaretz\.com|cbc\.ca|theglobeandmail\.com|abc\.net\.au|kyivindependent\.com|ukrinform\.net|koreaherald\.com|koreajoongangdaily\.joins\.com|chess\.com)$/i;
+
+const UNTRUSTED_HOST_RE =
+  /(?:^|\.)(?:blogspot\.com|wordpress\.com|medium\.com|substack\.com|reddit\.com|x\.com|twitter\.com|facebook\.com|youtube\.com|wikipedia\.org|wikimedia\.org|mutualart\.com|artnet\.com|artnet\.news|liquipedia\.net|msn\.com|yahoo\.com|news\.google\.com)$/i;
+
+/**
+ * Major wire service or national-level paper/broadcaster of record?
+ * Strictly excludes blogs/forums/social/wikis/aggregators.
+ */
+export function isTrustedNewsDomain(
+  url: string | null | undefined,
+): boolean {
+  if (!url) return false;
+  let host: string;
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    host = url;
+  }
+  host = host.replace(/^www\./, "").toLowerCase();
+  if (UNTRUSTED_HOST_RE.test(host)) return false;
+  return TRUSTED_NEWS_RE.test(host);
 }
 
 function decodeEntities(s: string): string {
@@ -391,8 +430,11 @@ async function tavilySearch(
 async function searxngSearch(
   query: string,
   baseUrl: string,
+  opts: { timeRange?: "day" | "week" | "month" | "year" } = {},
 ): Promise<SearchResult[]> {
-  const url = `${baseUrl.replace(/\/$/, "")}/search?q=${encodeURIComponent(query)}&format=json`;
+  const url =
+    `${baseUrl.replace(/\/$/, "")}/search?q=${encodeURIComponent(query)}` +
+    `&format=json${opts.timeRange ? `&time_range=${opts.timeRange}` : ""}`;
   const res = await fetch(url, {
     headers: { "User-Agent": UA },
     signal: AbortSignal.timeout(15_000),
@@ -477,9 +519,16 @@ export async function searchWeb(
      * (SearXNG + SubQ Responses) only.
      */
     allowPaidSearch?: boolean;
+    /**
+     * Market listing time — drives freshness windows: <=48h-old markets get
+     * day-range results, older markets get week-range (never stale month+),
+     * and SearXNG queries get an `after:YYYY-MM-DD` operator so post-listing
+     * content ranks first.
+     */
+    listedAt?: string;
   } = {},
 ): Promise<SearchResult[]> {
-  const ttl = opts.ttlMs ?? CACHE_TTL_MS;
+  const ttl = opts.ttlMs ?? SEARCH_CACHE_TTL_MS;
   const cached = db.getSearchCache(query, "web", ttl);
   if (cached) return cached as SearchResult[];
 
@@ -487,6 +536,25 @@ export async function searchWeb(
   // Paid-search gate: only sniper/burst work may burn Serper/Tavily/
   // Grounding — background sweeps are free-provider only.
   const allowPaidSearch = opts.allowPaidSearch ?? mode === "sniper";
+
+  // Freshness window from the market's own listing date: <=48h -> day,
+  // else week — the stale month-wide window is never used.
+  const listedMs = Date.parse(opts.listedAt ?? "");
+  const fresh =
+    Number.isFinite(listedMs) && Date.now() - listedMs <= FRESH_LISTING_WINDOW_MS;
+  const timeRange: "day" | "week" | undefined = Number.isFinite(listedMs)
+    ? fresh
+      ? "day"
+      : "week"
+    : undefined;
+  // Serper tbs mirrors the same window unless the caller forced one.
+  const tbs = opts.tbs ?? (fresh ? "qdr:d" : timeRange ? "qdr:w" : undefined);
+  // SearXNG "after:" operator biases results to post-listing content.
+  const searchQuery =
+    Number.isFinite(listedMs) && !/\bafter:/i.test(query)
+      ? `${query} after:${new Date(listedMs).toISOString().slice(0, 10)}`
+      : query;
+
   let results: SearchResult[] = [];
 
   // 1. FREE FIRST — self-hosted SearXNG. Every attempt is logged to
@@ -494,7 +562,9 @@ export async function searchWeb(
   //    visible in providerQuotaSnapshot instead of invisible in a catch.
   if (cfg.searxngUrl) {
     try {
-      const raw = await searxngSearch(query, cfg.searxngUrl);
+      const raw = await searxngSearch(searchQuery, cfg.searxngUrl, {
+        timeRange,
+      });
       // Clean/unwrap NOW so a page of redirect-wrapper junk counts as
       // "empty" and triggers the paid fallback.
       const cleaned = raw
@@ -537,7 +607,7 @@ export async function searchWeb(
         results = await serperSearch(query, cfg.serperApiKey, {
           hl: opts.hl,
           gl: opts.gl,
-          tbs: opts.tbs,
+          tbs,
         });
       } catch {
         results = [];
@@ -593,7 +663,7 @@ export async function searchWeb(
     .filter((r): r is SearchResult => r !== null);
 
   // Never cache an empty result — a transient provider outage must not
-  // poison the 6h cache for this query.
+  // poison the 20-min cache for this query.
   if (results.length > 0) {
     db.putSearchCache(query, "web", results);
   }
@@ -601,8 +671,8 @@ export async function searchWeb(
 }
 
 /**
- * Fetched-page cache + prompt-injection sanitization. 6h TTL in url_cache;
- * returns sanitized plain text safe to feed into LLM prompts.
+ * Fetched-page cache + prompt-injection sanitization. 60-min TTL in
+ * url_cache; returns sanitized plain text safe to feed into LLM prompts.
  */
 export async function fetchSanitizedPage(
   url: string,
@@ -614,7 +684,7 @@ export async function fetchSanitizedPage(
     fetchFn?: typeof fetch;
   },
 ): Promise<string> {
-  const ttl = opts.ttlMs ?? CACHE_TTL_MS;
+  const ttl = opts.ttlMs ?? URL_CACHE_TTL_MS;
   const cached = db?.getUrlCache(url, ttl);
   if (cached !== null && cached !== undefined) return cached;
   const page = await fetchPageContent(url, {
@@ -634,13 +704,13 @@ export async function fetchMainstreamNewsHeadlines(
 ): Promise<string[]> {
   const cacheKey = `headlines:${query}`;
   if (db) {
-    const cached = db.getSearchCache(cacheKey, "gnews", CACHE_TTL_MS);
+    const cached = db.getSearchCache(cacheKey, "gnews", SEARCH_CACHE_TTL_MS);
     if (cached) return cached as string[];
   }
   const items = await googleNewsSearch(query);
   const headlines = items.map((i) => i.title);
   // Never cache an empty list — a transient RSS outage must not poison the
-  // 6h headline cache for this market.
+  // 20-min headline cache for this market.
   if (headlines.length > 0) {
     db?.putSearchCache(cacheKey, "gnews", headlines);
   }
