@@ -185,27 +185,15 @@ function marketListedDomains(market: MarketRef): Set<string> {
 }
 
 // ---------------------------------------------------------------------------
-// Primary event-organizer domains — 100% GENERAL, derived from the market
-// question itself (auction houses, leagues, unions, federations). No
-// organizer name is ever hardcoded.
+// Verified site: domains — ONLY registrable domains the market itself
+// declares (dataSources URLs + the release-calendar official URL). No
+// domain is ever invented from question words.
 // ---------------------------------------------------------------------------
 
 /** Second-level public-suffix labels ("acme.co.uk" -> "acme", "x.gov.in" -> "x"). */
 const COMPOUND_TLD_2 = new Set([
   "co", "com", "org", "net", "gov", "gob", "ac", "edu", "nic", "or", "go", "gen",
 ]);
-
-/** Second-level domain of a host ("auction.acmehouse.com" -> "acmehouse"). */
-function secondLevelDomain(host: string): string {
-  const parts = host.replace(/^www\./, "").split(".");
-  if (parts.length <= 2) return parts[0] ?? host;
-  const last = parts[parts.length - 1];
-  const prev = parts[parts.length - 2];
-  if (last.length === 2 && COMPOUND_TLD_2.has(prev)) {
-    return parts[parts.length - 3] ?? prev;
-  }
-  return prev;
-}
 
 /** Full registrable domain ("news.err.ee" -> "err.ee", "x.acme.co.uk" -> "acme.co.uk"). */
 function registrableDomain(host: string): string {
@@ -219,72 +207,36 @@ function registrableDomain(host: string): string {
   return parts.slice(-2).join(".");
 }
 
-/** News/social/aggregator second-level domains — never market organizers. */
-const ORGANIZER_SLD_BLOCK = new Set([
-  "reuters", "apnews", "bloomberg", "bbc", "cnn", "nytimes", "wsj", "ft",
-  "cnbc", "washingtonpost", "theguardian", "guardian", "politico", "forbes",
-  "fortune", "businessinsider", "economist", "aljazeera", "npr", "usatoday",
-  "newsweek", "time", "dw", "lemonde", "spiegel", "wikipedia", "wikimedia",
-  "reddit", "x", "twitter", "facebook", "instagram", "youtube", "tiktok",
-  "medium", "substack", "quora", "google", "bing", "yahoo", "duckduckgo",
-  "polymarket", "kalshi", "metaculus", "manifold", "predictit", "coingecko",
-  "coinmarketcap", "investing", "tradingview", "mutualart", "artnet",
-]);
-
-/** Capitalized words that are never organizer names. */
-const ORGANIZER_STOPWORDS = new Set([
-  "will", "does", "what", "when", "which", "where", "who", "whom", "whose",
-  "why", "how", "the", "this", "that", "these", "those", "before", "after",
-  "during", "over", "under", "above", "below", "between", "yes", "no", "true",
-  "false", "market", "markets", "resolve", "resolves", "resolved", "utc", "gmt",
-  "january", "february", "march", "april", "may", "june", "july", "august",
-  "september", "october", "november", "december", "monday", "tuesday",
-  "wednesday", "thursday", "friday", "saturday", "sunday",
-]);
-
-const normSlug = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, "");
-
 /**
- * Organizer/brand slugs the market question itself names: possessive brands
- * ("Acme's Evening Sale" -> "acme"), standalone capitalized tokens ("UEFA"
- * -> "uefa"), and capitalized multi-word names joined on small connectors
- * ("Unite the Union" -> "unitetheunion"). Fully general — any future
- * auction/league/union/regulator market resolves its own organizer domain.
+ * Registrable domains a `site:` operator may legitimately target: the hosts
+ * explicitly listed in `market.dataSources` (junk/wiki/aggregator banned
+ * hosts excluded) plus the release-calendar official URL when provided.
  */
-export function marketOrganizerSlugs(
-  market: Pick<CompetitionMarket, "question">,
+export function verifiedSiteDomainsForMarket(
+  market: Pick<CompetitionMarket, "dataSources">,
+  officialUrl?: string | null,
 ): Set<string> {
-  const text = market.question ?? "";
   const out = new Set<string>();
-  const add = (s: string, min = 4) => {
-    const slug = normSlug(s);
-    if (slug.length >= min && !ORGANIZER_STOPWORDS.has(slug)) out.add(slug);
+  const add = (u: string | null | undefined) => {
+    if (!u) return;
+    let host: string;
+    try {
+      host = new URL(/^https?:\/\//i.test(u) ? u : `https://${u}`).hostname;
+    } catch {
+      return;
+    }
+    host = host.replace(/^www\./, "").toLowerCase();
+    if (
+      !host ||
+      !host.includes(".") ||
+      isBannedSourceHost(host) ||
+      GITHUB_HOSTS.has(host)
+    )
+      return;
+    out.add(registrableDomain(host));
   };
-  // Possessive brand organizer: "Acme's", "AcmeHouse's" — the full
-  // possessive form is the real brand domain ("Acme's" -> acmes.com),
-  // so it is added before the bare stem.
-  for (const m of text.matchAll(/\b([A-Z][A-Za-z0-9&]{2,})['’]s\b/g)) {
-    add(`${m[1]}s`, 3);
-    add(m[1], 3);
-  }
-  // Capitalized token runs, optionally joined by small connectors. A
-  // sentence-leading word can get absorbed into a run ("Will Unite the
-  // Union" -> "WillUniteTheUnion"), so index every suffix starting at a
-  // capitalized token too ("UniteTheUnion", "Union").
-  for (const m of text.matchAll(
-    /\b[A-Z][A-Za-z0-9]{2,}(?:(?:\s+(?:of|the|and|de|la|le|for|in|on|du|des|der|den|von|van))?\s+[A-Z][A-Za-z0-9]{2,})*/g,
-  )) {
-    const toks = m[0].split(/\s+/);
-    const capIdx = toks
-      .map((t, i) => (/^[A-Z]/.test(t) ? i : -1))
-      .filter((i) => i >= 0);
-    for (let k = 0; k < capIdx.length; k++) {
-      add(toks.slice(capIdx[k]).join(""), k === 0 ? 6 : 4);
-    }
-    for (const t of toks) {
-      if (/^[A-Z]/.test(t)) add(t);
-    }
-  }
+  for (const u of market.dataSources ?? []) add(u);
+  add(officialUrl);
   return out;
 }
 
@@ -320,19 +272,6 @@ export function isOfficialPrimaryDomain(
     const hostReg = registrableDomain(host);
     for (const d of listed) {
       if (hostReg && registrableDomain(d) === hostReg) return true;
-    }
-    // Primary event-organizer domain named by the market question itself —
-    // the host's second-level domain must exactly equal a normalized
-    // organizer slug or literally appear in the question. News/social and
-    // aggregator domains can never match here.
-    const sld = secondLevelDomain(host);
-    if (sld.length >= 3 && !ORGANIZER_SLD_BLOCK.has(sld)) {
-      if (marketOrganizerSlugs(market).has(sld)) return true;
-      const q = (market.question ?? "").toLowerCase();
-      const re = new RegExp(
-        `\\b${sld.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`,
-      );
-      if (re.test(q)) return true;
     }
   }
   return OFFICIAL_DOMAIN_RE.test(host);
@@ -539,76 +478,177 @@ async function duckDuckGoSearch(query: string): Promise<SearchResult[]> {
 // Order: SearXNG -> Serper -> Tavily(basic) -> Grounding -> GNews -> DDG.
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Hard query validator — every query that reaches a search provider must be a
+// clean 2–8 word human query. Raw question chunks ("Will ...", "publish by",
+// "showing under 15.7% of Illi"), ISO/clock timestamps, threshold phrases,
+// chopped fragments, and invented site: domains are all rejected.
+// ---------------------------------------------------------------------------
+
+const QUESTION_LEAD_RE =
+  /^(?:will|does|did|is|are|has|have|can|would|should|could|shall|may|might|was|were|do)\b/i;
+const QUESTION_JUNK_RE =
+  /\bpublish\s+by\b|\bshowing\s+(?:under|over|above|below)\b|\bbe\s+listed\s+with\b|\bper\s+the\s+nws\b|\bin\s+its\s+dec\b|\?/i;
+const ISO_DATE_RE = /\b20\d{2}-\d{2}-\d{2}\b/;
+const CLOCK_RE = /\b\d{1,2}:\d{2}\b/;
+const TZ_RE = /\b(?:utc|gmt|hst|cet|cest)\b/i;
+const THRESHOLD_RE =
+  /\b(?:at\s+least|or\s+(?:higher|more|later|lower|below)|above\s+\d+(?:\.\d+)?|under\s+\d+(?:\.\d+)?|below\s+\d+(?:\.\d+)?|over\s+\d+(?:\.\d+)?|no\s+more\s+than)\b|≥|>=|<=/i;
+
 /**
- * Deterministic query plan — 0ms, 0 LLM calls. Extracts the key entity,
- * bill/version/document identifiers, official dataSource domains (site:
- * scopes) and date/year tokens straight from the market, then builds 2–3
- * sharp English queries plus local/native queries from the recipe plan.
+ * Returns the normalized query when it is a clean human search string,
+ * `null` when it carries raw-question garbage or unverified site: scopes.
+ * `allowedSiteDomains` holds verified registrable domains (see
+ * verifiedSiteDomainsForMarket); any `site:` host must equal or be a
+ * subdomain of an allowed domain — with no allowed set, ANY site: is
+ * rejected.
  */
-export function buildDeterministicQueryPlan(
+export function validateSearchQuery(
+  raw: string,
+  allowedSiteDomains?: Set<string>,
+): string | null {
+  let q = (raw ?? "").replace(/\s+/g, " ").trim();
+  q = q.replace(/^["'“”‘’]+|["'“”‘’]+$/g, "").replace(/\?+$/, "").trim();
+  if (!q) return null;
+  const tokens = q.split(" ");
+  const nonSite = tokens.filter((t) => !/^-?site:/i.test(t));
+  if (nonSite.length < 2) return null;
+  if (tokens.length > 8) return null;
+  if (QUESTION_LEAD_RE.test(q)) return null;
+  if (QUESTION_JUNK_RE.test(q)) return null;
+  if (ISO_DATE_RE.test(q)) return null;
+  if (CLOCK_RE.test(q)) return null;
+  if (TZ_RE.test(q)) return null;
+  if (THRESHOLD_RE.test(q)) return null;
+  // Chopped mid-word fragments: trailing ellipsis/dash/quote or unbalanced
+  // double quotes.
+  if (/[…—–-]\s*$/.test(q)) return null;
+  if (/\.{2,}\s*$/.test(q)) return null;
+  if ((q.match(/"/g) ?? []).length % 2 === 1) return null;
+  const siteHosts = [...q.matchAll(/(?<![\w-])site:([^\s"]+)/gi)].map((m) =>
+    m[1]!.toLowerCase().replace(/^www\./, "").replace(/\/.*$/, ""),
+  );
+  if (siteHosts.length) {
+    if (!allowedSiteDomains || allowedSiteDomains.size === 0) return null;
+    for (const h of siteHosts) {
+      const ok = [...allowedSiteDomains].some((d) => {
+        const dd = d.toLowerCase().replace(/^www\./, "");
+        return (
+          h === dd ||
+          h.endsWith(`.${dd}`) ||
+          registrableDomain(h) === registrableDomain(dd)
+        );
+      });
+      if (!ok) return null;
+    }
+  }
+  return q;
+}
+
+// Capitalized tokens that are never entity keywords.
+const KEYWORD_STOP = new Set([
+  "Will", "Does", "Did", "Is", "Are", "Has", "Have", "Can", "Could",
+  "Would", "Should", "Shall", "May", "Might", "Was", "Were", "Do", "The",
+  "This", "That", "These", "Those", "What", "When", "Which", "Where",
+  "Who", "Whom", "Whose", "Why", "How", "Before", "After", "During",
+  "Over", "Under", "Above", "Below", "Between", "Yes", "No", "True",
+  "False", "UTC", "GMT", "METAR",
+]);
+
+/**
+ * Clean entity keywords (proper nouns, acronyms, bill/docket/version IDs,
+ * year/month) in order of appearance — NEVER question framing, thresholds,
+ * ISO dates, UTC strings, or chopped fragments.
+ */
+function cleanEntityKeywords(question: string): string[] {
+  const hits: { idx: number; tok: string }[] = [];
+  const push = (m: RegExpExecArray) => {
+    hits.push({ idx: m.index, tok: m[0].trim() });
+  };
+  // Bill/docket/version/case IDs first — the most discriminating tokens.
+  const idRe =
+    /\b(?:[A-Z]{1,3}-)?\d{1,3}\/\d{3,5}\b|\b[CTFS]-\d+\/\d+\b|\bv?\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?\b|\b[A-Z]{2,}\s?\d{3,}\b/g;
+  let m: RegExpExecArray | null;
+  while ((m = idRe.exec(question)) !== null) push(m);
+  // Proper nouns & acronyms (capitalized, not stopwords).
+  const capRe = /\b[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ'&.-]{2,}\b|\b[A-Z]{2,}\b/g;
+  while ((m = capRe.exec(question)) !== null) {
+    const w = m[0];
+    if (!KEYWORD_STOP.has(w) && !/^(Will|Does|The|This|That)$/i.test(w)) {
+      hits.push({ idx: m.index, tok: w });
+    }
+  }
+  // Year/month tokens anchor the window.
+  const yrRe = /\b20\d{2}\b/g;
+  while ((m = yrRe.exec(question)) !== null) push(m);
+  const moRe =
+    /\b(?:January|February|March|April|May|June|July|August|September|October|November|December)\b/g;
+  while ((m = moRe.exec(question)) !== null) push(m);
+  hits.sort((a, b) => a.idx - b.idx);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const h of hits) {
+    const k = h.tok.toLowerCase();
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(h.tok);
+    if (out.length >= 6) break;
+  }
+  return out;
+}
+
+/** site: hosts a recipe already emits — recipe code is pre-verified. */
+function recipeSiteHosts(queries: string[] | undefined): Set<string> {
+  const out = new Set<string>();
+  for (const q of queries ?? []) {
+    for (const m of q.matchAll(/(?<![\w-])site:([^\s"]+)/gi)) {
+      out.add(m[1]!.toLowerCase().replace(/^www\./, "").replace(/\/.*$/, ""));
+    }
+  }
+  return out;
+}
+
+/**
+ * Clean keyword-only fallback plan — 0ms, 0 LLM calls. Builds short entity
+ * queries from the market's proper nouns/acronyms/IDs/year plus verified
+ * site: scopes (dataSources + official URL only). Used as the planner's
+ * fallback and to fill any slots the LLM leaves invalid.
+ */
+export function buildCleanFallbackQueryPlan(
   market: CompetitionMarket,
   lp?: { queries: string[]; sourceLanguage?: string } | null,
   native?: { hl: string; gl: string; lang?: string } | null,
-  potDropping?: boolean,
+  officialUrl?: string | null,
 ): {
   keyEntity: string;
   localLanguage: string;
   localQueries: string[];
   englishQueries: string[];
 } {
-  const text = `${market.question} ${market.resolutionCriteria ?? ""}`;
-  // Key entity: the question's leading noun phrase (up to the first verb
-  // phrase or question word boundary), trimmed to ~80 chars.
-  const keyEntity = market.question
-    .replace(/^(will|does|did|is|are|has|have|can)\s+/i, "")
-    .replace(/\?.*$/, "")
-    .slice(0, 80)
-    .trim();
-  // Bill/version/document identifiers from the question itself.
-  const ids = new Set<string>();
-  for (const m of text.matchAll(
-    /\b(?:scrutin|bill|projet\s+de\s+loi|proposal|motion|amendment|docket|case|loi|decree|act|vote|version|v)\s*(?:n[°o]\.?|no\.?|#|:)?\s*(v?\d[\w./-]{0,18})/gi,
-  )) {
-    ids.add(m[1]!);
-  }
-  for (const m of text.matchAll(/\b(v?\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?)\b/g)) {
-    ids.add(m[1]!);
-  }
-  // Official dataSource hosts -> site: scopes (deduped, 2 max).
-  const sites = [...marketListedDomains(market)]
-    .map((d) => `site:${registrableDomain(d)}`)
-    .slice(0, 2);
-  // Date/year tokens keep queries anchored to the right window.
-  const yearToken = (text.match(/\b(20\d{2})\b/) ?? [])[1];
-  const fresh = potDropping
-    ? '"statement" OR "update" OR "schedule" OR "minutes" OR "vote"'
-    : "";
-
-  const englishQueries: string[] = [];
-  const idStr = [...ids].slice(0, 2).join(" ");
-  englishQueries.push(
-    `${keyEntity} ${idStr} ${yearToken ?? ""}`.replace(/\s{2,}/g, " ").trim(),
+  const allowed = verifiedSiteDomainsForMarket(market, officialUrl);
+  const recipeAllowed = new Set([...allowed, ...recipeSiteHosts(lp?.queries)]);
+  const keywords = cleanEntityKeywords(
+    `${market.question} ${market.resolutionCriteria ?? ""}`,
   );
-  if (sites.length) {
-    englishQueries.push(
-      `${keyEntity} ${idStr} ${sites[0]}`.replace(/\s{2,}/g, " ").trim(),
-    );
+  const keyEntity = keywords.slice(0, 4).join(" ");
+  const englishQueries: string[] = [];
+  const pushEn = (q: string) => {
+    const v = validateSearchQuery(q, allowed);
+    if (v && !englishQueries.includes(v)) englishQueries.push(v);
+  };
+  pushEn(keywords.join(" "));
+  for (const d of [...allowed].slice(0, 2)) {
+    pushEn(`site:${d} ${keywords.slice(0, 4).join(" ")}`);
   }
-  if (fresh) {
-    englishQueries.push(
-      `${keyEntity} ${fresh}`.replace(/\s{2,}/g, " ").trim(),
-    );
-  }
-
-  const localQueries = (lp?.queries ?? []).slice(0, 3);
-  const localLanguage =
-    lp?.sourceLanguage ?? native?.lang ?? "en";
-
+  const localQueries = (lp?.queries ?? [])
+    .map((q) => validateSearchQuery(q, recipeAllowed))
+    .filter((q): q is string => q !== null)
+    .slice(0, 3);
   return {
     keyEntity,
-    localLanguage,
+    localLanguage: lp?.sourceLanguage ?? native?.lang ?? "en",
     localQueries,
-    englishQueries: englishQueries.filter((q) => q.length > 3).slice(0, 3),
+    englishQueries: englishQueries.slice(0, 3),
   };
 }
 

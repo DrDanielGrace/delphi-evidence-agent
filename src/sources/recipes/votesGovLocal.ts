@@ -4,7 +4,12 @@ import type { Config } from "../../config/env.js";
 import type { ProviderRouter } from "../../llm/providerRouter.js";
 import { checkNeutralWording, sanitizeScrapedText } from "../../utils/sanitize.js";
 import { writeCsv } from "../apiHelpers.js";
-import { fetchSanitizedPage, searchWeb } from "../search.js";
+import {
+  fetchSanitizedPage,
+  searchWeb,
+  validateSearchQuery,
+  verifiedSiteDomainsForMarket,
+} from "../search.js";
 
 // ---------------------------------------------------------------------------
 // Votes / government / local recipe — targeted primary-record queries over the
@@ -81,14 +86,22 @@ export async function fetchVotesGovLocal(
   const isLocal = /local_language|cities_local/i.test(m.category ?? "");
 
   // Query plan: site:-scoped primary-record queries first, then a broad one.
+  // Every emitted query must pass the hard validator — site: scopes are
+  // restricted to hosts the market itself declares (dataSources), and the
+  // total word budget caps each query at 8 tokens.
+  const allowed = verifiedSiteDomainsForMarket(m);
+  const phraseWords = phrases.join(" ").split(/\s+/).slice(0, 4).join(" ");
   const queries: string[] = [];
   for (const d of domains) {
-    queries.push(`site:${d} ${phrases.slice(0, 3).join(" ")} ${DOC_TERMS[0]}`);
+    queries.push(`site:${d} ${phraseWords} ${DOC_TERMS[0]}`);
   }
   if (phrases.length) {
-    queries.push(`${phrases.slice(0, 3).join(" ")} docket agenda roll call`);
+    queries.push(`${phraseWords} docket agenda roll call`);
   }
-  const plan = queries.slice(0, 3);
+  const plan = queries
+    .map((q) => validateSearchQuery(q.replace(/\s{2,}/g, " ").trim(), allowed))
+    .filter((q): q is string => q !== null)
+    .slice(0, 3);
   if (!plan.length || !deps) return [];
 
   const results = [];

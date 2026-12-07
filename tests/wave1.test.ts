@@ -19,7 +19,6 @@ import {
 } from "../src/sources/officialApis.js";
 import {
   isOfficialPrimaryDomain,
-  marketOrganizerSlugs,
 } from "../src/sources/search.js";
 import {
   cachedPagesForMarket,
@@ -122,7 +121,8 @@ describe("C1 prompt truncation", () => {
     const qp = buildQueryPlanPrompt(m, true);
     expect(qp.length).toBeLessThanOrEqual(8000);
     expect(qp.slice(0, 8000)).toContain('"localLanguage"');
-    expect(qp.slice(0, 8000)).toContain("localQueries");
+    expect(qp.slice(0, 8000)).toContain('"localQuery"');
+    expect(qp.slice(0, 8000)).toContain('"upstreamQuery"');
     const nw = buildNoteWriterPrompt(
       m,
       {
@@ -369,50 +369,42 @@ describe("C3 dead forecast fetchers", () => {
 // ---------------------------------------------------------------------------
 
 describe("H2 organizer domains", () => {
-  it("possessive brand organizer named in the question passes", () => {
+  it("invented .com domains from question words are NEVER trusted", () => {
+    // The organizer-slug machinery was deleted: a capitalized word in the
+    // question can no longer bless an unlisted domain (utcmetarforwarsaw
+    // chopin.com-style garbage can never become "official").
     const m = makeMarket({
       question: "At AcmeHouse's Evening Sale on December 9, will lot 12 sell above $2m?",
     });
     expect(
       isOfficialPrimaryDomain("https://www.acmehouse.com/auction/123", m),
-    ).toBe(true);
-    // Third-party news/aggregator domains still fail.
+    ).toBe(false);
     expect(isOfficialPrimaryDomain("https://www.reuters.com/world/x", m)).toBe(
       false,
     );
     expect(isOfficialPrimaryDomain("https://mutualart.com/artwork/x", m)).toBe(
       false,
     );
-  });
-
-  it("capitalized organizer + multi-word organizer names resolve their own domains", () => {
     const league = makeMarket({
       question: "Will UEFA announce the venue for the 2027 final by December 12?",
     });
     expect(isOfficialPrimaryDomain("https://www.uefa.com/news/x", league)).toBe(
-      true,
+      false,
     );
     const union = makeMarket({
       question: "Will Unite the Union call a strike ballot by December 12?",
     });
     expect(
       isOfficialPrimaryDomain("https://unitetheunion.org/news/x", union),
-    ).toBe(true);
-    // Random domain not named by the market still fails.
-    expect(
-      isOfficialPrimaryDomain("https://randomblog.example.com/x", league),
     ).toBe(false);
-  });
-
-  it("marketOrganizerSlugs extracts possessive, standalone, and joined names", () => {
-    const slugs = marketOrganizerSlugs(
-      makeMarket({
-        question: "At AcmeHouse's Evening Sale, will UEFA confirm Unite the Union's position?",
-      }),
+    // But a domain the market itself declares in dataSources still passes.
+    const listed = makeMarket({
+      question: "Will UEFA announce the venue for the 2027 final?",
+      dataSources: ["https://www.uefa.com/insideuefa/"],
+    });
+    expect(isOfficialPrimaryDomain("https://www.uefa.com/news/x", listed)).toBe(
+      true,
     );
-    expect(slugs.has("acmehouse")).toBe(true);
-    expect(slugs.has("uefa")).toBe(true);
-    expect(slugs.has("unitetheunion")).toBe(true);
   });
 });
 

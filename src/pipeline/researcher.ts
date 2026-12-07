@@ -5,6 +5,7 @@ import type { DelphiDb } from "../db/sqlite.js";
 import {
   buildExtractAndNoveltyPrompt,
   buildNoteWriterPrompt,
+  buildQueryPlanPrompt,
 } from "../config/prompts.js";
 import {
   DEFAULT_QUALITY_GATE,
@@ -30,6 +31,7 @@ import {
   fetchOfficialEvidence,
   hasOfficialApiMatch,
   isFetcherErrorText,
+  isPureDirectFeedMarket,
   officialApiMatchName,
 } from "../sources/officialApis.js";
 import {
@@ -65,13 +67,14 @@ import {
 import { applyJudgeReadability } from "../sources/judgeReadability.js";
 import { candidateIdempotencyKey } from "../utils/idempotency.js";
 import {
-  buildDeterministicQueryPlan,
+  buildCleanFallbackQueryPlan,
   fetchMainstreamNewsHeadlines,
   fetchSanitizedPage,
   isAllowedEvidenceDomain,
   isOfficialPrimaryDomain,
-  marketOrganizerSlugs,
   searchWeb,
+  validateSearchQuery,
+  verifiedSiteDomainsForMarket,
   type SearchResult,
 } from "../sources/search.js";
 import {
@@ -646,6 +649,92 @@ export function fingerprintOfficialResult(o: OfficialApiResult): string {
     .digest("hex");
 }
 
+const QUERY_PLAN_CACHE_TTL_MS = 6 * 3600_000;
+
+interface LlmQueryPlan {
+  localLanguage?: string;
+  localQuery?: string;
+  englishQuery?: string;
+  upstreamQuery?: string;
+  keyEntity?: string;
+}
+
+/**
+ * Market query plan resolution — 6h SQLite cache first, then the FREE-only
+ * LLM writer chain (writeFreeJson: subq/groq/openrouter, NEVER DeepSeek),
+ * every returned query hard-validated through validateSearchQuery, and any
+ * missing/invalid slot filled by the clean keyword-only fallback plan.
+ */
+export async function resolveMarketQueryPlan(
+  market: CompetitionMarket,
+  deps: ResearchDeps,
+  lp: LocalPrimaryPlan | null,
+  native: { hl: string; gl: string; lang?: string } | null,
+  potDropping = false,
+): Promise<QueryPlan> {
+  const cached = deps.db.getCachedQueryPlan<QueryPlan>(
+    market.address,
+    QUERY_PLAN_CACHE_TTL_MS,
+  );
+  if (cached) return cached;
+
+  const officialUrl = officialUrlFor(market);
+  const allowed = verifiedSiteDomainsForMarket(market, officialUrl);
+  // Recipe-emitted site: hosts are pre-verified code, not model output.
+  const recipeAllowed = new Set(allowed);
+  for (const q of lp?.queries ?? []) {
+    for (const m of q.matchAll(/(?<![\w-])site:([^\s"]+)/gi)) {
+      recipeAllowed.add(
+        m[1]!.toLowerCase().replace(/^www\./, "").replace(/\/.*$/, ""),
+      );
+    }
+  }
+
+  const fallback = buildCleanFallbackQueryPlan(market, lp, native, officialUrl);
+  let source = "fallback";
+  let llm: LlmQueryPlan | null = null;
+  if (deps.router?.writeFreeJson) {
+    try {
+      const r = await deps.router.writeFreeJson<LlmQueryPlan>(
+        buildQueryPlanPrompt(market, potDropping),
+        { task: "query-plan", label: "query-plan", mode: "background" },
+      );
+      llm = r.data;
+      source = r.provider;
+    } catch {
+      llm = null;
+    }
+  }
+
+  const localQueries: string[] = [];
+  const pushLocal = (q: string | null | undefined, allow: Set<string>) => {
+    const v = q ? validateSearchQuery(q, allow) : null;
+    if (v && !localQueries.includes(v)) localQueries.push(v);
+  };
+  pushLocal(llm?.localQuery, allowed);
+  for (const q of lp?.queries ?? []) pushLocal(q, recipeAllowed);
+  for (const q of fallback.localQueries) pushLocal(q, recipeAllowed);
+
+  const englishQueries: string[] = [];
+  const pushEn = (q: string | null | undefined) => {
+    const v = q ? validateSearchQuery(q, allowed) : null;
+    if (v && !englishQueries.includes(v)) englishQueries.push(v);
+  };
+  pushEn(llm?.englishQuery);
+  pushEn(llm?.upstreamQuery);
+  for (const q of fallback.englishQueries) pushEn(q);
+
+  const plan: QueryPlan = {
+    localLanguage:
+      llm?.localLanguage ?? lp?.sourceLanguage ?? native?.lang ?? "en",
+    localQueries: localQueries.slice(0, 4),
+    englishQueries: englishQueries.slice(0, 4),
+    keyEntity: llm?.keyEntity?.trim() || fallback.keyEntity,
+  };
+  deps.db.putCachedQueryPlan(market.address, plan, source);
+  return plan;
+}
+
 export async function gatherPrimaryContent(
   market: CompetitionMarket,
   plan: QueryPlan,
@@ -665,6 +754,9 @@ export async function gatherPrimaryContent(
     urlTexts?: Map<string, string>;
     /** Paid-search gate forwarded to searchWeb (top-20 EV / <=6h cutoff). */
     allowPaidSearch?: boolean;
+    /** Pure direct-feed market: NEVER run searchWeb — the official API
+     *  payload is the entire evidence bundle. */
+    skipWebSearch?: boolean;
   } = {},
 ): Promise<string> {
   const parts: string[] = [];
@@ -685,9 +777,32 @@ export async function gatherPrimaryContent(
     );
   }
 
+  // Pure direct-feed markets stop here — the official API payload above is
+  // the evidence; web search would only burn queries on a feed we already
+  // hold.
+  if (opts.skipWebSearch) {
+    return parts.join("\n\n---\n\n").slice(0, 30_000);
+  }
+
   // Local-primary recipe: official-domain queries first, with Serper hl/gl
-  // for native-language results, plus the recipe's extraction hint.
-  const lpQueries = (lp?.queries ?? []).slice(0, MAX_QUERIES_PER_MARKET);
+  // for native-language results, plus the recipe's extraction hint. Every
+  // emitted query must pass the hard validator — recipe site: hosts are
+  // pre-verified (they come from audited recipe code, not question text).
+  const lpAllowed = verifiedSiteDomainsForMarket(
+    market,
+    officialUrlFor(market),
+  );
+  for (const q of lp?.queries ?? []) {
+    for (const m of q.matchAll(/(?<![\w-])site:([^\s"]+)/gi)) {
+      lpAllowed.add(
+        m[1]!.toLowerCase().replace(/^www\./, "").replace(/\/.*$/, ""),
+      );
+    }
+  }
+  const lpQueries = (lp?.queries ?? [])
+    .map((q) => validateSearchQuery(q, lpAllowed))
+    .filter((q): q is string => q !== null)
+    .slice(0, MAX_QUERIES_PER_MARKET);
   const planQueries = [...(plan.localQueries ?? []), ...(plan.englishQueries ?? [])];
   if (lp) {
     parts.push(
@@ -820,7 +935,6 @@ export async function followThroughToOfficialSource(
   }
   const oh = hostOf(officialUrlFor(market));
   if (oh) hosts.add(oh);
-  for (const slug of marketOrganizerSlugs(market)) hosts.add(`${slug}.com`);
   const candHost = hostOf(candidate.sourceUrl);
   const targets = [...hosts].filter(
     (h) =>
@@ -1224,17 +1338,26 @@ export async function runResearchCycle(
 
       ranResearch = true; // past the early gates — this cycle counts.
 
-      // 1. Official APIs — strongest, cheapest evidence first.
+      // 1. Official APIs — strongest, cheapest evidence first. Pure
+      //    direct-feed markets (METAR/USDM/Wikipedia/grid/SWPC/release)
+      //    additionally skip the votes-gov-local fetcher, whose internal
+      //      searchWeb calls would defeat the zero-web-search routing.
+      const pureFeed = isPureDirectFeedMarket(market);
       let officialFetchedAt = Date.now();
       const allowPaidSearch =
         opts.allowPaidSearch ??
         (opts.sniper === true || ranking.isUrgentCutoff === true);
-      const official = await fetchOfficialEvidence(market, deps.cfg.artifactsDir, {
-        db: deps.db,
-        cfg: deps.cfg,
-        router: deps.router,
-        mode: quotaMode,
-      });
+      const official = await fetchOfficialEvidence(
+        market,
+        deps.cfg.artifactsDir,
+        {
+          db: deps.db,
+          cfg: deps.cfg,
+          router: deps.router,
+          mode: quotaMode,
+        },
+        pureFeed ? { skipFetchers: new Set(["votes-gov-local"]) } : undefined,
+      );
       // Persist the recipe's expected-release estimate so sourceWatcher's
       // nearExpectedRelease 5s cadence is driven by live milestone/cadence data.
       const expectedUtc = official.find((o) => o.expectedReleaseUtc)
@@ -1288,15 +1411,13 @@ export async function runResearchCycle(
         );
       }
 
-      // 2. Query plan — DETERMINISTIC builder (0ms, 0 LLM calls). Key
-      //    entity + doc/version IDs + site: scopes come straight from the
-      //    market; the localPrimary recipe's native queries lead.
-      const plan: QueryPlan = buildDeterministicQueryPlan(
-        market,
-        lp,
-        native,
-        potDropping,
-      );
+      // 2. Query plan — pure direct-feed markets need ZERO search queries:
+      //    the official API payload IS the evidence, so LLM planning and
+      //    web search are both skipped. Everything else resolves a cached
+      //    6h LLM plan (free providers only) with the keyword fallback.
+      const plan: QueryPlan = pureFeed
+        ? buildCleanFallbackQueryPlan(market, lp, native, officialUrlFor(market))
+        : await resolveMarketQueryPlan(market, deps, lp, native, potDropping);
 
       // 3. Novelty context: mainstream headlines + real dataSource snippets +
       //    own submissions (local DB AND server-side, to never self-duplicate).
@@ -1351,8 +1472,51 @@ export async function runResearchCycle(
           updatedAtByUrl,
           urlTexts,
           allowPaidSearch,
+          skipWebSearch: pureFeed !== null,
         },
       );
+
+      // Self-report coverage gaps: a non-pure-feed market that found no
+      // usable page text AND no changed official payload is a query-plan
+      // failure we need to see. Markets that DO get data clear any prior
+      // gap record.
+      const hasUsableEvidence = urlTexts.size > 0 || official.length > 0;
+      if (hasUsableEvidence) {
+        const raw = deps.db.getState("coverage_gaps_json");
+        if (raw && raw.includes(market.address)) {
+          try {
+            const gaps = JSON.parse(raw) as Record<string, unknown>;
+            delete gaps[market.address];
+            deps.db.setState("coverage_gaps_json", JSON.stringify(gaps));
+          } catch {
+            /* corrupt state — leave it */
+          }
+        }
+      } else if (pureFeed === null) {
+        const gapQueries = [
+          ...(plan.localQueries ?? []),
+          ...(plan.englishQueries ?? []),
+        ];
+        note(
+          `[coverage-gap] market=${market.address} cat=${market.category} ` +
+            `queries=${JSON.stringify(gapQueries)} ` +
+            `q="${market.question.slice(0, 60)}"`,
+        );
+        try {
+          const gaps = JSON.parse(
+            deps.db.getState("coverage_gaps_json") ?? "{}",
+          ) as Record<string, unknown>;
+          gaps[market.address] = {
+            question: market.question,
+            category: market.category,
+            queries: gapQueries,
+            at: new Date().toISOString(),
+          };
+          deps.db.setState("coverage_gaps_json", JSON.stringify(gaps));
+        } catch {
+          /* state write is best-effort */
+        }
+      }
 
       // 5. Extract + novelty pre-filter (reader chain). Never burn an LLM
       //    call on an empty/near-empty page bundle.

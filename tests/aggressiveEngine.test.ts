@@ -765,16 +765,22 @@ describe("follow-the-money + multi-note + prompts + zero-leak", () => {
     db.close();
   });
 
-  it("query-plan prompt hunts in-between facts with schema at top <= limit", () => {
-    const p = buildQueryPlanPrompt(makeMarket(), false, true);
+  it("query-plan prompt demands 3-6 word human queries with schema at top <= limit", () => {
+    const p = buildQueryPlanPrompt(makeMarket(), false);
     expect(p.length).toBeLessThanOrEqual(MAX_PROMPT_CHARS);
     expect(p.slice(0, 200)).toContain("strict JSON");
-    expect(p).toContain("IN-BETWEEN FACTS");
-    expect(p).toContain("BEFORE the evidence cutoff");
-    // Disabled → note absent.
-    expect(buildQueryPlanPrompt(makeMarket(), false, false)).not.toContain(
-      "IN-BETWEEN FACTS",
-    );
+    // Strict 4-field schema.
+    expect(p).toContain("localLanguage");
+    expect(p).toContain("localQuery");
+    expect(p).toContain("englishQuery");
+    expect(p).toContain("upstreamQuery");
+    expect(p).toContain("keyEntity");
+    // Hard bans on raw-question copying and invented domains.
+    expect(p).toContain("publish by");
+    expect(p).toContain("showing under");
+    expect(p).toContain("NO invented site: domains");
+    // Upstream/leading-indicator guidance stays.
+    expect(p).toContain("upstream agency");
   });
 
   it("public showcase never leaks watcher telemetry", () => {

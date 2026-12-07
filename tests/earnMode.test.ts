@@ -530,11 +530,11 @@ describe("direction confidence + multi-note", () => {
 describe("followThroughToOfficialSource", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("upgrades a secondary claim to the official primary URL", async () => {
+  it("upgrades a secondary claim to the verified official primary URL", async () => {
     const db = new DelphiDb(":memory:");
     const m = makeMarket({
       question: "Will Christie's Evening Sale exceed $5 million?",
-      dataSources: ["https://www.mutualart.com/auction/christies"],
+      dataSources: ["https://www.christies.com/en/auction/evening-sale-12345"],
     });
     const OFFICIAL = "https://www.christies.com/results/evening-sale";
     vi.stubGlobal(
@@ -596,10 +596,11 @@ describe("followThroughToOfficialSource", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 6. Organizer-domain fallback — aggregator-only market still gets watched.
+// 6. No invented organizer domains — an aggregator-only market never conjures
+//    a .com out of the question text.
 // ---------------------------------------------------------------------------
-describe("organizer domain fallback", () => {
-  it("mutualart-only market auto-discovers christies.com", () => {
+describe("no invented organizer domains", () => {
+  it("mutualart-only market watches nothing — never invents christies.com", () => {
     const db = new DelphiDb(":memory:");
     const m = makeMarket({
       question: "Will Christie's Evening Sale exceed $5 million?",
@@ -607,9 +608,17 @@ describe("organizer domain fallback", () => {
     });
     discoverWatchedSourcesForMarket(m, db);
     const rows = db.listWatchedSourcesForMarket(m.address);
-    expect(rows.length).toBeGreaterThan(0);
-    expect(rows.some((r) => r.url === "https://www.christies.com/")).toBe(true);
+    expect(rows.some((r) => r.url.includes("christies"))).toBe(false);
     expect(rows.some((r) => r.url.includes("mutualart"))).toBe(false);
+    // A market listing the real organizer domain gets it watched.
+    const m2 = makeMarket({
+      address: "0x" + "c".repeat(40),
+      question: "Will Christie's Evening Sale exceed $5 million?",
+      dataSources: ["https://www.christies.com/en/auction/evening-sale-12345"],
+    });
+    discoverWatchedSourcesForMarket(m2, db);
+    const rows2 = db.listWatchedSourcesForMarket(m2.address);
+    expect(rows2.some((r) => r.url.includes("christies.com"))).toBe(true);
   });
 });
 

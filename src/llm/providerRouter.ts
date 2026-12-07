@@ -771,6 +771,62 @@ export class ProviderRouter {
   }
 
   /**
+   * FREE-ONLY writing chain — used for search-query planning, which must
+   * never spend paid DeepSeek quota. Exact order:
+   *   subq (primary mode only) > groq > openrouter > THROW.
+   * When every free provider is unavailable this throws the last provider
+   * error so the caller falls back to the deterministic keyword plan.
+   */
+  async writeFreeJson<T>(
+    prompt: string,
+    opts: { label?: string; mode?: QuotaMode } & SubQCallOpts = {},
+  ): Promise<{ data: T; provider: ProviderName; model?: string }> {
+    const mode = opts.mode ?? "background";
+    const subqMode = this.effectiveSubqMode();
+    const steps: { provider: ProviderName; model?: string; fn: () => Promise<T> }[] = [];
+    if (subqMode === "primary" && this.subq) {
+      steps.push({
+        provider: "subq",
+        model: this.cfg.subqModel,
+        fn: () =>
+          this.subq!
+            .generateJson<T>({
+              prompt: opts.fullPrompt ?? prompt,
+              task: opts.task ?? "query-plan",
+              label: opts.label,
+            })
+            .then((r) => r.data),
+      });
+    }
+    steps.push(
+      {
+        provider: "groq",
+        model: this.cfg.groqModel,
+        fn: () => this.groqJson<T>(prompt, opts.label, mode),
+      },
+      {
+        provider: "openrouter",
+        model: OPENROUTER_FREE_MODELS[0],
+        fn: () =>
+          this.openAiCompatCall<T>(
+            "openrouter",
+            "https://openrouter.ai/api/v1/chat/completions",
+            this.cfg.openrouterApiKey,
+            OPENROUTER_FREE_MODELS[0],
+            prompt,
+            opts.label,
+            {},
+            mode,
+          ),
+      },
+      // NO deepseek step — query planning is free-only by contract.
+    );
+    const result = await this.through(steps);
+    if (subqMode === "shadow") this.shadowCall(prompt, opts, result.data);
+    return result;
+  }
+
+  /**
    * CHECKING chain — every gate/approval routes through here as ONE
    * consolidated call per note (built in factChecks.ts).
    * Exact order: gemini_lite (gemini-3.5-flash-lite) > deepseek

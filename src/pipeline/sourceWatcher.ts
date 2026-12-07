@@ -14,7 +14,6 @@ import {
   officialUrlFor,
 } from "./releaseCalendar.js";
 import { matchLocalPrimary } from "../sources/recipes/localPrimary.js";
-import { marketOrganizerSlugs } from "../sources/search.js";
 import {
   matchSoftwareRelease,
   namedReleaseUrls,
@@ -282,14 +281,6 @@ export function discoverWatchedSourcesForMarket(
       `release_pot_baseline_${market.address}`,
       String(Number(market.potsRemaining.judgement) / 1e6),
     );
-  }
-
-  // Organizer-domain fallback — a market whose only listed source was an
-  // aggregator (filtered out above) still gets watched on the event
-  // organizer's own domain derived from the question's brand slug.
-  if (feeds.length + pages.length === 0) {
-    const slug = [...marketOrganizerSlugs(market)][0];
-    if (slug) push(`https://www.${slug}.com/`);
   }
 
   const kept = [...feeds, ...pages].slice(0, maxWatchedForMarket(market));

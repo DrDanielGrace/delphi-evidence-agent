@@ -204,6 +204,13 @@ CREATE TABLE IF NOT EXISTS source_freshness (
   PRIMARY KEY (market_address, fetcher)
 );
 
+CREATE TABLE IF NOT EXISTS query_plan_cache (
+  market_address TEXT PRIMARY KEY,
+  plan_json TEXT NOT NULL,
+  source TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS pending_approvals (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   candidate_id INTEGER,
@@ -714,6 +721,57 @@ export class DelphiDb {
     this.db
       .prepare("UPDATE markets SET last_no_new_at = NULL WHERE address = ?")
       .run(address);
+  }
+
+  // ---------- query_plan_cache ----------
+
+  /**
+   * Cached LLM query plan for a market, or null when missing/stale.
+   * `plan_json` holds {localLanguage, localQueries, englishQueries,
+   * keyEntity, source}.
+   */
+  getCachedQueryPlan<T = unknown>(
+    marketAddress: string,
+    ttlMs = 6 * 3600_000,
+    nowMs = Date.now(),
+  ): T | null {
+    const row = this.db
+      .prepare(
+        "SELECT plan_json, created_at FROM query_plan_cache WHERE market_address = ?",
+      )
+      .get(marketAddress) as
+      | { plan_json: string; created_at: string }
+      | undefined;
+    if (!row) return null;
+    const createdMs = Date.parse(row.created_at);
+    if (!Number.isFinite(createdMs) || nowMs - createdMs > ttlMs) return null;
+    try {
+      return JSON.parse(row.plan_json) as T;
+    } catch {
+      return null;
+    }
+  }
+
+  putCachedQueryPlan(
+    marketAddress: string,
+    plan: unknown,
+    source: string,
+    nowIsoStr?: string,
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO query_plan_cache (market_address, plan_json, source, created_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(market_address) DO UPDATE SET
+           plan_json = excluded.plan_json,
+           source = excluded.source,
+           created_at = excluded.created_at`,
+      )
+      .run(marketAddress, JSON.stringify(plan), source, nowIsoStr ?? nowIso());
+  }
+
+  clearQueryPlanCache(): void {
+    this.db.prepare("DELETE FROM query_plan_cache").run();
   }
 
   // ---------- search_cache ----------

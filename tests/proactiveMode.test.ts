@@ -9,7 +9,7 @@ import {
   validateCaisoCsv,
 } from "../src/sources/officialApis.js";
 import {
-  buildDeterministicQueryPlan,
+  buildCleanFallbackQueryPlan,
   isAllowedEvidenceDomain,
   isOfficialPrimaryDomain,
   rewordQueryForRetry,
@@ -993,37 +993,39 @@ describe("selectNextSweepBatch — empty markets first", () => {
 // ===========================================================================
 // B9 — deterministic query builder + zero query-plan LLM calls
 // ===========================================================================
-describe("deterministic query plan", () => {
+describe("clean fallback query plan", () => {
   it("produces English + local queries with 0 LLM calls", () => {
     const market = makeMarket({
       question: "Will the Riigikogu pass bill 123 by 2026-12-10?",
       resolutionCriteria: "Per riigikogu.ee records for bill 123.",
       dataSources: ["https://www.riigikogu.ee/"],
     });
-    const plan = buildDeterministicQueryPlan(
+    const plan = buildCleanFallbackQueryPlan(
       market,
       { queries: ["site:riigikogu.ee seadus 123"], sourceLanguage: "et" },
       null,
-      true,
     );
     expect(plan.keyEntity.length).toBeGreaterThan(0);
     expect(plan.localQueries).toContain("site:riigikogu.ee seadus 123");
     expect(plan.localLanguage).toBe("et");
     expect(plan.englishQueries.length).toBeGreaterThanOrEqual(1);
     expect(plan.englishQueries.some((q) => q.includes("site:riigikogu.ee"))).toBe(true);
-    // potDropping -> fresh-angle terms appear
-    expect(plan.englishQueries.some((q) => /statement|update|schedule|minutes|vote/.test(q))).toBe(true);
+    // No raw-question garbage ever leaks into a query.
+    for (const q of [...plan.localQueries, ...plan.englishQueries]) {
+      expect(q).not.toMatch(/^(will|does|did|is|are)\b/i);
+      expect(q).not.toContain("2026-12-10");
+    }
   });
-  it("runResearchCycle never calls the query-plan LLM task (source audit)", () => {
+  it("runResearchCycle plans queries via the free-only cached resolver (source audit)", () => {
     const src = readFileSync(
       join(__dirname, "..", "src", "pipeline", "researcher.ts"),
       "utf8",
     );
-    // No query-plan LLM call: neither buildQueryPlanPrompt nor a
-    // query-plan task call-site may appear in researcher.ts anymore.
-    expect(src).not.toContain("buildQueryPlanPrompt");
-    expect(src).not.toMatch(/task:\s*"query-plan"/);
-    expect(src).toContain("buildDeterministicQueryPlan");
+    expect(src).toContain("resolveMarketQueryPlan");
+    expect(src).toContain("buildCleanFallbackQueryPlan");
+    expect(src).toContain("writeFreeJson");
+    // The old raw-question deterministic builder is gone for good.
+    expect(src).not.toContain("buildDeterministicQueryPlan");
   });
 });
 

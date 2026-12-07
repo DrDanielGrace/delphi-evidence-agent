@@ -252,6 +252,402 @@ async function fetchWikipedia(
 }
 
 // ---------------------------------------------------------------------------
+// 8a. Aviationweather.gov METAR — the authoritative observed-temperature
+//     feed for airport-weather markets. General ICAO extraction: any
+//     4-letter uppercase station code named in the question/criteria/
+//     dataSources (EPWA, KJFK, EGLL, KNYC — never a hardcoded airport list).
+// ---------------------------------------------------------------------------
+
+const METAR_ICAO_STOP = new Set([
+  "WILL", "DOES", "THAT", "THIS", "WITH", "FROM", "HAVE", "BEEN", "WERE",
+  "WHEN", "WHAT", "EACH", "MORE", "MOST", "LESS", "OVER", "UNDER",
+  "ABOVE", "BELOW", "UTC", "GMT", "METAR",
+]);
+
+interface MetarParams {
+  icao: string;
+}
+
+function matchMetar(m: CompetitionMarket): MetarParams | null {
+  const text = `${m.question}\n${m.resolutionCriteria ?? ""}\n${(m.dataSources ?? []).join("\n")}`;
+  if (!/\bmetar\b|aviationweather\.gov/i.test(text)) return null;
+  // Explicit ids= param in a data-source URL wins.
+  const idm = /[?&]ids=([A-Za-z]{4})\b/.exec(text);
+  if (idm) return { icao: idm[1]!.toUpperCase() };
+  // Otherwise the first plausible 4-letter station code in the text.
+  for (const mm of text.matchAll(/\b([A-Z]{4})\b/g)) {
+    const code = mm[1]!;
+    if (!METAR_ICAO_STOP.has(code)) return { icao: code };
+  }
+  return null;
+}
+
+async function fetchMetar(
+  m: CompetitionMarket,
+  p: MetarParams,
+  dir: string,
+  deps?: RecipeDeps,
+): Promise<OfficialApiResult[]> {
+  const url = `https://aviationweather.gov/api/data/metar?ids=${p.icao}&format=json`;
+  const obs = await getJson<
+    {
+      icaoId?: string;
+      temp?: number | null;
+      reportTime?: string;
+      // Live API returns a Unix epoch (seconds) NUMBER here.
+      obsTime?: number | string;
+      receiptTime?: string;
+      rawOb?: string;
+    }[]
+  >(url);
+  const listed = obs?.length ? obs : [];
+  // Observation timestamp in ms: numeric obsTime is epoch seconds (or ms if
+  // huge); otherwise prefer the ISO reportTime, then a string obsTime, then
+  // receiptTime.
+  const obsMs = (o: (typeof listed)[number]): number => {
+    if (typeof o.obsTime === "number" && Number.isFinite(o.obsTime)) {
+      return o.obsTime > 1e12 ? o.obsTime : o.obsTime * 1000;
+    }
+    return Date.parse(
+      o.reportTime ??
+        (typeof o.obsTime === "string" ? o.obsTime : undefined) ??
+        o.receiptTime ??
+        "",
+    );
+  };
+  // Latest observation by the API's own timestamps.
+  let latest: (typeof listed)[number] | null = null;
+  let latestMs = -Infinity;
+  for (const o of listed) {
+    const t = obsMs(o);
+    if (Number.isFinite(t) && t > latestMs) {
+      latestMs = t;
+      latest = o;
+    }
+  }
+  if (!latest) return [];
+  const tempC = Number(latest.temp);
+  if (!Number.isFinite(tempC)) return [];
+  const useF = /°\s*F\b|fahrenheit|\b\d+(?:\.\d+)?\s*F\b/i.test(
+    `${m.question} ${m.resolutionCriteria ?? ""}`,
+  );
+  const temp = useF ? tempC * 9 / 5 + 32 : tempC;
+  const unit = useF ? "F" : "C";
+  const obsIso = new Date(latestMs).toISOString();
+
+  const threshold = extractThreshold(m);
+  const wantsUnder = /\b(?:under|below|less than|at most|drop)\b/i.test(
+    m.question,
+  );
+  const crossed =
+    threshold !== null
+      ? wantsUnder
+        ? temp <= threshold
+        : temp >= threshold
+      : false;
+
+  // Event-delta persistence — a routine re-poll of the same METAR is never
+  // a submittable note; only a real move clears contextOnly.
+  const deltaKey = `feed_delta_${m.address}_metar`;
+  const prev = (() => {
+    try {
+      return JSON.parse(deps?.db?.getState(deltaKey) ?? "null") as {
+        temp?: number;
+        crossed?: boolean;
+      } | null;
+    } catch {
+      return null;
+    }
+  })();
+  const swing = prev?.temp !== undefined ? Math.abs(temp - prev.temp) : 0;
+  const swingLimit = useF ? 4 : 2;
+  const hoursToCutoff =
+    (Date.parse(m.evidenceCutoffAt) - Date.now()) / 3600e3;
+  const marketSubs = deps?.db?.totalSubmissionsOnMarket?.(m.address) ?? 0;
+  const finalWindow = hoursToCutoff > 0 && hoursToCutoff <= 6 && marketSubs === 0;
+  const materialDelta =
+    (crossed && !(prev?.crossed ?? false)) ||
+    swing >= swingLimit ||
+    finalWindow;
+  deps?.db?.setState(deltaKey, JSON.stringify({ temp, crossed }));
+
+  const csvPath = writeCsv(
+    dir,
+    `metar_${p.icao.toLowerCase()}_obs`,
+    ["obs_time_utc", `temp_${unit.toLowerCase()}`, "raw_ob"],
+    listed.slice(0, 24).map((o) => {
+      const ms = obsMs(o);
+      return [
+        Number.isFinite(ms)
+          ? new Date(ms).toISOString()
+          : (o.reportTime ?? o.receiptTime ?? ""),
+        useF && Number.isFinite(Number(o.temp))
+          ? round2((Number(o.temp) * 9) / 5 + 32)
+          : (o.temp ?? ""),
+        o.rawOb ?? "",
+      ];
+    }),
+  );
+
+  return [
+    {
+      fetcher: "metar",
+      title: `aviationweather.gov METAR ${p.icao} latest observation`,
+      summary:
+        `Latest ${p.icao} METAR temperature: ${round2(temp)}°${unit}` +
+        ` at ${obsIso}` +
+        (threshold !== null
+          ? ` (market threshold ${wantsUnder ? "<=" : ">="} ${threshold}°${unit} — currently ${crossed ? "MET" : "not met"})`
+          : "") +
+        `; ${listed.length} recent observation(s).`,
+      sourceUrl: url,
+      publisher: "NOAA Aviation Weather Center",
+      retrievedAtUtc: new Date().toISOString(),
+      sourceUpdatedAtUtc: obsIso,
+      csvPath,
+      mathSummary: `temp=${round2(temp)}°${unit} vs threshold ${threshold ?? "n/a"} (${wantsUnder ? "under" : "over"} test); swing=${round2(swing)}°${unit}`,
+      contextOnly: materialDelta ? undefined : true,
+      materialDelta: materialDelta ? true : undefined,
+    },
+  ];
+}
+
+// ---------------------------------------------------------------------------
+// 8b. USDM Drought Monitor — official weekly state drought-severity stats.
+//     Resolves the US state from a standard FIPS table (general geography,
+//     never a hardcoded market), then reads usdmdataservices.unl.edu.
+// ---------------------------------------------------------------------------
+
+const US_STATES: Record<string, { abbr: string; fips: string }> = {
+  alabama: { abbr: "AL", fips: "01" }, alaska: { abbr: "AK", fips: "02" },
+  arizona: { abbr: "AZ", fips: "04" }, arkansas: { abbr: "AR", fips: "05" },
+  california: { abbr: "CA", fips: "06" }, colorado: { abbr: "CO", fips: "08" },
+  connecticut: { abbr: "CT", fips: "09" }, delaware: { abbr: "DE", fips: "10" },
+  florida: { abbr: "FL", fips: "12" }, georgia: { abbr: "GA", fips: "13" },
+  hawaii: { abbr: "HI", fips: "15" }, idaho: { abbr: "ID", fips: "16" },
+  illinois: { abbr: "IL", fips: "17" }, indiana: { abbr: "IN", fips: "18" },
+  iowa: { abbr: "IA", fips: "19" }, kansas: { abbr: "KS", fips: "20" },
+  kentucky: { abbr: "KY", fips: "21" }, louisiana: { abbr: "LA", fips: "22" },
+  maine: { abbr: "ME", fips: "23" }, maryland: { abbr: "MD", fips: "24" },
+  massachusetts: { abbr: "MA", fips: "25" }, michigan: { abbr: "MI", fips: "26" },
+  minnesota: { abbr: "MN", fips: "27" }, mississippi: { abbr: "MS", fips: "28" },
+  missouri: { abbr: "MO", fips: "29" }, montana: { abbr: "MT", fips: "30" },
+  nebraska: { abbr: "NE", fips: "31" }, nevada: { abbr: "NV", fips: "32" },
+  "new hampshire": { abbr: "NH", fips: "33" },
+  "new jersey": { abbr: "NJ", fips: "34" },
+  "new mexico": { abbr: "NM", fips: "35" },
+  "new york": { abbr: "NY", fips: "36" },
+  "north carolina": { abbr: "NC", fips: "37" },
+  "north dakota": { abbr: "ND", fips: "38" }, ohio: { abbr: "OH", fips: "39" },
+  oklahoma: { abbr: "OK", fips: "40" }, oregon: { abbr: "OR", fips: "41" },
+  pennsylvania: { abbr: "PA", fips: "42" },
+  "rhode island": { abbr: "RI", fips: "44" },
+  "south carolina": { abbr: "SC", fips: "45" },
+  "south dakota": { abbr: "SD", fips: "46" },
+  tennessee: { abbr: "TN", fips: "47" }, texas: { abbr: "TX", fips: "48" },
+  utah: { abbr: "UT", fips: "49" }, vermont: { abbr: "VT", fips: "50" },
+  virginia: { abbr: "VA", fips: "51" }, washington: { abbr: "WA", fips: "53" },
+  "west virginia": { abbr: "WV", fips: "54" },
+  wisconsin: { abbr: "WI", fips: "55" }, wyoming: { abbr: "WY", fips: "56" },
+};
+const USDM_ABBR: Record<string, string> = Object.fromEntries(
+  Object.values(US_STATES).map((s) => [s.abbr, s.fips]),
+);
+
+interface UsdmParams {
+  fips: string;
+  stateName: string;
+}
+
+function matchUsdm(m: CompetitionMarket): UsdmParams | null {
+  const text = `${m.question}\n${m.resolutionCriteria ?? ""}\n${(m.dataSources ?? []).join("\n")}`;
+  const lower = text.toLowerCase();
+  if (
+    !/\busdm\b|droughtmonitor\.unl\.edu|drought\.gov\/states|u\.?s\.?\s*drought\s*monitor/i.test(
+      text,
+    )
+  ) {
+    return null;
+  }
+  // drought.gov/states/<slug> in a data source wins.
+  const slug = /drought\.gov\/states\/([a-z-]+)/i.exec(text)?.[1];
+  if (slug) {
+    const name = slug.replace(/-/g, " ").toLowerCase();
+    const st = US_STATES[name];
+    if (st) return { fips: st.fips, stateName: name };
+    const byAbbr = USDM_ABBR[slug.toUpperCase()];
+    if (byAbbr) return { fips: byAbbr, stateName: slug };
+  }
+  // Full state name in the question/criteria.
+  for (const [name, st] of Object.entries(US_STATES)) {
+    if (lower.includes(name)) return { fips: st.fips, stateName: name };
+  }
+  // Bare uppercase abbreviation ("IL", "MS").
+  for (const mm of text.matchAll(/\b([A-Z]{2})\b/g)) {
+    const fips = USDM_ABBR[mm[1]!];
+    if (fips) return { fips, stateName: mm[1]! };
+  }
+  return null;
+}
+
+function parseUsdmDate(v: unknown): number {
+  if (typeof v !== "string" || !v) return NaN;
+  const dotNet = /\/Date\((\d+)/.exec(v);
+  if (dotNet) return Number(dotNet[1]);
+  const t = Date.parse(v);
+  if (Number.isFinite(t)) return t;
+  const slash = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(v.trim());
+  if (slash) {
+    return Date.UTC(Number(slash[3]), Number(slash[1]) - 1, Number(slash[2]));
+  }
+  return NaN;
+}
+
+async function fetchUsdm(
+  m: CompetitionMarket,
+  p: UsdmParams,
+  dir: string,
+  deps?: RecipeDeps,
+): Promise<OfficialApiResult[]> {
+  const listedMs = Date.parse(m.listedAt);
+  const end = new Date();
+  const start = new Date(
+    Number.isFinite(listedMs)
+      ? Math.min(listedMs - 7 * 86_400_000, end.getTime() - 30 * 86_400_000)
+      : end.getTime() - 60 * 86_400_000,
+  );
+  const fmt = (d: Date) => d.toISOString().slice(0, 10);
+  const url =
+    `https://usdmdataservices.unl.edu/api/StateStatistics/` +
+    `GetDroughtSeverityStatisticsByAreaPercent?aoi=${p.fips}` +
+    `&startdate=${fmt(start)}&enddate=${fmt(end)}&statisticsType=1`;
+  // Live API returns lowercase keys; an older PascalCase dialect exists too.
+  // statisticsType=1 tiers are ALREADY CUMULATIVE (d0 = D0–D4 = 100 - none,
+  // d1 = D1–D4, ...) — never sum them again.
+  const rows = await getJson<Record<string, unknown>[]>(url);
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+
+  const field = (r: Record<string, unknown>, ...keys: string[]): unknown => {
+    for (const k of keys) if (r[k] !== undefined && r[k] !== null) return r[k];
+    return undefined;
+  };
+  const num = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+
+  const dated = rows
+    .map((r) => ({
+      r,
+      ms: Math.max(
+        parseUsdmDate(field(r, "mapDate", "MapDate")),
+        parseUsdmDate(field(r, "validStart", "ValidStart")),
+        0,
+      ),
+    }))
+    .filter((x) => x.ms > 0)
+    .sort((a, b) => a.ms - b.ms);
+  if (!dated.length) return [];
+  const latest = dated[dated.length - 1]!;
+  const mapIso = new Date(latest.ms).toISOString();
+  const none = num(field(latest.r, "none", "None"));
+  const d0 = num(field(latest.r, "d0", "D0"));
+  const d1 = num(field(latest.r, "d1", "D1"));
+  const d2 = num(field(latest.r, "d2", "D2"));
+  const d3 = num(field(latest.r, "d3", "D3"));
+  const d4 = num(field(latest.r, "d4", "D4"));
+
+  // Exact severity tier the market asks for.
+  const q = `${m.question} ${m.resolutionCriteria ?? ""}`;
+  let pct: number;
+  let label: string;
+  if (/\bd4\b|exceptional\s+drought/i.test(q)) {
+    pct = d4;
+    label = "D4 (exceptional drought)";
+  } else if (/\bd3\b|extreme\s+drought/i.test(q)) {
+    pct = d3;
+    label = "D3+ (extreme drought)";
+  } else if (/\bd2\b|severe\s+drought/i.test(q)) {
+    pct = d2;
+    label = "D2+ (severe drought)";
+  } else if (/\bd1\b|moderate\s+drought/i.test(q)) {
+    pct = d1;
+    label = "D1+ (moderate drought)";
+  } else {
+    pct = d0 > 0 ? d0 : 100 - none;
+    label = "D0+ (abnormally dry)";
+  }
+  const tiers =
+    `D0+ ${round2(d0)}%, D1+ ${round2(d1)}%, D2+ ${round2(d2)}%, ` +
+    `D3+ ${round2(d3)}%, D4 ${round2(d4)}%`;
+
+  const threshold = extractThreshold(m);
+  const wantsUnder = /\b(?:under|below|less than|at most)\b/i.test(m.question);
+  const crossed =
+    threshold !== null
+      ? wantsUnder
+        ? pct <= threshold
+        : pct >= threshold
+      : false;
+
+  // Event-delta: a NEW map published after listing is material; a re-poll
+  // of the same MapDate is context only.
+  const deltaKey = `feed_delta_${m.address}_usdm`;
+  const prev = (() => {
+    try {
+      return JSON.parse(deps?.db?.getState(deltaKey) ?? "null") as {
+        mapDate?: string;
+        pct?: number;
+      } | null;
+    } catch {
+      return null;
+    }
+  })();
+  const newMapAfterListing =
+    Number.isFinite(listedMs) && latest.ms > listedMs;
+  const materialDelta =
+    newMapAfterListing && (prev === null || prev.mapDate !== mapIso);
+  deps?.db?.setState(
+    deltaKey,
+    JSON.stringify({ mapDate: mapIso, pct }),
+  );
+
+  const csvPath = writeCsv(
+    dir,
+    `usdm_${p.fips}_severity`,
+    ["map_date", "none_pct", "d0plus_pct", "d1plus_pct", "d2plus_pct", "d3plus_pct", "d4_pct"],
+    dated.map((x) => [
+      new Date(x.ms).toISOString().slice(0, 10),
+      num(field(x.r, "none", "None")),
+      round2(num(field(x.r, "d0", "D0"))),
+      round2(num(field(x.r, "d1", "D1"))),
+      round2(num(field(x.r, "d2", "D2"))),
+      round2(num(field(x.r, "d3", "D3"))),
+      round2(num(field(x.r, "d4", "D4"))),
+    ]),
+  );
+
+  return [
+    {
+      fetcher: "usdm",
+      title: `US Drought Monitor ${p.stateName} severity stats`,
+      summary:
+        `Latest USDM map for ${p.stateName} (${mapIso.slice(0, 10)}): ` +
+        `${round2(pct)}% ${label}` +
+        (threshold !== null
+          ? ` vs market threshold ${wantsUnder ? "<=" : ">="} ${threshold}% — currently ${crossed ? "MET" : "not met"}`
+          : "") +
+        `; all tiers ${tiers}.`,
+      sourceUrl: url,
+      publisher: "US Drought Monitor (National Drought Mitigation Center)",
+      retrievedAtUtc: new Date().toISOString(),
+      sourceUpdatedAtUtc: mapIso,
+      csvPath,
+      mathSummary: `${label}=${round2(pct)}% vs threshold ${threshold ?? "n/a"}% on ${mapIso.slice(0, 10)}`,
+      contextOnly: materialDelta ? undefined : true,
+      materialDelta: materialDelta ? true : undefined,
+    },
+  ];
+}
+
+// ---------------------------------------------------------------------------
 // 8. Official grid / system-operator demand data — Elexon BMRS (GB), REE
 //    esios (Spain), CAISO (California). Operator-published demand series are
 //    primary facts, NOT the banned public weather/forecast restatements.
@@ -654,6 +1050,16 @@ const FETCHERS: Fetcher[] = [
     match: matchSoftwareRelease,
     run: (m, p, dir) => fetchSoftwareRelease(m, p, dir),
   },
+  {
+    name: "metar",
+    match: matchMetar,
+    run: (m, p, dir, deps) => fetchMetar(m, p, dir, deps),
+  },
+  {
+    name: "usdm",
+    match: matchUsdm,
+    run: (m, p, dir, deps) => fetchUsdm(m, p, dir, deps),
+  },
   // rivers (nws-nwps-stageflow + wsv-pegelonline), weather-metar
   // (open-meteo ensemble), wikipedia (siteinfo extrapolation), and
   // grid-energy (weather forecasts + day-ahead demand forecasts) are ALL
@@ -704,13 +1110,50 @@ export function officialApiMatchName(m: CompetitionMarket): string | null {
   return FETCHERS.find((f) => f.match(m) !== null)?.name ?? null;
 }
 
+/**
+ * Fetchers whose official API payload IS the entire evidence bundle —
+ * web search on these markets can only produce restatements, so
+ * runResearchCycle skips LLM query planning AND searchWeb entirely.
+ * votes-gov-local and official-stats are deliberately NOT pure: they still
+ * benefit from targeted primary-record queries / upstream indicators.
+ */
+export const PURE_DIRECT_FEED_FETCHERS = new Set([
+  "metar",
+  "usdm",
+  "wikipedia",
+  "grid-tso",
+  "swpc",
+  "software-release",
+]);
+
+/** Name of the first non-web-search fetcher that matches, or null. */
+export function isDirectFeedMarket(m: CompetitionMarket): string | null {
+  return (
+    FETCHERS.find((f) => f.name !== "votes-gov-local" && f.match(m) !== null)
+      ?.name ?? null
+  );
+}
+
+/** Name ONLY when the market is a pure direct feed (web search skipped). */
+export function isPureDirectFeedMarket(
+  m: CompetitionMarket,
+): string | null {
+  return (
+    FETCHERS.find(
+      (f) => PURE_DIRECT_FEED_FETCHERS.has(f.name) && f.match(m) !== null,
+    )?.name ?? null
+  );
+}
+
 export async function fetchOfficialEvidence(
   m: CompetitionMarket,
   artifactsDir: string,
   deps?: RecipeDeps,
+  opts?: { skipFetchers?: Set<string> },
 ): Promise<OfficialApiResult[]> {
   const out: OfficialApiResult[] = [];
   for (const f of FETCHERS) {
+    if (opts?.skipFetchers?.has(f.name)) continue;
     const params = f.match(m);
     if (params === null) continue;
     if (f.needsDeps && !deps) continue;

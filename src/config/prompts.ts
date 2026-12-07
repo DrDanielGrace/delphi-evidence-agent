@@ -67,32 +67,25 @@ export function condensePrimaryContent(raw: string, budget: number): string {
 const POT_DROPPING_NOTE =
   "NOTE: This market's judgment pot has already dropped, meaning another entrant earned a payout here. You MUST find a DIFFERENT official document, sub-component, or analytical angle so we do NOT duplicate them.";
 
-const IN_BETWEEN_FACTS_NOTE =
-  `- Hunt IN-BETWEEN FACTS: pre-cutoff developments that move the outcome ` +
-  `BEFORE the evidence cutoff — meeting agendas, committee votes, preliminary/` +
-  `flash data releases, schedule changes, draft texts, official statements, ` +
-  `partial counts, caucus tallies, regulatory notices. A final result ` +
-  `published AFTER the evidence cutoff is useless — only pre-cutoff moves pay.\n`;
-
 export function buildQueryPlanPrompt(
   market: CompetitionMarket,
   potDropping = false,
-  inBetweenFacts = true,
 ): string {
   // Schema + rules FIRST — truncation can only ever eat market details, and
   // the whole prompt is capped under the 8k transport slice anyway.
   const head =
-    `You are a research query planner for a prediction-market evidence miner.\n\n` +
+    `You are a search query planner for a prediction-market evidence miner.\n\n` +
     `Return ONLY strict JSON, no prose, no markdown fences:\n` +
-    `{"localLanguage":"en|ja|de|fr|es|pt|sl|uk|ko|et|he|...","localQueries":["..."],"englishQueries":["..."],"keyEntity":"...","targetThreshold":"...","officialDataAngles":["..."]}\n\n` +
+    `{"localLanguage":"en|de|he|es|fr|pt|et|ko|ja|uk|...","localQuery":"3-6 words native language","englishQuery":"3-6 clean English words","upstreamQuery":"3-6 words leading indicators/upstream agencies","keyEntity":"short entity name"}\n\n` +
     `Rules:\n` +
-    `- Search OFFICIAL sources in the market's local language FIRST — the government portal, national statistics office, regulator, court, central bank, or parliament that publishes in its own language carries the fact days before English coverage. Craft 2-3 targeted queries in the local language (if non-English jurisdiction) + 2 in English aimed strictly at primary official records: parliamentary order papers, committee votes, court dockets, council cabinet reports, regulatory filings, release-blocker issues, upstream telemetry, official statistical sub-components.\n` +
-    `- NEVER aim queries at generic news summaries or the market's already-listed dataSources, and NEVER settle for a public agency forecast restatement or a projection/extrapolation from already-public time-series data — both earn $0. Our own projections, trend extrapolations, or arithmetic built solely from already-public gauge, weather, or historical data are NOT new facts. ONLY newly published primary facts count: fresh official filings, parliamentary dockets/votes/caucus statements, court orders/hearings, council officer reports, regulator decisions, or newly released official statistics.\n` +
+    `- Each query is 3-6 crisp words a human would type into Google: proper nouns, agency names, bill/docket/version IDs, year or month. NOTHING ELSE.\n` +
+    `- NEVER copy the market question. NO "Will ", "Does ", "publish by", "showing under", "above 23.0", "at least", "or higher", ISO dates (YYYY-MM-DD), UTC strings, or timestamps.\n` +
+    `- NO invented site: domains. Only a plain keyword query, or site: on a domain explicitly listed in the market's data sources.\n` +
+    `- localQuery: native-language keywords aimed at the government portal / stats office / parliament / regulator that publishes in its own language (if the jurisdiction is English-speaking, reuse English).\n` +
+    `- englishQuery: the same entity in clean English keywords.\n` +
+    `- upstreamQuery: a leading indicator or upstream agency that moves BEFORE the headline release (grain exchanges, central-bank surveys, customs prelims, committee schedules).\n` +
     `- keyEntity: the precise thing being measured (team, gauge, bill, release, statistic).\n` +
-    `- targetThreshold: the exact numeric/date threshold in the resolution criteria.\n` +
-    `- officialDataAngles: 2-4 concrete upstream/official angles a forecaster would likely miss.\n` +
-    (inBetweenFacts ? IN_BETWEEN_FACTS_NOTE : "") +
-    `\n`;
+    `Good examples: "Argentina trigo 2026/27 Bolsa de Cereales", "Bundestag 21/8869 Pflegeneuordnungsgesetz", "Rosario Grain Exchange Argentina wheat 2026", "Banxico encuesta INPC noviembre 2026".\n\n`;
   const tail =
     `Market question: ${clip(market.question, 500)}\n` +
     `Category: ${clip(market.category ?? "", 120)}\n` +
