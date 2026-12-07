@@ -68,6 +68,18 @@ function sameDomain(a: string, b: string): boolean {
   }
 }
 
+/** Rotating news/wiki/social portals — never worth polling every 60s. */
+const NON_OFFICIAL_WATCH_RE =
+  /(?:^|\.)(?:bbc\.(?:com|co\.uk)|lemonde\.fr|nzz\.ch|reuters\.com|apnews\.com|bloomberg\.com|cnn\.com|nytimes\.com|wsj\.com|ft\.com|theguardian\.com|wikipedia\.org|wikimedia\.org|globalnews\.ca|cbc\.ca|timesofisrael\.com|japantimes\.co\.jp|swissinfo\.ch|news\.cn|xinhuanet\.com|nippon\.com|koreajoongangdaily\.joins\.com|reddit\.com|x\.com|twitter\.com|youtube\.com)$/i;
+
+export function isNoisyMediaHost(url: string): boolean {
+  try {
+    return NON_OFFICIAL_WATCH_RE.test(new URL(url).hostname.replace(/^www\./, ""));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Register the official URLs worth polling for a market: dataSources,
  * officialUrlFor (recipe homes), named release feeds. First URL is primary;
@@ -80,7 +92,9 @@ export function discoverWatchedSourcesForMarket(
 ): string[] {
   const urls: string[] = [];
   const push = (u: string | null | undefined) => {
-    if (u && /^https?:\/\//i.test(u) && !urls.includes(u)) urls.push(u);
+    if (u && /^https?:\/\//i.test(u) && !isNoisyMediaHost(u) && !urls.includes(u)) {
+      urls.push(u);
+    }
   };
   for (const u of market.dataSources ?? []) push(u);
   push(officialUrlFor(market));
@@ -513,6 +527,18 @@ function processFetched(
       ? sanitizeScrapedText(raw)
       : raw.slice(0, 400_000);
   if (entry?.resultsOnly && !hasActualElectionResults(text)) {
+    db.updateWatchedSourceCheck(src.id, { hash });
+    return null;
+  }
+
+  // Outside burst mode, throttle per-source triggers to once per 5 min so
+  // official pages with rotating banners cannot storm workers every 60s.
+  const NON_BURST_TRIGGER_COOLDOWN_MS = 5 * 60_000;
+  if (
+    !inBurst &&
+    src.last_changed_at &&
+    nowMs - Date.parse(src.last_changed_at) < NON_BURST_TRIGGER_COOLDOWN_MS
+  ) {
     db.updateWatchedSourceCheck(src.id, { hash });
     return null;
   }
