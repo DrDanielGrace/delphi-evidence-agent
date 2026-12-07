@@ -1,0 +1,31 @@
+# Self-hosted SearXNG — free meta-search fallback in the search chain
+# (Gemini Grounding -> Serper -> Tavily -> SearXNG/Google News RSS -> DDG).
+# Deploy on the VPS ONLY when approved: `docker compose -f docker-compose.searxng.yml up -d`
+# Then set SEARXNG_URL=http://127.0.0.1:8888 in .env (loopback only — never expose publicly).
+services:
+  searxng:
+    image: searxng/searxng:latest
+    container_name: cg-searxng
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8888:8080"
+    volumes:
+      - ./searxng:/etc/searxng:rw
+    environment:
+      - SEARXNG_BASE_URL=http://127.0.0.1:8888/
+      - SEARXNG_LIMITER=false
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"

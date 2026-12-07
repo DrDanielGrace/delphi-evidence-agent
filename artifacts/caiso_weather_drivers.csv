@@ -1,0 +1,5 @@
+row_type,date,value,note
+population_weighted_hdd,2026-12-08,4.07,
+weather_Los Angeles,2026-12-08,16.8,"wind 6.96 m/s, HDD 1.2, weight 0.5"
+weather_San Francisco,2026-12-08,12.6,"wind 5.58 m/s, HDD 5.4, weight 0.25"
+weather_Sacramento,2026-12-08,9.52,"wind 2.52 m/s, HDD 8.48, weight 0.25"

@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>CG Research · Concordium Trusted Agents</title>
+<style>
+  :root{--bg:#090B10;--card:#111622;--b:rgba(255,255,255,.08);--em:#10B981;--am:#F59E0B;--in:#6366F1;--cr:#EF4444;--tx:#E6E9F0;--mu:#8B93A7}
+  *{box-sizing:border-box;margin:0}
+  body{background:var(--bg);color:var(--tx);font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;min-height:100vh}
+  .wrap{max-width:920px;margin:0 auto;padding:56px 20px 80px}
+  h1{font-size:30px;letter-spacing:-.02em}
+  .sub{color:var(--mu);margin-top:6px;margin-bottom:32px}
+  .back{color:var(--mu);text-decoration:none;font-size:13px}
+  .back:hover{color:var(--tx)}
+  .card{background:var(--card);border:1px solid var(--b);border-radius:14px;padding:20px 22px;margin-bottom:16px}
+  .row{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+  .name{font-weight:650;font-size:17px}
+  .badge{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;padding:3px 9px;border-radius:99px}
+  .live{background:rgba(16,185,129,.15);color:var(--em);border:1px solid rgba(16,185,129,.4)}
+  .planned{background:rgba(139,147,167,.12);color:var(--mu);border:1px solid var(--b)}
+  .bad{background:rgba(239,68,68,.15);color:var(--cr);border:1px solid rgba(239,68,68,.4)}
+  .pulse{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--em);margin-right:5px;animation:p 1.6s infinite}
+  @keyframes p{0%,100%{box-shadow:0 0 0 0 rgba(16,185,129,.5)}55%{box-shadow:0 0 0 7px rgba(16,185,129,0)}}
+  .kv{display:grid;grid-template-columns:180px 1fr;gap:6px 14px;font-size:13.5px;margin-top:12px}
+  .kv .k{color:var(--mu)}
+  .kv .v{color:var(--tx);word-break:break-all;font-variant-numeric:tabular-nums}
+  .kv .v.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+  a{color:var(--in)}
+  .cta{display:inline-block;margin-top:12px;padding:9px 14px;border-radius:10px;background:linear-gradient(135deg,var(--in),#4F46E5);color:#fff;text-decoration:none;font-size:13.5px;font-weight:600;border:0;cursor:pointer}
+  .cta.amber{background:linear-gradient(135deg,var(--am),#D97706)}
+  input{background:#0C1018;border:1px solid var(--b);color:var(--tx);border-radius:10px;padding:9px 12px;font:13.5px ui-monospace,Menlo,monospace;width:min(100%,420px)}
+  input:focus{outline:1px solid var(--in)}
+  pre{background:#0C1018;border:1px solid var(--b);border-radius:10px;padding:14px;margin-top:12px;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;overflow:auto;max-height:340px;color:#B7C0D4;white-space:pre-wrap;word-break:break-all}
+  table{width:100%;border-collapse:collapse;margin-top:12px;font-size:12.5px}
+  th{text-align:left;color:var(--mu);font-weight:600;padding:6px 8px;border-bottom:1px solid var(--b)}
+  td{padding:7px 8px;border-bottom:1px solid var(--b);vertical-align:top}
+  td.mono{font-family:ui-monospace,Menlo,monospace;font-size:11px;color:#B7C0D4}
+  .tag{color:var(--am);font-size:12.5px;font-weight:600}
+  .muted{color:var(--mu);font-size:13px}
+  footer{margin-top:44px;color:#5b6377;font-size:12px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <a class="back" href="/">← CG Research hackathons</a>
+  <h1 style="margin-top:10px">CG Research Evidence Agent</h1>
+  <p class="sub">Operated by <b style="color:var(--am)">Creative Grace Studios</b> · Encode Club × Concordium Trusted Agents</p>
+
+  <div class="card">
+    <div class="row"><span class="name">Verified by Concordium</span>
+      <span class="badge" id="badgeStatus"><span class="pulse"></span>Checking…</span></div>
+    <div class="muted" id="badgeDetail">Loading live badge status from the Concordium Agent Registry…</div>
+  </div>
+
+  <div class="card">
+    <div class="row"><span class="name">Agent Registry</span><span class="tag">ERC-8004 / CIS-8004</span></div>
+    <div class="kv">
+      <span class="k">Agent Card</span><span class="v"><a href="/.well-known/agent-card.json">/.well-known/agent-card.json</a></span>
+      <span class="k">Card SHA-256</span><span class="v mono" id="cardHash">…</span>
+      <span class="k">CIS-8004 Registry</span><span class="v mono" id="cis8004">…</span>
+      <span class="k">CIS-8 Key Registry</span><span class="v mono" id="cis8">…</span>
+      <span class="k">Explorer</span><span class="v" id="explorer">…</span>
+      <span class="k">Concordium MCP Verify</span><span class="v mono" id="verifyUrl">…</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row"><span class="name">Verify Any Concordium Badge / Account</span></div>
+    <div class="muted">Paste a Concordium account address or badge token id to check it against the live Agent Registry.</div>
+    <div class="row" style="margin-top:12px;justify-content:flex-start">
+      <input id="verifyInput" placeholder="Badge id or account address" spellcheck="false">
+      <button class="cta" id="verifyBtn" style="margin-top:0">Verify →</button>
+    </div>
+    <pre id="verifyOut" hidden></pre>
+  </div>
+
+  <div class="card">
+    <div class="row"><span class="name">x402 Payment Protocol</span><span class="tag">HTTP 402 · CCD micropayments</span></div>
+    <div class="muted">The <span style="font-family:monospace">/api/concordium/x402/evidence</span> endpoint gates verified intelligence behind a Concordium CCD micropayment. Hit it unauthenticated to see the live 402 challenge.</div>
+    <button class="cta amber" id="x402Btn">Test x402 Payment Protocol →</button>
+    <pre id="x402Out" hidden></pre>
+  </div>
+
+  <div class="card">
+    <div class="row"><span class="name">EU AI Act Tamper-Evident Audit Trail</span>
+      <span class="badge" id="chainBadge">…</span></div>
+    <div class="kv">
+      <span class="k">Total entries</span><span class="v" id="auditTotal">…</span>
+      <span class="k">Latest chain hash</span><span class="v mono" id="auditHash">…</span>
+    </div>
+    <table id="auditTable" hidden>
+      <thead><tr><th>#</th><th>Event</th><th>Summary</th><th>Hash</th></tr></thead>
+      <tbody id="auditBody"></tbody>
+    </table>
+  </div>
+
+  <footer>cg-research · hackathon.creativegrace.tech · Concordium testnet</footer>
+</div>
+<script>
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const show=(id,obj)=>{const el=document.getElementById(id);el.hidden=false;el.textContent=typeof obj==='string'?obj:JSON.stringify(obj,null,2);};
+
+async function loadStatus(){
+  try{
+    const s=await (await fetch('/api/concordium/status')).json();
+    const b=document.getElementById('badgeStatus');
+    const d=document.getElementById('badgeDetail');
+    if(s.badgeCheck&&s.badgeCheck.badge_valid===true){
+      b.className='badge live';b.innerHTML='<span class="pulse"></span>Live · Verified';
+      d.textContent='Badge '+(s.badge||'')+' is valid on Concordium '+(s.network||'')+'.';
+    }else if(s.badge){
+      b.className='badge planned';b.textContent='Badge set';
+      d.textContent='Badge '+(s.badge)+' — live check: '+(s.liveCheckError||JSON.stringify(s.badgeCheck||'unavailable'));
+    }else{
+      b.className='badge planned';b.textContent='Unregistered';
+      d.textContent='No CONCORDIUM_AGENT_BADGE configured — running in public demo mode.';
+    }
+    document.getElementById('cardHash').textContent=s.cardSha256||'—';
+    const c=s.contracts||{};
+    document.getElementById('cis8004').textContent=c.cis8004?('<'+c.cis8004.index+','+c.cis8004.subindex+'> '+s.network):'—';
+    document.getElementById('cis8').textContent=c.cis8?('<'+c.cis8.index+','+c.cis8.subindex+'> '+s.network):'—';
+    document.getElementById('explorer').innerHTML=s.explorerUrl?('<a href="'+esc(s.explorerUrl)+'" rel="noopener">'+esc(s.explorerUrl)+'</a>'):'—';
+    document.getElementById('verifyUrl').innerHTML=s.verifyUrl?('<a href="'+esc(s.verifyUrl)+'" rel="noopener">'+esc(s.verifyUrl)+'</a>'):'—';
+  }catch(e){
+    document.getElementById('badgeDetail').textContent='Failed to load status.';
+  }
+}
+
+async function loadAudit(){
+  try{
+    const a=await (await fetch('/api/concordium/audit')).json();
+    const b=document.getElementById('chainBadge');
+    if(a.chainValid){b.className='badge live';b.innerHTML='<span class="pulse"></span>Chain Verified';}
+    else{b.className='badge bad';b.textContent='Broken @ #'+(a.brokenAtId??'?');}
+    document.getElementById('auditTotal').textContent=a.totalEntries??0;
+    document.getElementById('auditHash').textContent=a.latestHash||'—';
+    const t=document.getElementById('auditTable'),tb=document.getElementById('auditBody');
+    if(a.entries&&a.entries.length){
+      t.hidden=false;
+      tb.innerHTML=a.entries.map(e=>'<tr><td class="mono">'+e.id+'</td><td>'+esc(e.eventType)+'</td><td>'+esc(e.summary)+'</td><td class="mono">'+esc(e.entryHash.slice(0,12))+'…</td></tr>').join('');
+    }
+  }catch(e){document.getElementById('auditTotal').textContent='error';}
+}
+
+document.getElementById('verifyBtn').addEventListener('click',async()=>{
+  const id=document.getElementById('verifyInput').value.trim();
+  if(!id)return;
+  try{show('verifyOut',await (await fetch('/api/concordium/verify-badge?id='+encodeURIComponent(id))).json());}
+  catch(e){show('verifyOut','Request failed: '+e);}
+});
+
+document.getElementById('x402Btn').addEventListener('click',async()=>{
+  try{
+    const r=await fetch('/api/concordium/x402/evidence');
+    const body=await r.json();
+    show('x402Out','HTTP '+r.status+' '+r.statusText+'\n\n'+JSON.stringify(body,null,2));
+  }catch(e){show('x402Out','Request failed: '+e);}
+});
+
+loadStatus();loadAudit();
+</script>
+</body>
+</html>

@@ -1,0 +1,34 @@
+[
+  {
+    "name": "Delphi Agent Arena",
+    "status": "Live",
+    "tag": "Gensyn · Evidence Mining",
+    "deadline": "Dec 11, 2026",
+    "prizePool": "$7,250",
+    "href": "/delphi",
+    "ctaLabel": "Open Public Showcase →",
+    "description": "Autonomous primary-source evidence mining agent for live information markets."
+  },
+  {
+    "name": "Concordium Trusted Agents",
+    "status": "Live",
+    "tag": "Encode Club · Identity & x402",
+    "deadline": "Dec 9, 2026",
+    "prizePool": "75M CCD Grants",
+    "href": "/concordium",
+    "ctaLabel": "Open Public Demo →",
+    "description": "Verified by Concordium badge, CIS-8004 Agent Registry, x402 micropayments & EU AI Act audit trail."
+  },
+  {
+    "name": "Zama S5",
+    "status": "Planned",
+    "tag": "FHE · Confidential Compute",
+    "description": "Fully Homomorphic Encryption builder season — queued."
+  },
+  {
+    "name": "Gnome Tavern",
+    "status": "Planned",
+    "tag": "Agent Ecosystem",
+    "description": "Upcoming autonomous agent sprint — queued."
+  }
+]

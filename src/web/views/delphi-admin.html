@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Private Ops — CG Research · Delphi</title>
+<style>
+  :root{--bg:#090B10;--card:#111622;--b:rgba(255,255,255,.08);--em:#10B981;--am:#F59E0B;--in:#6366F1;--cr:#EF4444;--tx:#E6E9F0;--mu:#8B93A7}
+  *{box-sizing:border-box;margin:0}
+  body{background:var(--bg);color:var(--tx);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif}
+  .wrap{max-width:1080px;margin:0 auto;padding:18px 16px 64px}
+  header{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding-bottom:14px;border-bottom:1px solid var(--b);margin-bottom:16px}
+  .brand{font-weight:750;font-size:16px}
+  .brand span{color:var(--mu);font-weight:500}
+  .ctl{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12.5px}
+  .badge{padding:4px 10px;border-radius:99px;font-size:11px;font-weight:700;border:1px solid var(--b)}
+  .badge.ok{background:rgba(16,185,129,.12);color:var(--em)}
+  .badge.paused{background:rgba(245,158,11,.14);color:var(--am)}
+  .btn{padding:6px 12px;border-radius:8px;border:1px solid var(--b);background:#171d2c;color:var(--tx);font-weight:650;font-size:12.5px;cursor:pointer;text-decoration:none;display:inline-block}
+  .btn.go{background:var(--em);color:#04170f;border-color:transparent}
+  .btn.warn{background:rgba(245,158,11,.16);color:var(--am);border-color:transparent}
+  .btn.ghost{background:transparent;color:var(--mu)}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .card{background:var(--card);border:1px solid var(--b);border-radius:14px;padding:16px;min-width:0}
+  .card.full{grid-column:1/-1}
+  .card h3{font-size:11px;text-transform:uppercase;letter-spacing:.1em;color:var(--mu);font-weight:700;margin-bottom:10px}
+  table{width:100%;border-collapse:collapse;font-size:12.5px}
+  th{text-align:left;font-size:10px;text-transform:uppercase;letter-spacing:.09em;color:var(--mu);font-weight:700;padding:6px 5px;border-bottom:1px solid var(--b);white-space:nowrap}
+  td{padding:7px 5px;border-bottom:1px solid rgba(255,255,255,.05);vertical-align:top;word-break:break-word}
+  tr:last-child td{border-bottom:0}
+  .num{font-variant-numeric:tabular-nums;text-align:right}
+  .muted{color:var(--mu)}
+  .pill{display:inline-block;padding:1px 8px;border-radius:99px;font-size:10.5px;font-weight:700;white-space:nowrap}
+  .pill.paid{background:rgba(16,185,129,.13);color:var(--em)}
+  .pill.zero{background:rgba(139,147,167,.15);color:var(--mu)}
+  .pill.rej{background:rgba(239,68,68,.13);color:var(--cr)}
+  .pill.flag{background:rgba(99,102,241,.15);color:#a5a8ff}
+  .use{margin:8px 0;font-size:12.5px}
+  .use .lbl{display:flex;justify-content:space-between;color:var(--mu);margin-bottom:4px}
+  .track{height:8px;border-radius:5px;background:rgba(255,255,255,.06);overflow:hidden}
+  .track i{display:block;height:100%;border-radius:5px;background:var(--in)}
+  .track i.hot{background:var(--am)}
+  .track i.max{background:var(--cr)}
+  .empty{color:var(--mu);font-size:12.5px;padding:10px 0}
+  .kv{display:flex;gap:16px;flex-wrap:wrap;font-size:13px;margin-bottom:6px}
+  .kv b{font-variant-numeric:tabular-nums}
+  @media(max-width:820px){.grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">CG Research <span>· Private Ops</span></div>
+    <div class="ctl">
+      <span class="badge" id="tier">…</span>
+      <span class="badge" id="paused">…</span>
+      <button class="btn warn" id="pauseBtn">Pause</button>
+      <a class="btn ghost" href="/delphi" target="_blank" rel="noopener">Public Showcase ↗</a>
+      <button class="btn" id="logoutBtn">Logout</button>
+    </div>
+  </header>
+
+  <div class="kv">
+    <span>Generated <b id="gen">—</b></span>
+    <span>Submits this hour <b id="hour">—</b></span>
+    <span>Cost / submit <b id="cps">—</b></span>
+    <span>Total earned <b id="total">—</b></span>
+    <span>Rank <b id="rank">—</b></span>
+  </div>
+
+  <div class="grid">
+    <div class="card full"><h3>Learn table — every submission outcome</h3>
+      <table><thead><tr><th>Market</th><th>Source</th><th>Lang</th><th>vsOdds</th><th>Dir</th><th>Verdict</th><th class="num">Payout</th></tr></thead>
+      <tbody id="learn"></tbody></table><div class="empty" id="learnE" hidden>No submissions yet.</div></div>
+
+    <div class="card"><h3>Top open markets (ranked)</h3>
+      <table><thead><tr><th>Market</th><th class="num">Pot</th><th class="num">Odds</th><th>Cutoff</th><th class="num">Score</th></tr></thead>
+      <tbody id="top"></tbody></table><div class="empty" id="topE" hidden>No ranked markets.</div>
+      <h3 style="margin-top:14px">Pot drains (24h)</h3>
+      <table><tbody id="drains"></tbody></table><div class="empty" id="drainsE" hidden>None.</div></div>
+
+    <div class="card"><h3>Release-snipe calendar</h3>
+      <table><thead><tr><th>WAT</th><th>Type</th><th>Market</th><th>Trig</th></tr></thead>
+      <tbody id="cal"></tbody></table><div class="empty" id="calE" hidden>No upcoming releases.</div></div>
+
+    <div class="card"><h3>Submit queue</h3>
+      <table><thead><tr><th>Market</th><th>Dir</th><th>Source</th><th>Flag</th><th class="num">Prio</th></tr></thead>
+      <tbody id="queue"></tbody></table><div class="empty" id="queueE" hidden>Queue empty.</div></div>
+
+    <div class="card"><h3>Blocked candidates — exact reasons</h3>
+      <table><thead><tr><th>Market</th><th>Source</th><th>Block reason</th><th>WAT</th></tr></thead>
+      <tbody id="blocked"></tbody></table><div class="empty" id="blockedE" hidden>Nothing blocked.</div></div>
+
+    <div class="card"><h3>Spend by API — today vs real ceilings</h3>
+      <div class="use"><div class="lbl"><span>DeepSeek (paid)</span><span id="dsUse">—</span></div>
+        <div class="track"><i id="dsBar" style="width:0%"></i></div></div>
+      <div id="providers"></div></div>
+  </div>
+</div>
+<script>
+const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const usd=n=>"$"+Number(n||0).toFixed(2);
+const usd4=n=>"$"+Number(n||0).toFixed(4);
+const rows=(id,eid,arr,fn,cols)=>{
+  document.getElementById(eid).hidden=arr.length>0;
+  document.getElementById(id).innerHTML=arr.map(r=>`<tr>${fn(r)}</tr>`).join("");
+};
+let paused=false;
+async function ctl(action){
+  await fetch("/api/delphi/control",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action})}).catch(()=>{});
+  load();
+}
+document.getElementById("pauseBtn").onclick=()=>ctl(paused?"resume":"pause");
+document.getElementById("logoutBtn").onclick=async()=>{
+  await fetch("/api/delphi/logout",{method:"POST"}).catch(()=>{});
+  location.href="/delphi";
+};
+function load(){fetch("/api/delphi/private").then(r=>r.json()).then(d=>{
+  paused=!!d.standing.paused;
+  document.getElementById("tier").textContent="tier: "+d.standing.tier;
+  const pb=document.getElementById("paused");
+  pb.textContent=paused?"Paused":"Running";
+  pb.className="badge "+(paused?"paused":"ok");
+  document.getElementById("pauseBtn").textContent=paused?"Resume":"Pause";
+  document.getElementById("pauseBtn").className="btn "+(paused?"go":"warn");
+  document.getElementById("gen").textContent=d.generatedWat;
+  document.getElementById("hour").textContent=`${d.standing.submitsThisHour}/${d.standing.submitsPerHour}`;
+  document.getElementById("cps").textContent=usd4(d.standing.costPerSubmitUsd);
+  document.getElementById("total").textContent=usd(d.leaderboard.totalUsd);
+  document.getElementById("rank").textContent=d.leaderboard.ourRank?"#"+d.leaderboard.ourRank:"—";
+
+  rows("learn","learnE",d.learnTable,r=>{
+    const paid=(r.payoutUsd??0)>0;
+    const cls=r.verdict==="rejected"?"rej":paid?"paid":"zero";
+    return `<td>${esc(r.market)}</td><td>${esc(r.sourceType)}</td><td>${esc(r.language)}</td>
+      <td>${esc(r.vsOdds)}</td><td>${esc(r.direction)}</td>
+      <td><span class="pill ${cls}">${esc(r.verdict)}</span>${r.zeroPayReason?`<div class="muted" style="font-size:10.5px">${esc(r.zeroPayReason)}</div>`:""}</td>
+      <td class="num">${r.payoutUsd!=null?usd(r.payoutUsd):"—"}</td>`;});
+
+  rows("top","topE",d.topMarkets,r=>`<td>${esc(r.question)}</td>
+    <td class="num">${usd(r.potRemainingUsd)}</td><td class="num">${(r.oddsYes*100).toFixed(0)}%</td>
+    <td class="muted">${esc(r.cutoffWat??"—")}</td><td class="num">${r.score.toLocaleString()}</td>`);
+  rows("drains","drainsE",d.potDrains,r=>`<td>${esc(r.question)}</td>
+    <td class="num" style="color:var(--cr)">-${usd(r.potDrop24hUsd)}</td>
+    <td class="num muted">${usd(r.remainingUsd)} left</td>`);
+  rows("cal","calE",d.releaseCalendar,r=>`<td>${esc(r.scheduledWat)}</td>
+    <td><span class="pill flag">${esc(r.eventType)}</span></td><td>${esc(r.market)}</td>
+    <td>${r.triggered?"✓":"—"}</td>`);
+  rows("queue","queueE",d.queue,r=>`<td>${esc(r.market)}</td><td>${esc(r.direction??"?")}</td>
+    <td class="muted">${esc(r.sourceHost)}</td><td><span class="pill flag">${esc(r.flag)}</span></td>
+    <td class="num">${r.priority.toLocaleString()}</td>`);
+  rows("blocked","blockedE",d.blockedCandidates,r=>`<td>${esc(r.market)}</td>
+    <td class="muted">${esc(r.sourceHost)}</td><td style="color:var(--am)">${esc(r.blockReason)}</td>
+    <td class="muted">${esc(r.createdWat)}</td>`);
+
+  document.getElementById("dsUse").textContent=`${usd4(d.usage.deepseekUsd)} / ${usd(d.usage.deepseekCapUsd)} cap`;
+  document.getElementById("dsBar").style.width=Math.min(100,d.usage.deepseekUsd/d.usage.deepseekCapUsd*100)+"%";
+  document.getElementById("providers").innerHTML=d.usage.providers.map(p=>{
+    const pct=Math.min(100,p.used/p.cap*100);
+    const cls=pct>=95?"max":pct>=80?"hot":"";
+    return `<div class="use"><div class="lbl"><span>${esc(p.label)}</span><span>${p.used} / ${p.cap}</span></div>
+      <div class="track"><i class="${cls}" style="width:${pct}%"></i></div></div>`;
+  }).join("");
+}).catch(()=>{});}
+load();
+</script>
+</body>
+</html>

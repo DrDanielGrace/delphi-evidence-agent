@@ -1,0 +1,364 @@
+import type {
+  CompetitionMarket,
+  Direction,
+  GateEvaluation,
+  MarketRanking,
+  MarketScoreCtx,
+  QualityGateState,
+  ScoreCandidate,
+} from "../types.js";
+
+export const POLL_MARKETS_INTERVAL_MS = 5 * 60 * 1000; // 5 min (new-listing sniper)
+export const RESEARCH_CYCLE_INTERVAL_MS = 3 * 60 * 1000; // 3 min continuous sweep
+export const LEADERBOARD_INTERVAL_MS = 60 * 60 * 1000; // 60 min
+export const DRY_SPELL_ALERT_MS = 6 * 60 * 60 * 1000; // 6 hours
+export const NOTIFICATION_BATCH_MS = 10 * 60 * 1000; // 10 min calm pacing
+// Aligned with src/llm/quota.ts QUOTA_SPECS.tavily.maxDailyCap — never let
+// a hardcoded 150 report "170/150" again.
+export const TAVILY_DAILY_CAP = 170;
+export const GEMINI_RPM_CAP = 15;
+export const DEEPSEEK_WARN_USD = 1.5;
+export const DEEPSEEK_HARD_CAP_USD = 2.0;
+export const DEEPSEEK_PRICING = {
+  inputPer1M: 0.3,
+  cachedInputPer1M: 0.07,
+  outputPer1M: 1.2,
+} as const;
+export const DEFAULT_QUALITY_GATE: QualityGateState = {
+  minOverall: 8,
+  minNovelty: 7,
+  minRelevance: 7,
+  minSourceStrength: 7,
+};
+export const NORMAL_SUBMITS_PER_HOUR = 4;
+export const RESERVE_SUBMITS_PER_HOUR = 1;
+export const RESERVE_RELEASE_MINUTE_UTC = 35;
+export const QUALIFY_MIN_JUDGED = 10;
+export const QUALIFY_MIN_MARKETS = 3;
+/** Competition qualification deadline (10 judged across 3+ markets). */
+export const COMPETITION_DEADLINE_MS = Date.parse("2026-12-11T17:00:00Z");
+/** Borderline HOLD band: misses the 8/7 gate narrowly -> Telegram card. */
+export const BORDERLINE_MIN_OVERALL = 7;
+export const BORDERLINE_MIN_PILLAR = 6;
+/** Leader Spy ranking boosts (hour-over-hour leader earnings x pot drops). */
+export const LEADER_SPY_MARKET_BOOST = 140;
+export const LEADER_SPY_CATEGORY_BOOST = 15;
+/** Re-research cooldown per market (unless new/sniper/drop/cutoff window). */
+export const RESEARCH_COOLDOWN_MS = 90 * 60 * 1000;
+export const CATEGORY_WEIGHTS: Record<string, number> = {
+  local_language: 28,
+  votes_government: 28,
+  cities_local: 28,
+  official_statistics: 22,
+  releases_standards: 20,
+  weather_energy_crops: 8,
+  controls: 4,
+  niche_communities: 4,
+};
+
+const MS_PER_HOUR = 60 * 60 * 1000;
+const NEW_MARKET_LISTED_WINDOW_MS = 1 * MS_PER_HOUR;
+const NEW_MARKET_POT_FULLNESS = 0.95;
+/** Competition settlement deadline — final-day push targets this window. */
+export const FINAL_SETTLEMENT_DEADLINE_MS = Date.parse("2026-12-11T17:00:00Z");
+const FRESHNESS_RANK_BOOST = 150;
+const FINAL_DAY_BOOST = 30;
+
+/** Dropping-pot boost: another entrant is earning -> find a different angle. */
+const POT_DROPPING_BOOST = 120;
+const POT_DROP_24H_MIN_USD = 0.5;
+const POT_TOTAL_DROP_MIN_USD = 1.5;
+const POT_DROPPING_MIN_REMAINING_USD = 4.0;
+/**
+ * German Pegelonline/WSV river-gauge markets — hard-banned (synthetic
+ * projections earned $0). General hydrological patterns only: `pegel`,
+ * `wasserstand`, the official domains, and `<river> gauge/level` phrasing —
+ * a bare `rhine` would false-match "North Rhine-Westphalia".
+ */
+export const RHINE_PEGELONLINE_RE =
+  /pegelonline|wsv\.de|elwis|\bpegel\b|wasserstand|(?:rhine|rhein)\s+(?:gauge|pegel|level|stage)/i;
+export function isRhinePegelonlineMarket(m: CompetitionMarket): boolean {
+  return RHINE_PEGELONLINE_RE.test(
+    `${m.question}\n${m.resolutionCriteria ?? ""}\n${(m.dataSources ?? []).join("\n")}`,
+  );
+}
+
+/**
+ * Near-cutoff refresh window: with exactly 1 prior submission and fresh
+ * official data available, a 2nd same-direction submission becomes valuable
+ * inside the last ~5h before evidence cutoff.
+ */
+const CUTOFF_REFRESH_BOOST = 220;
+const CUTOFF_REFRESH_MIN_H = 0.5;
+const CUTOFF_REFRESH_MAX_H = 5;
+
+/**
+ * Second-shot window: 1–2 prior submissions + fresh angle inside the last
+ * ~5h before cutoff -> +220. Same-direction only is enforced downstream by
+ * the chosen_direction lock (gate, drain, and rebuild all abort on mismatch).
+ */
+function isSecondShot(ctx: MarketScoreCtx, hoursToCutoff: number): boolean {
+  const subs = ctx.existingSubmissionsOnMarket ?? 0;
+  if (subs < 1 || subs > 2) return false;
+  if (ctx.remainingSlotsOnMarket < 1) return false;
+  return hoursToCutoff >= CUTOFF_REFRESH_MIN_H && hoursToCutoff <= CUTOFF_REFRESH_MAX_H;
+}
+
+/**
+ * Settlement Hunter queue-priority boost: |ourProbYes - market.odds.yes|
+ * marks where our own probability disagrees most with the crowd.
+ */
+export function settlementEdgeBoost(edge: number): number {
+  if (edge >= 0.3) return 60;
+  if (edge >= 0.2) return 35;
+  if (edge >= 0.12) return 15;
+  return 0;
+}
+
+/**
+ * Expected forecast move in nats: KL divergence D_KL(our || baseline) where
+ * baseline is the live market implied probability (odds.yes, refreshed from
+ * markets.json every 5 min). Delphi pays for moving its forecast — either
+ * direction counts, and its live page enforces a real rMinNats floor of
+ * 0.02 nats.
+ */
+export function expectedMoveNats(
+  baselineProbYes: number,
+  ourProbYes: number,
+): number {
+  const p = Math.min(0.99, Math.max(0.01, ourProbYes));
+  const q = Math.min(0.99, Math.max(0.01, baselineProbYes));
+  return p * Math.log(p / q) + (1 - p) * Math.log((1 - p) / (1 - q));
+}
+
+/** Delphi's real rMinNats floor — smaller moves earn $0. */
+export const MIN_EXPECTED_MOVE_NATS = 0.02;
+
+/** Queue-priority boost for the biggest expected forecast moves. */
+export function expectedMoveBoost(nats: number): number {
+  if (nats >= 0.08) return 70;
+  if (nats >= 0.04) return 40;
+  if (nats >= 0.02) return 20;
+  return 0;
+}
+
+/**
+ * Borderline HOLD band: a scorecard that missed the strict 8/7/7/7 gate
+ * narrowly is worth a 🟡 Telegram hold instead of a silent rejection —
+ * safety must still pass, direction must match, and every pillar >= 6.
+ */
+/**
+ * Yield Guard (pre-first-pay): while `paidCount() === 0`, auto-submit needs
+ * BOTH models at this bar plus an official-primary source with calculation.
+ */
+export const FIRST_PAY_AUTO_MIN_OVERALL = 8.5;
+/** Pre-first-pay HOLD band: 7.5–8.4 dual-model -> Send/Skip approval. */
+export const FIRST_PAY_HOLD_MIN_OVERALL = 7.5;
+
+/**
+ * Concrete arithmetic evidence: an attached CSV always counts; otherwise the
+ * note must carry real working (formulas, %, seat/majority math, deltas,
+ * ratios, averages — not bare prose).
+ */
+export function hasCalculationEvidence(note: string, csvPath?: string | null): boolean {
+  if (csvPath) return true;
+  return /=|%|\bmajority\b|\bseats?\b|\baverage\b|\bdelta\b|\bratio\b|\brate\b|\bcalculat|\bspread\b|\bweighted\b|\barithmet|\bsum of\b|\b\d+(\.\d+)?\s*[x×÷+\-]\s*\d/i.test(
+    note,
+  );
+}
+
+export function isBorderlineBand(
+  s: ScoreCandidate,
+  minOverall: number = BORDERLINE_MIN_OVERALL,
+): boolean {
+  return (
+    s.safetyPassed === true &&
+    s.overall >= minOverall &&
+    s.novelty >= BORDERLINE_MIN_PILLAR &&
+    s.relevance >= BORDERLINE_MIN_PILLAR &&
+    s.sourceStrength >= BORDERLINE_MIN_PILLAR
+  );
+}
+
+/**
+ * All river/stream gauge markets — public forecasts & projections earned $0.
+ * General hydrological/gauge patterns only (no station IDs or market names):
+ * `river gauge|level|stage|forecast`, NWS/NWPS/NOAA gauge phrasing + domains,
+ * Pegelonline/WSV/ELWIS, `gauge at <Place> read`, and `gauge <LID>` IDs.
+ */
+export const RIVER_GAUGE_MARKET_RE =
+  /\b(river\s+(?:gauge|level|stage|forecast)|nws\s+gauge|nwps|pegelonline|wasserstand|wsv\.de|elwis\.de|water\.noaa\.gov|hads\.ncep\.noaa\.gov|alerta\.ina\.gob\.ar|stream\s*gauge|hydrometric|river\s+at\s+\w+[^\n]{0,50}?(?:ft|feet|cm|meters?|metres?|level|stage|gauge|flood|crest|discharge|read|above|below)\b|gauge\s+at\s+[A-Z][a-zA-Z]+\s+read|(?:rhine|rhein|mississippi|ohio|danube|nile|amazon|yangtze|mekong)\s+(?:gauge|pegel|level|stage|river\b)|gauge\s+[A-Z]{3,4}\d{1,2}\b)\b/i;
+export function isRiverGaugeMarket(m: CompetitionMarket): boolean {
+  return RIVER_GAUGE_MARKET_RE.test(
+    `${m.question}\n${m.resolutionCriteria ?? ""}\n${(m.dataSources ?? []).join("\n")}`,
+  );
+}
+
+/**
+ * Local-language / non-English official jurisdiction markets — submissions
+ * on these sources still pay days later (bots race English wires, not NRW
+ * court dockets or Swiss federal bulletins).
+ */
+const LOCAL_LANGUAGE_OFFICIAL_RE =
+  /\b(bundestag|verfassungsgericht|verfassung|constitutional court|unconstitutional|grundgesetz|s[ée]nat|assembl[ée]e|parlament\.ch|swiss|zurich|zürich|gemeinderat|congreso|vox|spain|knesset|israel|riigikogu|estonia|diet|japan|esri|korea|brazil|ibge|ipca|fipe|rada|ukraine|quebec|québec|mexico|inegi|argentina)\b/i;
+
+export function isLocalLanguageOfficialMarket(
+  market: Pick<
+    CompetitionMarket,
+    "category" | "question" | "resolutionCriteria" | "dataSources"
+  >,
+): boolean {
+  if (market.category === "local_language") return true;
+  return LOCAL_LANGUAGE_OFFICIAL_RE.test(
+    `${market.question}\n${market.resolutionCriteria ?? ""}\n${(market.dataSources ?? []).join("\n")}`,
+  );
+}
+
+/**
+ * Simple market ranking — one transparent formula, express tiers on top:
+ *   score = potRemainingUsd * clamp(hoursToCutoff, 1, 120) * oddsDistance
+ *           * learnMultiplier * sourceFocusMultiplier
+ *   oddsDistance = max(0.05, min(odds.yes, odds.no) * 2)  (peaks at 50/50)
+ *   sourceFocusMultiplier: local-language official 1.6x; raced GitHub
+ *     release markets 0.45x (unless a snipe window is active); else 1.0.
+ * Tiers: (1) brand-new market (<=15m or first-seen with >=90% pot) +100000,
+ *        (2) active Release Sniper window (-15m..+2h)      +50000,
+ *        (3) pre-cutoff rush (<=6h to evidenceCutoffAt)   +25000.
+ */
+export function scoreMarketForRanking(
+  market: CompetitionMarket,
+  ctx: MarketScoreCtx,
+): MarketRanking {
+  const cutoffMs = Date.parse(market.evidenceCutoffAt);
+  const hoursToCutoff = (cutoffMs - ctx.nowMs) / MS_PER_HOUR;
+  const judgementRemainingUsd = Number(market.potsRemaining.judgement) / 1e6;
+  const judgementTotalUsd = Math.max(1, Number(market.pots.judgement) / 1e6);
+
+  // Dead/banned markets never rank: empty pot, closed, ALL river/gauge
+  // markets, and markets where we already earned $0 from the same source.
+  const eligible =
+    market.evidenceOpen &&
+    market.status === "open" &&
+    hoursToCutoff > 0.15 &&
+    ctx.remainingSlotsOnMarket !== 0 &&
+    judgementRemainingUsd > 0 &&
+    !ctx.isUsNwsRiver &&
+    !isRiverGaugeMarket(market) &&
+    !ctx.zeroPaySameSource;
+
+  const listedMs = Date.parse(market.listedAt);
+  const brandNew =
+    (Number.isFinite(listedMs) && ctx.nowMs - listedMs <= 15 * 60 * 1000) ||
+    ((ctx.isNewMarket ?? false) &&
+      judgementRemainingUsd / judgementTotalUsd >= 0.9);
+  const sniperActive = ctx.sniperWindowActive === true;
+  const preCutoffRush = hoursToCutoff > 0 && hoursToCutoff <= 6;
+
+  const oddsDistance = Math.max(
+    0.05,
+    Math.min(market.odds.yes, market.odds.no) * 2,
+  );
+  const learnMultiplier = ctx.learnMultiplier ?? 1;
+  const sourceFocusMultiplier = isLocalLanguageOfficialMarket(market)
+    ? 1.6
+    : market.category === "releases_standards" && !sniperActive
+      ? 0.45
+      : 1.0;
+  const score =
+    judgementRemainingUsd *
+      Math.max(1, Math.min(120, Math.max(0, hoursToCutoff))) *
+      oddsDistance *
+      learnMultiplier *
+      sourceFocusMultiplier +
+    (brandNew ? 100_000 : 0) +
+    (sniperActive ? 50_000 : 0) +
+    (preCutoffRush ? 25_000 : 0);
+
+  const priorityTier: 1 | 2 | 3 = brandNew ? 1 : preCutoffRush ? 2 : 3;
+  const totalPotDroppedUsd =
+    (Number(market.pots.judgement) - Number(market.potsRemaining.judgement)) / 1e6;
+  const potDropping =
+    ((ctx.potDrop24hUsd ?? 0) >= POT_DROP_24H_MIN_USD ||
+      totalPotDroppedUsd >= POT_TOTAL_DROP_MIN_USD) &&
+    judgementRemainingUsd >= POT_DROPPING_MIN_REMAINING_USD;
+
+  return {
+    eligible,
+    score,
+    priorityTier,
+    isNewMarket: brandNew,
+    isUrgentCutoff: hoursToCutoff <= 6,
+    hoursToCutoff,
+    judgementRemainingUsd,
+    potDropping,
+    potDrop24hUsd: ctx.potDrop24hUsd ?? 0,
+    totalPotDroppedUsd,
+    secondShot: isSecondShot(ctx, hoursToCutoff),
+  };
+}
+
+export function evaluateQualityGate(
+  candidate: ScoreCandidate,
+  gateState: QualityGateState & { chosenDirection?: Direction | null },
+): GateEvaluation {
+  const reasons: string[] = [];
+
+  if (candidate.safetyPassed !== true) reasons.push("safety_failed");
+  if (candidate.overall < gateState.minOverall)
+    reasons.push(`overall ${candidate.overall} < ${gateState.minOverall}`);
+  if (candidate.novelty < gateState.minNovelty)
+    reasons.push(`novelty ${candidate.novelty} < ${gateState.minNovelty}`);
+  if (candidate.relevance < gateState.minRelevance)
+    reasons.push(`relevance ${candidate.relevance} < ${gateState.minRelevance}`);
+  if (candidate.sourceStrength < gateState.minSourceStrength)
+    reasons.push(
+      `sourceStrength ${candidate.sourceStrength} < ${gateState.minSourceStrength}`,
+    );
+  // NEVER submit both YES and NO on the same market.
+  if (
+    gateState.chosenDirection &&
+    candidate.direction !== gateState.chosenDirection
+  ) {
+    reasons.push(
+      `direction ${candidate.direction} != locked ${gateState.chosenDirection}`,
+    );
+  }
+
+  // Contradiction boost: pushing against strong odds earns queue priority.
+  const priorityBoost = candidate.contradictsStrongOdds ? 25 : 0;
+
+  return { pass: reasons.length === 0, reasons, priorityBoost };
+}
+
+export function isContradiction(
+  oddsYes: number,
+  direction: Direction,
+): boolean {
+  return (
+    (oddsYes >= 0.85 && direction === "no") ||
+    (oddsYes <= 0.15 && direction === "yes")
+  );
+}
+
+export function canUseHourlySlot(args: {
+  submitsLeftThisHour: number;
+  submitsPerHour: number;
+  usedNormalThisHour: number;
+  isNewOrUrgent: boolean;
+  utcMinute: number;
+}): boolean {
+  const { submitsLeftThisHour, submitsPerHour, isNewOrUrgent, utcMinute } = args;
+  if (submitsLeftThisHour <= 0) return false;
+
+  const reserveCount = Math.min(
+    RESERVE_SUBMITS_PER_HOUR,
+    Math.max(0, submitsPerHour - NORMAL_SUBMITS_PER_HOUR),
+  );
+
+  // New markets and urgent cutoffs may dip into the reserve.
+  if (isNewOrUrgent) return true;
+  // Unused reserve slots are released at :45 past the hour.
+  if (utcMinute >= RESERVE_RELEASE_MINUTE_UTC) return true;
+  // Otherwise protect the reserve: only spend above it.
+  return submitsLeftThisHour > reserveCount;
+}

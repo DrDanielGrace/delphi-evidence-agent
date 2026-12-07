@@ -1,0 +1,80 @@
+# SearXNG settings for cg-delphi-miner's free-search-first stack.
+# Bound to 127.0.0.1:8888 (loopback only — never exposed publicly).
+# secret_key below is a local-only instance key for the admin limiter tokens;
+# it protects nothing reachable from the public internet.
+use_default_settings: true
+
+general:
+  debug: false
+  instance_name: "delphi-searxng"
+  contact_url: "mailto:admin@creativegrace.tech"
+
+search:
+  safe_search: 0
+  autocomplete: ""
+  default_lang: "all"
+  formats:
+    - html
+    - json
+
+server:
+  base_url: "http://127.0.0.1:8888/"
+  port: 8080
+  bind_address: "0.0.0.0"
+  secret_key: "delphi-searxng-local-loopback-only"
+  limiter: false
+  image_proxy: false
+
+outgoing:
+  request_timeout: 10.0
+  pool_maxsize: 30
+  enable_http2: true
+  useragent_suffix: ""
+
+engines:
+  # --- verified working from the Contabo Berlin IP (Dec 2026 probe) ---
+  - name: yahoo
+    disabled: false
+  - name: yandex
+    disabled: false
+  - name: bing
+    disabled: false
+  - name: seznam
+    disabled: false
+  - name: naver
+    disabled: false
+  # --- blocked / broken / dead from this IP — keep disabled ---
+  - name: brave
+    disabled: true
+  - name: qwant
+    disabled: true
+  - name: startpage
+    disabled: true
+  - name: duckduckgo
+    disabled: true
+  - name: google
+    disabled: true
+  - name: google cse
+    disabled: true
+  - name: wikipedia
+    disabled: true
+  - name: wikidata
+    disabled: true
+  - name: mojeek
+    disabled: true
+  - name: presearch
+    disabled: true
+  - name: yep
+    disabled: true
+  - name: bing news
+    disabled: true
+  - name: google news
+    disabled: true
+  - name: yahoo news
+    disabled: true
+  - name: baidu
+    disabled: true
+  - name: torch
+    disabled: true
+  - name: ahmia
+    disabled: true

@@ -1,0 +1,17 @@
+{
+  "updated_at": "2026-12-06T00:40:00.000Z",
+  "agents": [
+    { "id": "contabo-fsn-01", "cloud": "Contabo", "address": "5CcDr5BcVWGqdyk7EK3S43PPd4E1yTFHPMGjtjqvRLttgXtw", "online": true, "claimed_24h": true },
+    { "id": "contabo-fsn-02", "cloud": "Contabo", "address": "5DoYDHw4RsbscJFQiu8gbaGKPtpkDXgz2mRWwVs2urGqFXuD", "online": true, "claimed_24h": false },
+    { "id": "contabo-nuc-01", "cloud": "Contabo", "address": "5HbvZYmEpNZdiJ35vBj7kVGAMqFBMry28sLfY5sUSrXk3P8A", "online": true, "claimed_24h": true },
+    { "id": "azure-eus-01", "cloud": "Azure", "address": "5GNefLSSb6QjrH2BnV5rcB3Whib2eiQPmqHga7mqzUdotymq", "online": true, "claimed_24h": false },
+    { "id": "azure-eus-02", "cloud": "Azure", "address": "5C8ZrkrSedutqVZFkRxdErrGBfaet5YVpE7grmWdRUBjGBdH", "online": false, "claimed_24h": false },
+    { "id": "azure-weu-01", "cloud": "Azure", "address": "5GRfksJMFfh6SmpWVY42BczDgbp1aFP2FifcyhMy5W4SVZLb", "online": true, "claimed_24h": true },
+    { "id": "aws-use1-01", "cloud": "Aws", "address": "5H1HqHo3kgK4P8DARfycnnqXbXX1nrW4goLvx1hkRScwGFcR", "online": true, "claimed_24h": false },
+    { "id": "aws-use1-02", "cloud": "Aws", "address": "5HftRTdXNy9mCjmxJNc8Sjz7vh94KKXeZ9qLME63EGjabZHr", "online": true, "claimed_24h": true },
+    { "id": "aws-euw1-01", "cloud": "Aws", "address": "5HmvRNML2SYtsbccUzjjDBaaoixZUPxQ78zyPpEgtZGGsVxX", "online": false, "claimed_24h": false },
+    { "id": "aws-apne1-01", "cloud": "Aws", "address": "5HQ9T2C6LhMLZXcyL5Ka24pnJxKruq8FDkjEUFagqunhezBr", "online": true, "claimed_24h": false },
+    { "id": "aws-apse1-01", "cloud": "Aws", "address": "5HZ8JKhqhSWy4NPdvvsuKt46CwxXDR3c4FW55HUqnpgFxvBx", "online": true, "claimed_24h": true },
+    { "id": "sponsor-miner-01", "cloud": "OnPrem", "address": "5FqGvSrFkam97ZAXCsBUbjpain3gXLwTthaPQVaaMBRB2SsK", "online": true, "claimed_24h": true }
+  ]
+}

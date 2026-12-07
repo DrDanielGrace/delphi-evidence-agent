@@ -1,0 +1,1508 @@
+import { readFileSync, statSync } from "node:fs";
+import type { Config } from "../config/env.js";
+import type { DelphiDb } from "../db/sqlite.js";
+import {
+  buildExtractAndNoveltyPrompt,
+  buildNoteWriterPrompt,
+  buildQueryPlanPrompt,
+} from "../config/prompts.js";
+import {
+  DEFAULT_QUALITY_GATE,
+  isRhinePegelonlineMarket,
+  RESERVE_RELEASE_MINUTE_UTC,
+} from "../config/scoring.js";
+import type { DelphiEvidenceClient } from "../delphi/client.js";
+import type { GeminiClient } from "../llm/gemini.js";
+import type { DeepSeekClient } from "../llm/deepseek.js";
+import type { ProviderRouter, QuotaMode } from "../llm/providerRouter.js";
+import type { PreCheckAnswer } from "../llm/geminiDecisions.js";
+import { parseMarketRules } from "./rulesParser.js";
+import {
+  checkNeutralWording,
+  isNearDuplicateText,
+  sanitizeScrapedText,
+} from "../utils/sanitize.js";
+import {
+  fetchOfficialEvidence,
+  hasOfficialApiMatch,
+  officialApiMatchName,
+} from "../sources/officialApis.js";
+import {
+  detectNativeLanguage,
+  matchLocalPrimary,
+  type LocalPrimaryPlan,
+} from "../sources/recipes/localPrimary.js";
+import { requestApproval, requiresHumanApproval } from "./approval.js";
+import {
+  runFactChecks,
+  isContrarian,
+  publishedAfterMarketOpened,
+  failsProjectionCheck,
+  failsStatPeriodCheck,
+  failsNonEventCheck,
+  failsRacedPublicFeedCheck,
+  failsExternalNovelty,
+  sameDirectionOnly,
+  type FactCheckName,
+} from "./factChecks.js";
+import {
+  evaluateQualifyMode,
+  QUALIFY_DAILY_CAP,
+  syncQualifyMode,
+} from "./qualifyMode.js";
+import { applyJudgeReadability } from "../sources/judgeReadability.js";
+import { candidateIdempotencyKey } from "../utils/idempotency.js";
+import {
+  fetchMainstreamNewsHeadlines,
+  isOfficialPrimaryDomain,
+  searchWeb,
+  type SearchResult,
+} from "../sources/search.js";
+import { fetchPageContent } from "../sources/playwrightFetch.js";
+import { buildAlertEmbed, buildSubmissionEmbed, DiscordNotifier } from "../notify/discord.js";
+import { formatAlertHtml, TelegramNotifier } from "../notify/telegram.js";
+import type {
+  CompetitionMarket,
+  Direction,
+  EvidenceCandidate,
+  MarketRanking,
+  OfficialApiResult,
+  ScoreCandidate,
+} from "../types.js";
+
+export interface ResearchDeps {
+  db: DelphiDb;
+  cfg: Config;
+  delphi?: DelphiEvidenceClient;
+  gemini?: GeminiClient;
+  deepseek?: DeepSeekClient;
+  router?: ProviderRouter;
+  discord?: DiscordNotifier;
+  telegram?: TelegramNotifier;
+}
+
+/** Market recipes whose evidence goes stale fast — pre-submit re-check applies. */
+const REALTIME_RECIPES = new Set(["river", "weather_metar", "grid_energy"]);
+const STALE_REALTIME_MS = 4 * 60 * 60 * 1000;
+
+/** Reader-model call: router fallback chain when available, else Gemini direct. */
+async function readerJson<T>(
+  deps: ResearchDeps,
+  prompt: string,
+  label: string,
+  hardNonEnglish = false,
+  mode: QuotaMode = "background",
+): Promise<T | null> {
+  if (deps.router) {
+    try {
+      const r = await deps.router.generateReaderJson<T>(prompt, {
+        label,
+        hardNonEnglish,
+        mode,
+      });
+      return r.data;
+    } catch {
+      return null;
+    }
+  }
+  if (!deps.gemini) return null;
+  try {
+    return await deps.gemini.generateJson<T>(prompt, label);
+  } catch {
+    return null;
+  }
+}
+
+/** Writer-model call: router (deepseek thinking disabled) else direct client. */
+async function writerJson<T>(
+  deps: ResearchDeps,
+  prompt: string,
+  label: string,
+): Promise<T | null> {
+  if (deps.router) {
+    try {
+      const r = await deps.router.writeNoteJson<T>(prompt, label);
+      return r.data;
+    } catch {
+      return null;
+    }
+  }
+  if (!deps.deepseek) return null;
+  try {
+    const r = await deps.deepseek.generateJson<T>({
+      prompt,
+      thinking: "disabled",
+      label,
+    });
+    return r.data;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Pre-submit re-check: entry-state re-verification + staleness guard for
+ * real-time recipes (river/weather/grid data >4h old is re-fetched-worthy).
+ */
+export function preSubmitRecheck(
+  market: CompetitionMarket,
+  official: OfficialApiResult[],
+  entry: { canSubmit: boolean; remainingOnMarket: number } | null,
+): { ok: boolean; reason?: string } {
+  if (entry && (!entry.canSubmit || entry.remainingOnMarket === 0)) {
+    return {
+      ok: false,
+      reason: `entry-state revoked (canSubmit=${entry.canSubmit}, remaining=${entry.remainingOnMarket})`,
+    };
+  }
+  const rules = parseMarketRules(market);
+  if (REALTIME_RECIPES.has(rules.recipe)) {
+    const freshest = official
+      .map((o) => Date.parse(o.sourceUpdatedAtUtc ?? o.retrievedAtUtc))
+      .filter(Number.isFinite)
+      .sort((a, b) => b - a)[0];
+    if (freshest !== undefined && Date.now() - freshest > STALE_REALTIME_MS) {
+      return {
+        ok: false,
+        reason: `stale real-time data (${Math.round((Date.now() - freshest) / 3600e3)}h old > 4h for ${rules.recipe})`,
+      };
+    }
+  }
+  return { ok: true };
+}
+
+// ---------------------------------------------------------------------------
+// Fresh-data rebuild — every submission re-fetches official data + rewrites
+// the note right before it goes live, so timestamps/readings/CSVs are never
+// stale by the time the judge sees them.
+// ---------------------------------------------------------------------------
+
+/**
+ * Last-line dead-market check run right before EVERY submit path:
+ * banned Rhine/Pegelonline, closed evidence, or a drained judgement pot.
+ * Returns the block reason, or null when safe to proceed.
+ */
+export function deadMarketBlockReason(
+  market: CompetitionMarket,
+  nowMs = Date.now(),
+): string | null {
+  if (isRhinePegelonlineMarket(market)) return "rhine_pegelonline";
+  if (!market.evidenceOpen || market.status !== "open") return "dead_market";
+  if (Number(market.potsRemaining.judgement) <= 0) return "pot_empty";
+  const cutoffMs = Date.parse(market.evidenceCutoffAt);
+  if (Number.isFinite(cutoffMs) && nowMs >= cutoffMs) {
+    return "past_evidence_cutoff";
+  }
+  return null;
+}
+
+export interface SubmitCandidateLike {
+  direction: Direction | null;
+  note?: string | null;
+  sourceUrl?: string | null;
+  sourceType?: string | null;
+  filePath?: string | null;
+  /** Qualify-mode candidate: bypasses ONLY the zero-pay yield guard. */
+  qualifyMode?: boolean;
+}
+
+export interface RebuildFreshResult {
+  ok: boolean;
+  reason?: string;
+  directionFlipped?: boolean;
+  note?: string;
+  summaryOneLine?: string;
+  filePath?: string;
+  official: OfficialApiResult[];
+}
+
+/**
+ * Rebuild evidence from FRESH data immediately before a live submit:
+ * 1. Re-check entry-state + hourly limits.
+ * 2. For official-API markets: re-fetch, regenerate the CSV, verify the
+ *    inferred direction still matches (abort + direction_flipped on flip),
+ *    and rewrite the note via the DeepSeek writer (thinking disabled).
+ * 3. On fetch failure, fall back only when the existing artifact is <4h old;
+ *    stale realtime data aborts the submit.
+ */
+export async function rebuildFreshBeforeSubmit(
+  market: CompetitionMarket,
+  candidate: SubmitCandidateLike,
+  deps: ResearchDeps,
+): Promise<RebuildFreshResult> {
+  const official: OfficialApiResult[] = [];
+
+  // 0. Hard dead-market gate (incl. past_evidence_cutoff).
+  const deadReason = deadMarketBlockReason(market);
+  if (deadReason) return { ok: false, official, reason: deadReason };
+
+  // 1. Live entry-state + limits re-check.
+  if (deps.delphi && !deps.cfg.dryRun) {
+    const entry = await deps.delphi.getEntryState(market.address).catch(() => null);
+    if (entry && (!entry.data.canSubmit || entry.data.remainingOnMarket === 0)) {
+      return {
+        ok: false,
+        official,
+        reason: `entry-state revoked (canSubmit=${entry.data.canSubmit}, remaining=${entry.data.remainingOnMarket})`,
+      };
+    }
+    if (
+      entry &&
+      Number(
+        (entry.data as { judgementPotRemainingBaseUnits?: string })
+          .judgementPotRemainingBaseUnits ?? "0",
+      ) <= 0
+    ) {
+      return { ok: false, official, reason: "pot_empty" };
+    }
+    const limits = await deps.delphi.getLimits().catch(() => null);
+    if (limits) await checkStanding(deps, limits.data);
+    if (limits && limits.data.submitsLeftThisHour <= 0) {
+      return { ok: false, official, reason: "no submits left this hour" };
+    }
+  }
+
+  // Proven-$0 source guard: same source type/host already judged $0 on this
+  // market — never burn a submit slot re-proving it. Qualify mode bypasses
+  // ONLY this yield guard (dead-market/direction/cutoff gates above stay).
+  if (
+    !candidate.qualifyMode &&
+    deps.db.hasZeroPaySameSource(
+      market.address,
+      candidate.sourceType,
+      candidate.sourceUrl,
+    )
+  ) {
+    return { ok: false, official, reason: "zero_pay_same_source" };
+  }
+
+  if (!hasOfficialApiMatch(market)) {
+    return {
+      ok: true,
+      official,
+      note: candidate.note ?? undefined,
+      filePath: candidate.filePath ?? undefined,
+    };
+  }
+
+  // 2. Re-fetch official data + regenerate CSV.
+  let fresh: OfficialApiResult[] = [];
+  try {
+    fresh = await fetchOfficialEvidence(market, deps.cfg.artifactsDir, {
+      db: deps.db,
+      cfg: deps.cfg,
+      router: deps.router,
+    });
+    fresh = fresh.filter((o) => o.summary && !o.summary.startsWith("Fetcher error"));
+  } catch {
+    fresh = [];
+  }
+
+  const rules = parseMarketRules(market);
+  if (!fresh.length) {
+    // Fetch failed — fall back only when the existing artifact is still fresh.
+    const artifactMs = candidate.filePath ? statAgeMs(candidate.filePath) : null;
+    const stale =
+      REALTIME_RECIPES.has(rules.recipe) &&
+      (artifactMs === null || artifactMs > STALE_REALTIME_MS);
+    if (stale) {
+      await alertTelegram(
+        deps,
+        `⚠️ Submit aborted — official API fetch failed and ${rules.recipe} data is stale (>4h). Will retry next cycle.`,
+      );
+      return { ok: false, official, reason: "official fetch failed + stale data" };
+    }
+    return {
+      ok: true,
+      official,
+      note: candidate.note ?? undefined,
+      filePath: candidate.filePath ?? undefined,
+      reason: "official fetch failed — reused fresh-enough artifact",
+    };
+  }
+  official.push(...fresh);
+
+  // 3. Direction consistency: fresh numbers must still support the locked
+  //    direction — abort + flip-lock the market when they don't.
+  const best = fresh.find((o) => o.csvPath) ?? fresh[0];
+  const inferred = inferDirection(market, best);
+  const locked = deps.db.getChosenDirection(market.address);
+  const expected = locked ?? candidate.direction;
+  if (inferred && expected && inferred !== expected) {
+    deps.db.setDirectionFlipped(market.address);
+    await alertTelegram(
+      deps,
+      `🔀 Direction FLIPPED on ${market.question.slice(0, 80)} — fresh ${best.fetcher} ` +
+        `data now implies ${inferred.toUpperCase()} vs locked ${expected.toUpperCase()}. ` +
+        `Submit aborted; market locked out.`,
+    );
+    return {
+      ok: false,
+      official,
+      directionFlipped: true,
+      reason: `fresh data implies ${inferred} vs locked ${expected}`,
+    };
+  }
+
+  // 4. Rewrite the note from the fresh data (thinking disabled) + neutrality.
+  const csvPath = best.csvPath ?? fresh.find((o) => o.csvPath)?.csvPath;
+  const freshCandidate: EvidenceCandidate = {
+    claim: best.summary,
+    dateUtc: best.retrievedAtUtc,
+    direction: (expected ?? inferred ?? "yes") as Direction,
+    sourceUrl: best.sourceUrl,
+    sourceTitle: best.title,
+    publisher: best.publisher,
+    originalQuote: "",
+    englishQuote: "",
+    isLocalLanguage: false,
+    appearsInDataSources: false,
+    appearsInMainstreamNews: false,
+    passesPreFilter: true,
+    preFilterReason: "fresh rebuild before submit",
+    mathSummary: best.mathSummary ?? "",
+  };
+  const noteRes = await writerJson<NoteResponse>(
+    deps,
+    buildNoteWriterPrompt(market, freshCandidate, csvPreviewFor(csvPath)),
+    "rebuild-note",
+  );
+  const neutral = noteRes?.note ? checkNeutralWording(noteRes.note) : { safe: false };
+  const note =
+    noteRes?.note && neutral.safe ? noteRes.note.slice(0, 1500) : undefined;
+
+  return {
+    ok: true,
+    official,
+    note: note ?? candidate.note ?? undefined,
+    summaryOneLine: noteRes?.summaryOneLine,
+    filePath: csvPath ?? candidate.filePath ?? undefined,
+  };
+}
+
+function statAgeMs(path: string): number | null {
+  try {
+    return Date.now() - statSync(path).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+
+async function alertTelegram(deps: ResearchDeps, msg: string): Promise<void> {
+  await deps.telegram?.sendUrgent(formatAlertHtml({ title: "Fresh-data rebuild", detail: msg })).catch(() => false);
+}
+
+export interface SampleNote {
+  marketQuestion: string;
+  marketAddress: string;
+  marketUrl: string;
+  direction: string;
+  candidate: EvidenceCandidate;
+  note: string;
+  summaryOneLine: string;
+  scores: ScoreCandidate;
+  csvPath?: string;
+  csvPreview?: string;
+  officialApiUsed?: string;
+  /** Calibrated gemini-decision-1 pre-check probabilities (5 nouls). */
+  precheck?: PreCheckAnswer;
+  /** Passed the DeepSeek adversarial-scorer quality gate. */
+  gatePassed?: boolean;
+  /** Independent second-opinion scores (provider + pass/fail). */
+  secondOpinion?: ScoreCandidate;
+  secondOpinionProvider?: string;
+  secondOpinionPassed?: boolean;
+}
+
+export interface ResearchCycleResult {
+  marketsConsidered: number;
+  candidatesExtracted: number;
+  notesWritten: number;
+  submitted: number;
+  samples: SampleNote[];
+  log: string[];
+}
+
+interface QueryPlan {
+  localLanguage?: string;
+  localQueries?: string[];
+  englishQueries?: string[];
+  keyEntity?: string;
+  targetThreshold?: string;
+  officialDataAngles?: string[];
+}
+
+interface ExtractResponse {
+  candidates?: EvidenceCandidate[];
+}
+
+interface NoteResponse {
+  note: string;
+  summaryOneLine?: string;
+}
+
+const MAX_MARKETS_PER_CYCLE = 20;
+/** Diversity: at least this many slots per cycle go to non-river markets. */
+const MIN_NON_RIVER_PER_CYCLE = 2;
+const MAX_QUERIES_PER_MARKET = 3;
+const MAX_PAGES_PER_MARKET = 4;
+const MAX_CANDIDATES_PER_MARKET = 2;
+const SUBMIT_MAX_ITEMS = 3; // note + links + files must be <= 3 items total
+const UA = "cg-research-miner/1.0";
+
+function csvPreviewFor(path?: string): string {
+  if (!path) return "";
+  try {
+    return readFileSync(path, "utf8").split("\n").slice(0, 30).join("\n");
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Static quality gate: minOverall stays 8 (pillars >= 7). Account-level
+ * safety is handled by auto_submit_paused, not by raising the bar.
+ */
+export function currentGateState(db: DelphiDb, marketAddress: string) {
+  return {
+    ...DEFAULT_QUALITY_GATE,
+    chosenDirection: db.getChosenDirection(marketAddress),
+  };
+}
+
+/** Fast plain-HTTP snippet (<=1500 chars) for the hard novelty pre-check. */
+async function fetchDataSourceSnippet(url: string): Promise<string> {
+  const res = await fetch(url, {
+    headers: { "User-Agent": UA },
+    signal: AbortSignal.timeout(8000),
+    redirect: "follow",
+  });
+  if (!res.ok) return "";
+  const html = await res.text();
+  return sanitizeScrapedText(
+    html
+      .replace(/<script[\s\S]*?<\/script>/g, " ")
+      .replace(/<style[\s\S]*?<\/style>/g, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim(),
+  ).slice(0, 1500);
+}
+
+export async function gatherPrimaryContent(
+  market: CompetitionMarket,
+  plan: QueryPlan,
+  official: OfficialApiResult[],
+  deps: ResearchDeps,
+  lp: LocalPrimaryPlan | null = null,
+  native?: { hl: string; gl: string } | null,
+  opts: { mode?: QuotaMode; preEvent?: boolean } = {},
+): Promise<string> {
+  const parts: string[] = [];
+  if (opts.preEvent) {
+    parts.push(
+      "[PRE-EVENT WINDOW] This market's key event occurs AFTER the evidence " +
+        "cutoff. Look ONLY for official pre-event primary data published " +
+        "before cutoff (e.g. advance-poll turnout, official voter/ballot " +
+        "counts, candidate withdrawals, published committee/officer reports, " +
+        "preliminary official notices). Do not invent outcomes or projections.",
+    );
+  }
+  for (const o of official) {
+    parts.push(
+      `[OFFICIAL API: ${o.fetcher}] ${o.title}\n${o.summary}\nsource: ${o.sourceUrl}` +
+        (o.mathSummary ? `\ncalc: ${o.mathSummary}` : "") +
+        (o.csvPath ? `\nattached CSV: ${o.csvPath}` : ""),
+    );
+  }
+
+  // Local-primary recipe: official-domain queries first, with Serper hl/gl
+  // for native-language results, plus the recipe's extraction hint.
+  const lpQueries = (lp?.queries ?? []).slice(0, MAX_QUERIES_PER_MARKET);
+  const planQueries = [...(plan.localQueries ?? []), ...(plan.englishQueries ?? [])];
+  if (lp) {
+    parts.push(
+      `[PRIMARY-SOURCE RECIPE: ${lp.sourceType} (${lp.sourceLanguage})]\n${lp.hint}`,
+    );
+  }
+  const results: SearchResult[] = [];
+  // Time-sensitive official records (parliament/court/council/speeches)
+  // decay fast — restrict Serper to the past month so we get fresh releases
+  // instead of static 2023 homepage index pages.
+  const TIME_SENSITIVE =
+    /parliament|assembly|bundestag|senat|sénat|curia|court|verfassungsgericht|cabinet|council|docket|hearing|sitzung|plenary|speech|fomc|minute|protocol|agenda|vorlage|decision|beschluss|arrêt|judgment|tribunal|volksinitiative|session/i;
+  const runQuery = async (q: string) => {
+    try {
+      results.push(
+        ...(await searchWeb(q, deps.db, deps.cfg, {
+          router: deps.router,
+          hl: lp ? lp.hl : (native?.hl ?? undefined),
+          gl: lp ? lp.gl : (native?.gl ?? undefined),
+          tbs: TIME_SENSITIVE.test(q) ? "qdr:m" : undefined,
+          mode: opts.mode,
+        })),
+      );
+    } catch {
+      /* one bad query shouldn't kill the cycle */
+    }
+  };
+
+  // Official-domain (site:-restricted) queries first; if ALL of them come
+  // back empty, retry de-scoped so the official site is still found by name.
+  const lpResultCountBefore = results.length;
+  for (const q of lpQueries) await runQuery(q);
+  if (lp && results.length === lpResultCountBefore) {
+    const broad = lpQueries
+      .map((q) => q.replace(/site:\S+\s*/g, "").replace(/\s{2,}/g, " ").trim())
+      .filter((q) => q.length > 10)
+      .slice(0, 2);
+    for (const q of broad) await runQuery(q);
+  }
+  const planCap = Math.max(1, MAX_QUERIES_PER_MARKET - Math.min(lpQueries.length, 2));
+  for (const q of planQueries.slice(0, planCap)) await runQuery(q);
+  const seen = new Set<string>();
+  const unique = results.filter((r) => {
+    if (seen.has(r.url)) return false;
+    seen.add(r.url);
+    return true;
+  });
+  // Prefer deep dated/article/PDF paths over bare root homepages — landing
+  // pages like `parlament.ch/index.htm` carry no evidence.
+  const depth = (u: string): number => {
+    try {
+      const p = new URL(u).pathname;
+      if (/\.(pdf|csv|xml)$/i.test(p)) return 3;
+      if (/\/(index|home|start)?\.?(html?|php)?$/i.test(p) || p === "/") return 0;
+      return /\d{4}/.test(p) ? 2 : 1;
+    } catch {
+      return 1;
+    }
+  };
+  unique.sort((a, b) => depth(b.url) - depth(a.url));
+  for (const r of unique.slice(0, MAX_PAGES_PER_MARKET)) {
+    try {
+      const page = await fetchPageContent(r.url, { artifactsDir: deps.cfg.artifactsDir });
+      // Prompt-injection defense: scraped text is untrusted — sanitize before
+      // it ever reaches an LLM prompt.
+      const text = sanitizeScrapedText(page.text);
+      // JS-shell pages ("RPEX"-style stubs) carry no evidence — fall back to
+      // the search snippet instead of feeding the model a 4-char page.
+      if (text.length >= 120) {
+        parts.push(`[PAGE ${r.url}]\n${text.slice(0, 8000)}`);
+      } else if (r.snippet) {
+        parts.push(`[SNIPPET ${r.url}]\n${sanitizeScrapedText(r.snippet)}`);
+      }
+    } catch {
+      if (r.snippet) parts.push(`[SNIPPET ${r.url}]\n${sanitizeScrapedText(r.snippet)}`);
+    }
+  }
+  return parts.join("\n\n---\n\n").slice(0, 30_000);
+}
+
+/**
+ * Infer preliminary direction from an official-API result's own numbers
+ * vs the market threshold. Returns null when it can't — the DeepSeek
+ * writer/scorer then derives direction purely from the data.
+ */
+export function inferDirection(
+  market: CompetitionMarket,
+  official: OfficialApiResult,
+): Direction | null {
+  const q = market.question;
+  const under = /under|below|less than|fewer|lower|at most|no more than|drop below/i.test(q);
+  const over = /over|above|exceed|at least|reach|higher|more than|≥|>=|surpass/i.test(q);
+  if (!under && !over) return null;
+
+  const text = `${official.summary} ${official.mathSummary ?? ""}`;
+  let valueVsThreshold: number | null = null;
+  const delta = /delta\s+(-?\d+(?:\.\d+)?)/i.exec(text);
+  if (delta) valueVsThreshold = Number(delta[1]);
+  else {
+    const pct = /(\d+(?:\.\d+)?)%\s*of models\s*([≥≤])/i.exec(text);
+    if (pct) {
+      const crossing = Number(pct[1]) >= 50;
+      // "models ≥ T" crossing means value above threshold; "≤" means below.
+      const above = pct[2] === "≥" ? crossing : !crossing;
+      valueVsThreshold = above ? 1 : -1;
+    }
+  }
+  if (valueVsThreshold === null || valueVsThreshold === 0) return null;
+  const aboveThreshold = valueVsThreshold > 0;
+  return under ? (aboveThreshold ? "no" : "yes") : aboveThreshold ? "yes" : "no";
+}
+
+/**
+ * ANY `restricted` flag -> halt the daemon's write path immediately:
+ * pause the scheduler AND auto-submit, then fire an instant urgent alert.
+ * /resume in Telegram clears paused + auto_submit_paused + the $0 streak.
+ */
+async function alertRestricted(
+  deps: ResearchDeps,
+  reasons?: string[],
+): Promise<void> {
+  deps.db.setState("auto_submit_paused", "1");
+  deps.db.setState("paused", "1");
+  const msg =
+    "Account standing tier became RESTRICTED — auto-submit paused and daemon halted. " +
+    `Reasons: ${reasons?.length ? reasons.join(", ") : "not provided"}. ` +
+    "Send /resume on Telegram to clear after review.";
+  await deps.discord
+    ?.postAlert(buildAlertEmbed("Restricted tier — paused", msg))
+    .catch(() => false);
+  await deps.telegram
+    ?.sendUrgent(
+      formatAlertHtml({ title: "Restricted tier — auto-submit paused", detail: msg }),
+    )
+    .catch(() => false);
+}
+
+/**
+ * Read standing.tier + restrictedReasons out of a /v1/limits or
+ * /entry-state payload. Returns the tier ("standard" when absent) and
+ * pauses + alerts on any restricted flag.
+ */
+export async function checkStanding(
+  deps: ResearchDeps,
+  data: unknown,
+): Promise<string> {
+  const d = (data ?? {}) as {
+    standing?: { tier?: string; restrictedReasons?: string[] };
+    tier?: string;
+    restricted?: boolean;
+    restrictedReasons?: string[];
+  };
+  const tier =
+    d.standing?.tier ?? d.tier ?? (d.restricted ? "restricted" : "standard");
+  const reasons = d.standing?.restrictedReasons ?? d.restrictedReasons;
+  const prev = deps.db.getState("standing_tier");
+  deps.db.setState("standing_tier", tier);
+  if (tier === "restricted" && prev !== "restricted") {
+    await alertRestricted(deps, reasons);
+  }
+  return tier;
+}
+
+/** Auto-submit is allowed only when the account is clean and unpaused. */
+export function autoSubmitAllowed(db: DelphiDb): boolean {
+  return (
+    db.getState("standing_tier") !== "restricted" &&
+    db.getState("auto_submit_paused") !== "1"
+  );
+}
+
+function pendingCard(
+  market: CompetitionMarket,
+  direction: Direction,
+  scores: ScoreCandidate,
+) {
+  return buildSubmissionEmbed({
+    question: market.question,
+    marketUrl: market.delphiUrl,
+    direction,
+    score: {
+      overall: scores.overall,
+      novelty: scores.novelty,
+      relevance: scores.relevance,
+      sourceStrength: scores.sourceStrength,
+    },
+    state: { kind: "queued" },
+  });
+}
+
+/**
+ * Runs one research pass over ranked markets. When `collectSamples` is set,
+ * stops after that many fully-scored sample notes and returns them without
+ * submitting (the Delphi client independently hard-blocks submits in dry-run).
+ */
+/** Distinct markets where BOTH DeepSeek and the second opinion pass. */
+function countDualGatePassers(samples: SampleNote[]): number {
+  const addresses = new Set(
+    samples
+      .filter(
+        (s) =>
+          s.scores.overall >= 8 &&
+          s.scores.novelty >= 7 &&
+          s.scores.relevance >= 7 &&
+          s.scores.sourceStrength >= 7 &&
+          s.scores.safetyPassed === true &&
+          s.secondOpinionPassed === true &&
+          s.secondOpinion !== undefined &&
+          s.secondOpinion.overall >= 8 &&
+          s.secondOpinion.novelty >= 7 &&
+          s.secondOpinion.relevance >= 7 &&
+          s.secondOpinion.sourceStrength >= 7 &&
+          s.secondOpinion.safetyPassed === true &&
+          s.secondOpinion.direction === s.scores.direction,
+      )
+      .map((s) => s.marketAddress),
+  );
+  return addresses.size;
+}
+
+export interface ResearchCycleOpts {
+  collectSamples?: number;
+  sampleMinOverall?: number;
+  /** Early-stop counts only DISTINCT markets passing DS + second opinion. */
+  requireSecondOpinion?: boolean;
+  /** Stop researching once cumulative DeepSeek spend exceeds this (USD). */
+  deepseekBudgetUsd?: number;
+  maxMarkets?: number;
+  limits?: { submitsLeftThisHour: number; submitsPerHour: number };
+  /**
+   * Express sniper pass (new listing / release-calendar trigger): queued
+   * candidates jump the submit queue with the +1000 sniper flag.
+   */
+  sniper?: boolean;
+  /**
+   * Qualification safety net (persisted in bot_state, synced by
+   * syncQualifyMode): relaxes ONLY the external yield gates — raced-feed
+   * staleness and external novelty — while every safety/accuracy check
+   * stays ON. Candidates that needed the relaxation are tagged
+   * qualify_mode and capped at QUALIFY_DAILY_CAP submits/day.
+   */
+  qualifyMode?: boolean;
+  /** Research workers run in parallel (shared provider rate limiters). */
+  concurrency?: number;
+}
+
+export async function runResearchCycle(
+  ranked: { market: CompetitionMarket; ranking: MarketRanking }[],
+  deps: ResearchDeps,
+  opts: ResearchCycleOpts = {},
+): Promise<ResearchCycleResult> {
+  const out: ResearchCycleResult = {
+    marketsConsidered: 0,
+    candidatesExtracted: 0,
+    notesWritten: 0,
+    submitted: 0,
+    samples: [],
+    log: [],
+  };
+  const note = (s: string) => out.log.push(s);
+  const live = !deps.cfg.dryRun && !!deps.delphi;
+
+  const maxMarkets = opts.maxMarkets ?? MAX_MARKETS_PER_CYCLE;
+  // Skip markets that already have an active pending/held approval so we
+  // never queue duplicate approvals for the same market.
+  const approvalBlocked = ranked.filter((r) =>
+    deps.db.hasActiveApproval(r.market.address),
+  );
+  if (approvalBlocked.length > 0) {
+    note(
+      `[cycle] ${approvalBlocked.length} market(s) skipped: active pending/held approval`,
+    );
+  }
+  const available = ranked.filter(
+    (r) => !deps.db.hasActiveApproval(r.market.address),
+  );
+  // Diversity: preserve ranked order for the top slots, then append the
+  // best non-river markets until at least MIN_NON_RIVER_PER_CYCLE are in
+  // the batch (rivers otherwise dominate via priority/freshness boosts).
+  const batch = available.slice(0, maxMarkets);
+  const nonRiverInBatch = batch.filter(
+    (r) => officialApiMatchName(r.market) !== "rivers",
+  ).length;
+  if (nonRiverInBatch < MIN_NON_RIVER_PER_CYCLE) {
+    const needed = MIN_NON_RIVER_PER_CYCLE - nonRiverInBatch;
+    const extras = available
+      .slice(maxMarkets)
+      .filter((r) => officialApiMatchName(r.market) !== "rivers")
+      .slice(0, needed);
+    batch.push(...extras);
+  }
+
+  const budgetHit = () =>
+    opts.deepseekBudgetUsd !== undefined &&
+    deps.db.deepseekSpendUsd() >= opts.deepseekBudgetUsd;
+  const sampleLimitHit = () =>
+    !!opts.collectSamples &&
+    (opts.requireSecondOpinion
+      ? countDualGatePassers(out.samples) >= opts.collectSamples
+      : out.samples.filter(
+          (s) => s.scores.overall >= (opts.sampleMinOverall ?? 0),
+        ).length >= opts.collectSamples);
+
+  // Release/new-listing sniper passes may dip into each provider's 50%
+  // sniper reserve; background sweeps stop at the background cap.
+  const quotaMode: QuotaMode = opts.sniper ? "sniper" : "background";
+
+  const processOne = async (
+    item: { market: CompetitionMarket; ranking: MarketRanking },
+  ): Promise<void> => {
+    const { market, ranking } = item;
+    out.marketsConsidered++;
+    deps.db.touchLastResearched(market.address);
+    // Anti-re-search cooldown bookkeeping: only set once the market gets
+    // past the early skip gates and actually runs the research body.
+    let ranResearch = false;
+    let foundNewEvidence = false;
+    try {
+      // 0. No flip-flop: markets where high-confidence evidence contradicted
+      //    our locked direction are permanently locked out.
+      if (deps.db.isDirectionFlipped(market.address)) {
+        note(`[${market.address}] skip: direction_flipped — locked out`);
+        return;
+      }
+      // 0b. Dead-market gate: banned/closed/empty-pot/past-cutoff markets are
+      //     never researched (wastes quota on evidence that can never submit).
+      const deadReason = deadMarketBlockReason(market);
+      if (deadReason) {
+        note(`[${market.address}] skip: ${deadReason}`);
+        return;
+      }
+      const rulesSpec = parseMarketRules(market);
+      const lp = matchLocalPrimary(market);
+      // Native-language fallback: every non-English market gets hl/gl even
+      // without a dedicated recipe.
+      const native = lp ? null : detectNativeLanguage(market);
+      const potDropping = ranking.potDropping === true;
+      const secondShot = ranking.secondShot === true;
+
+      // 0a. Live gate: entry state + account tier.
+      if (live) {
+        const entry = await deps.delphi!.getEntryState(market.address).catch(() => null);
+        if (entry) {
+          const standing = (entry.data as {
+            standing?: { tier?: string; restrictedReasons?: string[] };
+          }).standing;
+          const tier =
+            standing?.tier ??
+            (entry.data as { tier?: string }).tier ??
+            (entry.data.restricted ? "restricted" : "standard");
+          const prevTier = deps.db.getState("standing_tier");
+          deps.db.setState("standing_tier", tier);
+          if (tier === "restricted" && prevTier !== "restricted") {
+            await alertRestricted(deps, standing?.restrictedReasons);
+          }
+          if (!entry.data.canSubmit || entry.data.remainingOnMarket === 0) {
+            note(
+              `[${market.address}] skip: canSubmit=${entry.data.canSubmit} ` +
+                `remainingOnMarket=${entry.data.remainingOnMarket}`,
+            );
+            return;
+          }
+          if (
+            Number(
+              (entry.data as { judgementPotRemainingBaseUnits?: string })
+                .judgementPotRemainingBaseUnits ?? "0",
+            ) <= 0
+          ) {
+            note(`[${market.address}] skip: pot_empty`);
+            return;
+          }
+        }
+      }
+
+      ranResearch = true; // past the early gates — this cycle counts.
+
+      // 1. Official APIs — strongest, cheapest evidence first.
+      let officialFetchedAt = Date.now();
+      const official = await fetchOfficialEvidence(market, deps.cfg.artifactsDir, {
+        db: deps.db,
+        cfg: deps.cfg,
+        router: deps.router,
+        mode: quotaMode,
+      });
+      // Track source freshness — a newer timestamp feeds the +150 ranking
+      // boost next cycle.
+      for (const o of official) {
+        const updated = o.sourceUpdatedAtUtc ?? o.retrievedAtUtc;
+        if (updated) {
+          const f = deps.db.touchSourceFreshness(market.address, o.fetcher, updated);
+          if (f.isNewer && f.previous !== null) {
+            foundNewEvidence = true;
+            note(
+              `[${market.address}] source freshened: ${o.fetcher} ${f.previous} -> ${updated}`,
+            );
+          }
+        }
+      }
+
+      // 2. Query plan (reader chain: gemini_lite -> groq -> openrouter -> deepseek).
+      let plan: QueryPlan = {};
+      {
+        const isLocal = /local_language/i.test(market.category ?? "");
+        const p = await readerJson<QueryPlan>(
+          deps,
+          buildQueryPlanPrompt(market, potDropping),
+          "query-plan",
+          isLocal,
+          quotaMode,
+        );
+        if (p) plan = p;
+        else note(`[${market.address}] query plan failed (all reader providers)`);
+      }
+
+      // 3. Novelty context: mainstream headlines + real dataSource snippets +
+      //    own submissions (local DB AND server-side, to never self-duplicate).
+      const keyEntity = plan.keyEntity ?? market.question.slice(0, 80);
+      const headlines = await fetchMainstreamNewsHeadlines(keyEntity, deps.db).catch(
+        () => [] as string[],
+      );
+
+      const dsParts: string[] = [];
+      for (const u of (market.dataSources ?? []).slice(0, 2)) {
+        const snippet = await fetchDataSourceSnippet(u).catch(() => "");
+        dsParts.push(snippet ? `[${u}]\n${snippet}` : `- ${u}`);
+      }
+      for (const u of (market.dataSources ?? []).slice(2)) dsParts.push(`- ${u}`);
+      const dataSourcesSnippets = dsParts.join("\n\n");
+
+      const ownNotesList = deps.db.getCandidateNotesForMarket(market.address);
+      if (live) {
+        const serverSubs = await deps.delphi!
+          .listSubmissions({ market: market.address, limit: 20 })
+          .catch(() => null);
+        for (const s of serverSubs?.data.items ?? []) {
+          if (s.note) ownNotesList.push(s.note);
+        }
+      }
+      const ownNotes = ownNotesList.join("\n---\n");
+
+      // 4. Gather primary content — localPrimary official-domain queries
+      //    run FIRST (SearXNG -> Serper hl/gl -> Tavily -> Grounding -> RSS),
+      //    then the generic plan queries fill the rest. Markets whose key
+      //    event lands after the evidence cutoff get the pre-event hint.
+      const preEvent =
+        deps.db.nextReleaseForMarket(market.address)?.snipeMode ===
+          "pre_event" ||
+        (Number.isFinite(Date.parse(market.closesAt)) &&
+          Number.isFinite(Date.parse(market.evidenceCutoffAt)) &&
+          Date.parse(market.closesAt) > Date.parse(market.evidenceCutoffAt));
+      const primaryContent = await gatherPrimaryContent(
+        market,
+        plan,
+        official,
+        deps,
+        lp,
+        native,
+        { mode: quotaMode, preEvent },
+      );
+
+      // 5. Extract + novelty pre-filter (reader chain).
+      let candidates: EvidenceCandidate[] = [];
+      {
+        const res = await readerJson<ExtractResponse>(
+          deps,
+          buildExtractAndNoveltyPrompt(
+            market,
+            primaryContent,
+            dataSourcesSnippets,
+            headlines.join("\n"),
+            ownNotes,
+            opts.qualifyMode === true,
+          ),
+          "extract",
+          /local_language/i.test(market.category ?? ""),
+          quotaMode,
+        );
+        if (res) {
+          const raw = (Array.isArray(res) ? res : res.candidates ?? []) as EvidenceCandidate[];
+          candidates = raw.filter(
+            (c) =>
+              c.passesPreFilter !== false &&
+              // Coverage/meta lines ("8 hits across 3 queries", "N primary
+              // pages fetched") are gather stats, never evidence claims.
+              !/hits across|primary pages fetched|targeted queries|pages fetched/i.test(
+                c.claim ?? "",
+              ),
+          );
+        } else {
+          note(`[${market.address}] extraction failed (all reader providers)`);
+        }
+      }
+      // Official-API computation candidate: always first when a fetcher
+      // produced data — it out-scores web-sourced candidates (the dry-run's
+      // dual-gate 8+ samples all came from this path).
+      if (official.length) {
+        const best =
+          official.find((o) => o.csvPath && !o.contextOnly) ??
+          official.find((o) => !o.contextOnly);
+        if (best && !candidates.some((c) => c.sourceUrl === best.sourceUrl)) {
+          const inferred = inferDirection(market, best);
+          candidates.unshift({
+            claim: best.summary,
+            // True publication/observation date — never fake it with the
+            // fetch timestamp or a stale stat looks "published today".
+            dateUtc: best.sourceUpdatedAtUtc ?? best.retrievedAtUtc,
+            direction: inferred ?? "yes",
+            sourceUrl: best.sourceUrl,
+            sourceTitle: best.title,
+            publisher: best.publisher,
+            originalQuote: "",
+            englishQuote: "",
+            isLocalLanguage: false,
+            appearsInDataSources: false,
+            appearsInMainstreamNews: false,
+            passesPreFilter: true,
+            preFilterReason: inferred
+              ? `primary official API computation (inferred direction: ${inferred})`
+              : "primary official API computation (direction unknown — derive from numbers vs threshold)",
+            mathSummary: best.mathSummary ?? "",
+            sourceType: best.fetcher,
+            sourceLanguage: "en",
+          });
+        }
+      }
+      // Learn-loop tagging: localPrimary recipe wins, else the official
+      // fetcher whose URL backs the candidate.
+      for (const c of candidates) {
+        c.sourceType ??=
+          lp?.sourceType ??
+          official.find((o) => o.sourceUrl === c.sourceUrl)?.fetcher ??
+          "web_search";
+        c.sourceLanguage ??=
+          lp?.sourceLanguage ?? (c.isLocalLanguage ? plan.localLanguage : undefined) ??
+          native?.lang ??
+          "en";
+      }
+      // Anti-ban: 4-gram near-duplicate of any note WE already submitted on
+      // this market is blocked before it ever reaches the pre-check.
+      const preDup = candidates.length;
+      candidates = candidates.filter((c) => {
+        const dup = ownNotesList.some((n) =>
+          isNearDuplicateText(`${c.claim} ${c.englishQuote}`, n),
+        );
+        if (dup) {
+          note(
+            `[${market.address}] near-duplicate blocked vs own prior submission: ` +
+              `${(c.claim ?? "").slice(0, 80)}`,
+          );
+        }
+        return !dup;
+      });
+      if (preDup !== candidates.length) {
+        out.candidatesExtracted -= preDup - candidates.length;
+      }
+      // Prioritize: official-API backed or math-carrying candidates first.
+      candidates.sort((a, b) => {
+        const pri = (c: EvidenceCandidate) =>
+          (c.mathSummary ? 2 : 0) +
+          (official.some((o) => o.sourceUrl === c.sourceUrl) ? 1 : 0);
+        return pri(b) - pri(a);
+      });
+      out.candidatesExtracted += candidates.length;
+
+      for (const candidate of candidates.slice(0, MAX_CANDIDATES_PER_MARKET)) {
+        // Attach the best official-API CSV when the candidate's source matches.
+        const matchedOfficial = official.find(
+          (o) => o.csvPath && (candidate.sourceUrl === o.sourceUrl || candidate.mathSummary),
+        );
+        const csvPath = matchedOfficial?.csvPath ?? official.find((o) => o.csvPath)?.csvPath;
+        const csvPreview = csvPreviewFor(csvPath);
+
+        // 5b. Fast deterministic checks FIRST (zero-cost) — never spend
+        //     DeepSeek tokens writing a note for a candidate that fails a
+        //     binary check: fresh date, official primary domain, not a
+        //     projection/forecast, and same-direction lock. Full 6-check
+        //     runFactChecks runs after note-writer below.
+        const detFailed: FactCheckName[] = [];
+        if (!publishedAfterMarketOpened(market, candidate)) {
+          detFailed.push("publishedAfterMarketOpened");
+        }
+        if (!isOfficialPrimaryDomain(candidate.sourceUrl, market)) {
+          detFailed.push("isOfficialPrimarySource");
+        }
+        if (failsProjectionCheck(market, candidate)) {
+          detFailed.push("notProjectionOrOwnMath");
+        }
+        if (failsStatPeriodCheck(market, candidate)) {
+          detFailed.push("matchesTargetStatPeriod");
+        }
+        if (failsNonEventCheck(candidate)) {
+          detFailed.push("notNonEvent");
+        }
+        // Qualify mode skips ONLY this external yield gate — all
+        // safety/accuracy checks above stay enforced.
+        if (!opts.qualifyMode && failsRacedPublicFeedCheck(candidate)) {
+          detFailed.push("notStalePublicFeed");
+        }
+        if (!sameDirectionOnly(deps.db, market, candidate.direction ?? "yes")) {
+          detFailed.push("sameDirectionOnly");
+        }
+        if (detFailed.length > 0) {
+          deps.db.insertCandidate({
+            marketAddress: market.address,
+            claim: candidate.claim,
+            sourceUrl: candidate.sourceUrl,
+            sourceTitle: candidate.sourceTitle,
+            status: "rejected_factcheck",
+            attachmentPath: csvPath,
+            sourceType: candidate.sourceType,
+            sourceLanguage: candidate.sourceLanguage,
+            blockReason: detFailed.join(", "),
+          });
+          note(
+            `[${market.address}] deterministic fact-check dropped: ${detFailed.join(", ")}`,
+          );
+          continue;
+        }
+
+        // Candidate survived all deterministic gates — it moves forward to
+        // the note writer / 6-check fact-checks, so this cycle found
+        // actionable (possibly new) evidence.
+        foundNewEvidence = true;
+
+        // 6. Note writer (deepseek, thinking disabled).
+        const noteRes = await writerJson<NoteResponse>(
+          deps,
+          buildNoteWriterPrompt(market, candidate, csvPreview, {
+            potDropping,
+            secondShot,
+          }),
+          "note-writer",
+        );
+        if (!noteRes?.note) continue;
+        out.notesWritten++;
+        const noteText = noteRes.note.slice(0, 1500);
+
+        // Deterministic neutral-wording screen — no judge-addressing or
+        // pipeline vocabulary may survive into a submitted note.
+        const neutral = checkNeutralWording(noteText);
+        if (!neutral.safe) {
+          note(
+            `[${market.address}] neutral-wording rejected note: ${neutral.issues.join(", ")}`,
+          );
+          continue;
+        }
+
+        // 7. FACT CHECKS — six deterministic/factual binary gates replace
+        //    all AI 1-10 scoring, second opinions, and 8.5/8.0 gates.
+        //    ALL 6 must pass -> submit immediately (queued_ready; the 3-min
+        //    dispatcher drains up to 5/hr). No approval cards.
+        const factRes = await runFactChecks(
+          {
+            db: deps.db,
+            router: deps.router,
+            mainstreamHeadlines: async () => headlines,
+            mode: quotaMode,
+            qualifyMode: opts.qualifyMode === true,
+          },
+          market,
+          {
+            claim: candidate.claim,
+            dateUtc: candidate.dateUtc,
+            direction: candidate.direction,
+            sourceUrl: candidate.sourceUrl,
+            sourceType: candidate.sourceType,
+            note: noteText,
+          },
+        );
+        const direction: Direction = factRes.direction;
+        // Did this candidate pass ONLY because qualify mode relaxed an
+        // external yield gate? Strict-pass candidates stay normal (no
+        // qualify flag, no daily-cap consumption); relaxed-only passers
+        // are tagged qualify_mode so they count against the 6/day cap.
+        const relaxedOnly =
+          opts.qualifyMode === true &&
+          factRes.pass &&
+          (failsRacedPublicFeedCheck(candidate) ||
+            (await failsExternalNovelty(
+              { mainstreamHeadlines: async () => headlines },
+              market,
+              { claim: candidate.claim, note: noteText },
+            )));
+        // Contrarian facts sort first in the submit queue (+100) — a
+        // priority hint, never a gate.
+        const queuePriority =
+          ranking.score +
+          (factRes.contrarian ? 100 : 0) +
+          (candidate.sourceLanguage && candidate.sourceLanguage !== "en"
+            ? 300
+            : 0) +
+          (opts.sniper || ranking.isNewMarket ? 1000 : 0) +
+          ranking.judgementRemainingUsd;
+        const scores: ScoreCandidate = {
+          novelty: 0,
+          relevance: 0,
+          sourceStrength: 0,
+          overall: 0,
+          direction,
+          contradictsStrongOdds: factRes.contrarian,
+          safetyPassed: true,
+        };
+        const candidateId = deps.db.insertCandidate({
+          marketAddress: market.address,
+          claim: candidate.claim,
+          direction,
+          sourceUrl: candidate.sourceUrl,
+          sourceTitle: candidate.sourceTitle,
+          sourceType: candidate.sourceType,
+          sourceLanguage: candidate.sourceLanguage,
+          note: noteText,
+          scores,
+          queuePriority,
+          attachmentPath: csvPath,
+          queueFlag:
+            opts.sniper || ranking.isNewMarket
+              ? "sniper"
+              : ranking.secondShot
+                ? "cutoff"
+                : relaxedOnly
+                  ? "qualify"
+                  : undefined,
+          qualifyMode: relaxedOnly,
+        });
+        // Stable Idempotency-Key — retries/drains can never double-post.
+        deps.db.setCandidateIdempotencyKey(
+          candidateId,
+          candidateIdempotencyKey(candidateId, market.address, noteText),
+        );
+
+        if (!factRes.pass) {
+          deps.db.updateCandidateStatus(
+            candidateId,
+            "rejected_factcheck",
+            factRes.failed.join(","),
+          );
+          note(
+            `[${market.address}] fact-check blocked: ${factRes.failed.join(", ")}`,
+          );
+          continue;
+        }
+        deps.db.setState("last_qualifying_at", new Date().toISOString());
+
+        out.samples.push({
+          marketQuestion: market.question,
+          marketAddress: market.address,
+          marketUrl: market.delphiUrl,
+          direction,
+          candidate,
+          note: noteText,
+          summaryOneLine: noteRes.summaryOneLine ?? "",
+          scores,
+          csvPath,
+          csvPreview,
+          officialApiUsed: matchedOfficial?.fetcher,
+          gatePassed: true,
+        });
+        if (sampleLimitHit()) return;
+
+        // 8. All 6 checks pass -> SUBMIT IMMEDIATELY. A manual pause still
+        //    holds the queue (blocked, not an approval card).
+        if (!live) continue;
+        if (!autoSubmitAllowed(deps.db) || requiresHumanApproval(deps.db)) {
+          deps.db.updateCandidateStatus(candidateId, "blocked", "paused");
+          note(`[${market.address}] fact-check pass held (submits paused)`);
+          continue;
+        }
+        deps.db.updateCandidateStatus(candidateId, "queued_ready");
+        note(
+          `[${market.address}] queued_ready (all 6 checks pass` +
+            `${factRes.contrarian ? ", contrarian +100" : ""}, priority ${queuePriority.toFixed(0)})`,
+        );
+      }
+    } catch (e) {
+      note(`[${market.address}] cycle error: ${e instanceof Error ? e.message : e}`);
+    } finally {
+      // Anti-re-search cooldown: a full sweep that surfaced nothing new
+      // backs the market off for 6h (or until its next release window);
+      // early skips (canSubmit=false/pot_empty/direction_flipped) don't
+      // touch the cooldown.
+      if (ranResearch) {
+        if (foundNewEvidence) deps.db.clearMarketNoNewEvidence(market.address);
+        else deps.db.markMarketNoNewEvidence(market.address);
+      }
+    }
+  };
+
+  // Continuous parallel worker pool — N markets researched at a time, all
+  // sharing ProviderRouter's per-provider RPM/TPM limiters.
+  const queue = [...batch];
+  const concurrency = Math.max(1, Math.min(opts.concurrency ?? 3, queue.length));
+  const workers = Array.from({ length: concurrency }, async () => {
+    while (queue.length > 0) {
+      if (budgetHit()) {
+        note(
+          `[cycle] DeepSeek budget guard: $${deps.db.deepseekSpendUsd().toFixed(3)} >= $${opts.deepseekBudgetUsd} — stopping`,
+        );
+        break;
+      }
+      if (sampleLimitHit()) break;
+      const item = queue.shift()!;
+      await processOne(item);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
+/**
+ * 3-minute submit dispatcher — drains `queued_ready` (and legacy
+ * `queued_reserve`) candidates into live submissions. Uses ALL hourly
+ * slots: normal candidates may submit while `submitsLeftThisHour > 1`
+ * before :35 UTC — ONE slot stays reserved for new-listing/release
+ * snipers until `RESERVE_RELEASE_MINUTE_UTC`, then it's released to the
+ * best queued candidate so no hourly slot is ever wasted.
+ */
+export async function drainSubmitQueue(
+  deps: ResearchDeps,
+  opts: { utcMinute?: number } = {},
+): Promise<number> {
+  if (!deps.delphi || deps.cfg.dryRun) return 0;
+  const minute = opts.utcMinute ?? new Date().getUTCMinutes();
+
+  let sent = 0;
+  for (const c of deps.db.getQueuedReserveCandidates(8)) {
+    if (!autoSubmitAllowed(deps.db) || requiresHumanApproval(deps.db)) break;
+    const limits = await deps.delphi.getLimits().catch(() => null);
+    if (limits) await checkStanding(deps, limits.data);
+    const left = limits?.data.submitsLeftThisHour ?? 0;
+    if (left <= 0) break;
+
+    const market = deps.db.getMarket(c.marketAddress);
+    // Snipers/new/urgent-cutoff candidates may dip into the 1-slot reserve
+    // at any minute; normal candidates must leave it alone until :35 UTC.
+    const urgent =
+      c.queueFlag === "sniper" ||
+      c.queueFlag === "cutoff" ||
+      (market
+        ? Date.parse(market.evidenceCutoffAt) - Date.now() <= 6 * 3600e3 ||
+          (market.listedAt &&
+            Date.now() - Date.parse(market.listedAt) <= 60 * 60e3)
+        : false);
+    const reserveHold =
+      !urgent && minute < RESERVE_RELEASE_MINUTE_UTC ? 1 : 0;
+    if (left <= reserveHold) continue;
+    if (!market || !market.evidenceOpen || !c.note || !c.direction) {
+      deps.db.updateCandidateStatus(c.id, "stale");
+      continue;
+    }
+    // Safety re-check: banned/empty/dead markets never reach the judge.
+    const deadReason = deadMarketBlockReason(market);
+    if (deadReason) {
+      deps.db.updateCandidateStatus(c.id, "blocked", deadReason);
+      continue;
+    }
+    // Qualify-mode candidates only dispatch while the safety net is active
+    // and under its daily cap — normal candidates are never gated by it.
+    if (c.qualifyMode) {
+      const qEval = evaluateQualifyMode(
+        deps.db.qualificationCounts(),
+        Date.now(),
+      );
+      if (!qEval.active) {
+        deps.db.updateCandidateStatus(c.id, "blocked", "qualify_mode_inactive");
+        continue;
+      }
+      if (deps.db.qualifySubmitsToday() >= QUALIFY_DAILY_CAP) {
+        deps.db.updateCandidateStatus(c.id, "blocked", "qualify_daily_cap");
+        continue;
+      }
+    }
+    // Proven-$0 yield guard — qualify candidates may bypass it; every
+    // safety gate (dead-market, direction lock, cutoff) above still holds.
+    if (
+      !c.qualifyMode &&
+      deps.db.hasZeroPaySameSource(c.marketAddress, c.sourceType, c.sourceUrl)
+    ) {
+      deps.db.updateCandidateStatus(c.id, "blocked", "zero_pay_same_source");
+      continue;
+    }
+    const locked = deps.db.getChosenDirection(c.marketAddress);
+    if (locked && c.direction !== locked) {
+      deps.db.updateCandidateStatus(c.id, "stale");
+      continue;
+    }
+
+    // Rebuild from FRESH data right before submitting (entry-state + limits
+    // re-check, fresh official fetch + CSV, direction-flip guard, new note).
+    const rebuild = await rebuildFreshBeforeSubmit(
+      market,
+      {
+        direction: c.direction,
+        note: c.note,
+        sourceUrl: c.sourceUrl,
+        sourceType: c.sourceType,
+        filePath: c.attachmentPath,
+        qualifyMode: c.qualifyMode,
+      },
+      deps,
+    );
+    if (!rebuild.ok) {
+      deps.db.updateCandidateStatus(
+        c.id,
+        rebuild.directionFlipped ? "direction_flipped" : "stale_presubmit",
+        rebuild.reason,
+      );
+      continue;
+    }
+    let note = rebuild.note ?? c.note;
+    const filePath = rebuild.filePath ?? c.attachmentPath;
+
+    const links = c.sourceUrl ? [c.sourceUrl] : [];
+    const files =
+      filePath && SUBMIT_MAX_ITEMS - links.length - 1 >= 1
+        ? [
+            {
+              name: filePath.split("/").pop() ?? "evidence.csv",
+              blob: new Blob([readFileSync(filePath)], { type: "text/csv" }),
+              essential: true,
+            },
+          ]
+        : [];
+    // Judge readability gate — bot-walled/JS-only sources get a dated quote
+    // + a Playwright screenshot attachment (never exceeding the 3-item cap).
+    const readable = await applyJudgeReadability({
+      url: links[0] ?? null,
+      note,
+      links,
+      files,
+      artifactsDir: deps.cfg.artifactsDir,
+    });
+    note = readable.note;
+    const finalFiles = readable.files;
+    // Guaranteed stable Idempotency-Key on every submit & retry.
+    const idemKey =
+      c.idempotencyKey ??
+      candidateIdempotencyKey(c.id, c.marketAddress, note);
+    try {
+      const res = await deps.delphi.submitEvidence({
+        note,
+        links,
+        files: finalFiles,
+        marketAddress: c.marketAddress,
+        idempotencyKey: idemKey,
+        evidenceCutoffAt: market.evidenceCutoffAt,
+      });
+      const rowId = deps.db.recordSubmission({
+        delphiId: res.submission?.id,
+        candidateId: c.id,
+        marketAddress: c.marketAddress,
+        direction: c.direction,
+        note,
+        status: res.submission?.status ?? "queued",
+        predictedOverall: c.scores.overall,
+        rawJson: res.submission ? JSON.stringify(res.submission) : undefined,
+        sourceType: c.sourceType ?? undefined,
+        sourceLanguage: c.sourceLanguage ?? undefined,
+        directionVsOdds:
+          market && c.direction
+            ? isContrarian(market, c.direction)
+              ? "contrarian"
+              : "confirming"
+            : undefined,
+        qualifyMode: c.qualifyMode === true,
+        marketCategory: market.category,
+      });
+      deps.db.setChosenDirection(c.marketAddress, c.direction);
+      deps.db.updateCandidateStatus(c.id, "submitted");
+      sent++;
+      // Exit qualify mode the instant the buffer target is reached.
+      await syncQualifyMode(deps.db, deps.telegram).catch(() => undefined);
+      await deps.discord
+        ?.postSubmissionCard(pendingCard(market, c.direction, c.scores), {
+          submissionRowId: rowId,
+          urgent: false,
+        })
+        .catch(() => null);
+    } catch (e) {
+      deps.db.updateCandidateStatus(
+        c.id,
+        "submit_failed",
+        e instanceof Error ? e.message : String(e),
+      );
+    }
+  }
+  return sent;
+}

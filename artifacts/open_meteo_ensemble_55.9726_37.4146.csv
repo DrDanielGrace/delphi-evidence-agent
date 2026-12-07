@@ -1,0 +1,5 @@
+model,target_hour_utc,temperature_2m_c
+ecmwf_ifs025,2026-12-08T12:00,-0.8
+gfs_seamless,2026-12-08T12:00,-0.2
+icon_seamless,2026-12-08T12:00,-0.5
+gem_seamless,2026-12-08T12:00,-2

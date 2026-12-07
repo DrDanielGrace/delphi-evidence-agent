@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>CG Research · Hackathons</title>
+<style>
+  :root{--bg:#090B10;--card:#111622;--b:rgba(255,255,255,.08);--em:#10B981;--am:#F59E0B;--in:#6366F1;--cr:#EF4444;--tx:#E6E9F0;--mu:#8B93A7}
+  *{box-sizing:border-box;margin:0}
+  body{background:var(--bg);color:var(--tx);font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;min-height:100vh}
+  .wrap{max-width:920px;margin:0 auto;padding:56px 20px 80px}
+  h1{font-size:30px;letter-spacing:-.02em}
+  .sub{color:var(--mu);margin-top:6px;margin-bottom:36px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px}
+  .card{background:var(--card);border:1px solid var(--b);border-radius:14px;padding:20px 22px;display:flex;flex-direction:column;gap:10px;transition:border-color .2s}
+  .card:hover{border-color:rgba(255,255,255,.2)}
+  .row{display:flex;justify-content:space-between;align-items:center;gap:8px}
+  .name{font-weight:650;font-size:17px}
+  .badge{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;padding:3px 9px;border-radius:99px}
+  .live{background:rgba(16,185,129,.15);color:var(--em);border:1px solid rgba(16,185,129,.4)}
+  .planned{background:rgba(139,147,167,.12);color:var(--mu);border:1px solid var(--b)}
+  .pulse{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--em);margin-right:5px;animation:p 1.6s infinite}
+  @keyframes p{0%,100%{box-shadow:0 0 0 0 rgba(16,185,129,.5)}55%{box-shadow:0 0 0 7px rgba(16,185,129,0)}}
+  .tag{color:var(--am);font-size:12.5px;font-weight:600}
+  .desc{color:var(--mu);font-size:13.5px;flex:1}
+  .meta{display:flex;gap:16px;font-size:13px;color:var(--mu);font-variant-numeric:tabular-nums}
+  .meta b{color:var(--tx)}
+  .cta{display:inline-block;margin-top:6px;padding:9px 14px;border-radius:10px;background:linear-gradient(135deg,var(--in),#4F46E5);color:#fff;text-decoration:none;font-size:13.5px;font-weight:600;align-self:flex-start}
+  footer{margin-top:44px;color:#5b6377;font-size:12px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>CG Research</h1>
+  <p class="sub">Autonomous agent hackathons — live builds &amp; queued tracks.</p>
+  <div class="grid" id="grid">Loading…</div>
+  <footer>cg-research · hackathon.creativegrace.tech</footer>
+</div>
+<script>
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const MOCK=window.__MOCK_HACKATHONS__;
+function render(cards){
+  document.getElementById('grid').innerHTML=cards.map(c=>`
+    <div class="card">
+      <div class="row"><span class="name">${esc(c.name)}</span>
+        <span class="badge ${c.status==='Live'?'live':'planned'}">${c.status==='Live'?'<span class="pulse"></span>':''}${esc(c.status)}</span></div>
+      <div class="tag">${esc(c.tag||'')}</div>
+      <div class="desc">${esc(c.description||'')}</div>
+      <div class="meta">${c.prizePool?`<span>Prize <b>${esc(c.prizePool)}</b></span>`:''}${c.deadline?`<span>Deadline <b>${esc(c.deadline)}</b></span>`:''}</div>
+      ${c.href?`<a class="cta" href="${esc(c.href)}">${esc(c.ctaLabel || 'Open Private Dashboard →')}</a>`:''}
+    </div>`).join('');
+}
+if(MOCK)render(MOCK);else fetch('/api/hackathons').then(r=>r.json()).then(render).catch(()=>{document.getElementById('grid').textContent='Failed to load.'});
+</script>
+</body>
+</html>

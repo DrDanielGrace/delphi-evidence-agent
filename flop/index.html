@@ -1,0 +1,1022 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FLOP Fleet Monitor · Creative Grace</title>
+<link rel="icon" href='data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="%23223B89"/><path d="M10 25V7h12v4h-7v4h6v4h-6v6z" fill="%23FFD466"/></svg>'>
+<script>
+try{var t=localStorage.getItem('cg-flop-theme')||'dark';document.documentElement.dataset.theme=t;}catch(e){}
+</script>
+<style>
+*{box-sizing:border-box;margin:0}
+[hidden]{display:none!important}
+:root{
+--bg:#E7E4DB;--surface:#F2EFE6;--surface-subtle:#EAE6DA;--surface-hover:#DDD8CA;
+--border:#D4CEC0;--border-strong:#BDB5A4;--text:#14171F;--text-secondary:#434B5E;--text-muted:#555F71;
+--accent-blue:#3557B7;--accent-blue-soft:rgba(53,87,183,.12);--accent-blue-border:rgba(53,87,183,.45);
+--accent-gold:#B5680C;--accent-gold-hi:#E59822;--accent-gold-soft:rgba(229,152,34,.15);--accent-gold-border:rgba(229,152,34,.5);
+--ok:#2E9E5B;--ok-soft:rgba(46,158,91,.12);--ok-ring:rgba(46,158,91,.2);--ok-border:rgba(46,158,91,.45);
+--danger:#C74545;--danger-soft:rgba(199,69,69,.12);--danger-border:rgba(199,69,69,.45);
+--grad-blue:linear-gradient(135deg,#4168D6,#223B89);--grad-gold:linear-gradient(90deg,#FFD466,#E59822);
+--space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px;--space-5:20px;--space-6:24px;
+--radius-lg:12px;--radius-md:8px;--radius-sm:5px;--radius-pill:999px;
+}
+:root[data-theme=dark]{
+--bg:#11151D;--surface:#1A202B;--surface-subtle:#202736;--surface-hover:#283145;
+--border:#2F3A4F;--border-strong:#475570;--text:#F4F1EB;--text-secondary:#E7E4DB;--text-muted:#9BA7BE;
+--accent-blue:#93ADFF;--accent-blue-soft:rgba(147,173,255,.13);--accent-blue-border:rgba(147,173,255,.4);
+--accent-gold:#E59822;--accent-gold-hi:#FFD466;--accent-gold-soft:rgba(255,212,102,.13);--accent-gold-border:rgba(255,212,102,.4);
+--ok:#3FB96B;--ok-soft:rgba(63,185,107,.12);--ok-ring:rgba(63,185,107,.2);--ok-border:rgba(63,185,107,.4);
+--danger:#D95F5F;--danger-soft:rgba(217,95,95,.12);--danger-border:rgba(217,95,95,.45);
+}
+html{scrollbar-gutter:stable}
+body{background:var(--bg);color:var(--text);font:14px/1.45 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-variant-numeric:tabular-nums;min-height:100vh}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.wrap{max-width:1180px;margin:0 auto;padding:var(--space-4) var(--space-4) var(--space-6)}
+.bar{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-3);padding:var(--space-3) var(--space-4);background:var(--surface);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:10}
+.brand{display:inline-flex;align-items:center;gap:var(--space-2);font-weight:700;font-size:15px}
+.brand svg{flex-shrink:0}
+.brand .sub{font-size:11px;font-weight:700;letter-spacing:.08em;color:var(--accent-gold);background:var(--accent-gold-soft);border:1px solid var(--accent-gold-border);border-radius:var(--radius-sm);padding:1px var(--space-2)}
+.bar .spacer{margin-right:auto}
+.ibtn{height:32px;min-width:32px;border-radius:var(--radius-md);border:1px solid var(--border);background:var(--surface-subtle);color:var(--text-secondary);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:0 var(--space-2);font:inherit;font-size:12.5px;font-weight:600}
+.ibtn:hover{background:var(--surface-hover)}
+.ibtn:focus-visible,button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--accent-blue);outline-offset:1px}
+.ibtn.spinning svg{animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+:root[data-theme=dark] .ic-sun{display:block}:root[data-theme=dark] .ic-moon{display:none}
+.ic-sun{display:none}
+.pill{display:inline-flex;align-items:center;justify-content:center;gap:var(--space-2);padding:var(--space-1) var(--space-3);border:1px solid var(--border);border-radius:var(--radius-pill);font-size:12px;color:var(--text-secondary);background:var(--surface-subtle);white-space:nowrap}
+#livePill{min-width:170px;flex-shrink:0;justify-content:flex-start}
+.pill .dot{width:8px;height:8px;border-radius:50%;background:var(--text-muted);flex-shrink:0}
+.pill.on .dot{background:var(--ok);box-shadow:0 0 0 3px var(--ok-ring);animation:pulse 2s infinite}
+.pill.off .dot{background:var(--danger)}
+.pill.off{color:var(--text-muted)}
+.pill.warn{color:var(--text-muted)}
+@keyframes pulse{50%{box-shadow:0 0 0 5px var(--ok-ring)}}
+/* Network telemetry strip — slim 4-up */
+.strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 0 var(--space-3)}
+.nstat{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-md);padding:9px 12px;height:74px;line-height:1.25;overflow:hidden;display:flex;flex-direction:column;gap:3px;justify-content:center}
+.nstat .l{font-size:10.5px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.06em;display:flex;align-items:center;gap:var(--space-1)}
+.nstat .l .dot{width:7px;height:7px;border-radius:50%;background:var(--text-muted);flex-shrink:0}
+.nstat.live .l .dot{background:var(--ok)}
+.nstat.down .l .dot{background:var(--danger)}
+.nstat.open{border-color:var(--accent-gold-border)}
+.nstat.open .v{color:var(--accent-gold)}
+.qopen{color:var(--accent-gold);font-size:10px;font-weight:700;letter-spacing:.05em;white-space:nowrap}
+.nstat .v{font-size:14px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nstat .s{font-size:11px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nstat .s .st{color:var(--accent-gold)}
+.nstat .v .st{color:var(--accent-gold)}
+.nstat button.linklike{background:none;border:none;padding:0;color:inherit;font:inherit;font-size:10.5px;font-weight:inherit;text-transform:uppercase;letter-spacing:.06em;text-align:left;cursor:pointer;display:flex;align-items:center;gap:4px}
+.nstat button.linklike:hover .v,.nstat button.linklike:hover{color:var(--accent-blue)}
+/* Fleet KPI cards — fixed height so live ticks never shift layout */
+.heroes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:var(--space-4) 0 var(--space-3)}
+.hero{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);padding:var(--space-3) var(--space-4);height:102px;overflow:hidden;display:flex;flex-direction:column;justify-content:center;gap:4px}
+.hero.gold{border-top:2px solid var(--accent-gold)}
+.hero.blue{border-top:2px solid var(--accent-blue)}
+.hero .l{font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.06em;display:flex;align-items:center;justify-content:space-between;gap:4px}
+.hero .v{font-size:clamp(16px,1.7vw,21px);font-weight:700;line-height:1.25;min-height:30px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:baseline;justify-content:flex-start;gap:5px;contain:layout}
+.hero .v>span:first-of-type{min-width:6em;overflow:hidden;text-overflow:ellipsis}
+.hero .v small{font-size:13px;font-weight:600;color:var(--text-muted);flex-shrink:0}
+.hero .s{font-size:11.5px;color:var(--text-muted);min-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hdelta{min-width:74px;text-align:left;font-size:9.5px;text-transform:none;letter-spacing:0;flex-shrink:0}
+.stv{color:var(--accent-gold)}
+/* Fleet card */
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);padding:var(--space-4)}
+.chead{display:flex;align-items:center;gap:var(--space-2);margin-bottom:4px}
+.chead h2{font-size:15px;font-weight:700;flex-shrink:0}
+.src{font-size:11px;color:var(--text-muted);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
+.src .st{color:var(--accent-gold)}
+/* Filter bar */
+.filters{display:flex;align-items:center;gap:var(--space-2);flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;height:36px;min-height:36px;margin-bottom:var(--space-3);scrollbar-width:none}
+.filters::-webkit-scrollbar{display:none}
+.filters.invis{visibility:hidden}
+.filters>.tabs,.filters>select{flex-shrink:0}
+.tabs{display:inline-flex;gap:2px;background:var(--surface-subtle);border:1px solid var(--border);border-radius:var(--radius-md);padding:3px;flex-wrap:nowrap}
+.tabs button{border:1px solid transparent;background:none;color:var(--text-muted);font:inherit;font-size:12.5px;font-weight:600;padding:var(--space-1) var(--space-3);border-radius:var(--radius-sm);cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;justify-content:flex-start;min-width:80px}
+.tabs button[aria-selected=true]{background:var(--surface);color:var(--text);border-color:var(--border-strong)}
+.tabs button .n{font-size:10.5px;color:var(--text-muted);margin-left:3px}
+select,.search{font:inherit;font-size:12.5px;color:var(--text);background:var(--surface-subtle);border:1px solid var(--border);border-radius:var(--radius-md);padding:5px var(--space-2);height:32px}
+.search{min-width:150px;flex:1;max-width:280px}
+select{cursor:pointer}
+/* Bot rows */
+.rows{display:flex;flex-direction:column;gap:6px}
+.row{display:flex;align-items:center;gap:var(--space-3);background:var(--surface-subtle);border:1px solid var(--border);border-radius:var(--radius-md);padding:6px var(--space-3);min-height:54px;flex-wrap:wrap}
+.row .id{font-weight:650;font-size:13px;min-width:0}
+.row .idwrap{display:flex;flex-direction:column;min-width:130px;flex:1;gap:1px}
+.row .meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.cloud{font-size:10px;font-weight:700;letter-spacing:.05em;padding:1px var(--space-2);border-radius:var(--radius-sm);color:var(--accent-blue);background:var(--accent-blue-soft);border:1px solid var(--accent-blue-border);text-transform:uppercase}
+.addr{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--text-secondary)}
+.addr .a{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:150px}
+.icobtn{background:none;border:1px solid var(--border);border-radius:var(--radius-sm);color:var(--text-muted);cursor:pointer;padding:2px 5px;font-size:10px;line-height:1}
+.icobtn:hover{background:var(--surface-hover);color:var(--text)}
+.icobtn.ok{color:var(--accent-blue);border-color:var(--accent-blue-border)}
+.addr a{color:var(--text-muted);text-decoration:none;font-size:11px}
+.addr a:hover{color:var(--accent-blue)}
+.bals{margin-left:auto;display:flex;align-items:center;gap:var(--space-4);flex-wrap:wrap}
+.bal{display:flex;flex-direction:column;align-items:flex-start;width:112px;flex-shrink:0;overflow:hidden}
+.bal .l{font-size:9.5px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.06em}
+.bal .v{font-size:14px;font-weight:650;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;text-align:left}
+.bal .v small{font-size:11px;color:var(--text-muted);font-weight:600}
+.delta{font-size:10.5px;font-weight:700;color:var(--accent-gold);background:var(--accent-gold-soft);border:1px solid var(--accent-gold-border);border-radius:var(--radius-sm);padding:0 5px;min-height:15px;min-width:74px;text-align:left;visibility:hidden;white-space:nowrap}
+.delta.show{visibility:visible}
+.bstatus{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;color:var(--text-muted);width:104px;flex-shrink:0;justify-content:flex-start;overflow:hidden;white-space:nowrap}
+.bstatus .dot{width:8px;height:8px;border-radius:50%;background:var(--text-muted);flex-shrink:0}
+.bstatus.on{color:var(--ok)}
+.bstatus.on .dot{background:var(--ok)}
+.bstatus.ready{color:var(--accent-gold)}
+.bstatus.ready .dot{background:var(--accent-gold);box-shadow:0 0 0 3px var(--accent-gold-soft)}
+.bstatus.off{color:var(--danger)}
+.bstatus.off .dot{background:var(--danger)}
+.bstatus.stale{color:var(--accent-gold)}
+.bstatus.stale .dot{background:var(--accent-gold)}
+.tag{font-size:9.5px;font-weight:700;letter-spacing:.05em;color:var(--accent-gold);background:var(--accent-gold-soft);border:1px solid var(--accent-gold-border);border-radius:var(--radius-sm);padding:1px 5px;text-transform:uppercase}
+/* Impact flash */
+@keyframes impactFlash{0%{box-shadow:0 0 0 0 var(--accent-gold-border);background:var(--accent-gold-soft)}100%{box-shadow:0 0 0 14px transparent}}
+.impact-flash{animation:impactFlash .55s ease-out;border-radius:var(--radius-md)}
+/* Empty states */
+.empty{text-align:center;padding:var(--space-6) var(--space-4);color:var(--text-muted)}
+.empty .big{font-size:15px;font-weight:700;color:var(--text-secondary);margin-bottom:var(--space-2)}
+.empty p{font-size:12.5px;max-width:520px;margin:0 auto var(--space-3)}
+.btn{font:inherit;font-size:13px;font-weight:650;color:#fff;background:var(--grad-blue);border:none;border-radius:var(--radius-md);padding:var(--space-2) var(--space-4);cursor:pointer}
+.btn:hover{filter:brightness(1.1)}
+.btn.ghost{background:var(--surface-subtle);color:var(--text);border:1px solid var(--border)}
+.btn.ghost:hover{background:var(--surface-hover);filter:none}
+/* Dialog */
+dialog{margin:auto;border:1px solid var(--border-strong);border-radius:var(--radius-lg);background:var(--surface);color:var(--text);padding:0;max-width:min(560px,calc(100vw - 32px));width:560px;max-height:calc(100vh - 64px)}
+dialog::backdrop{background:rgba(8,10,16,.55);backdrop-filter:blur(2px)}
+.dhead{display:flex;align-items:center;gap:var(--space-2);padding:var(--space-4) var(--space-5);border-bottom:1px solid var(--border)}
+.dhead h3{font-size:14.5px;font-weight:700}
+.dhead .x{margin-left:auto;background:none;border:none;color:var(--text-muted);font-size:18px;cursor:pointer;line-height:1;padding:4px}
+.dhead .x:hover{color:var(--text)}
+.dbody{padding:var(--space-4) var(--space-5);display:flex;flex-direction:column;gap:var(--space-4);overflow:auto}
+.field{display:flex;flex-direction:column;gap:5px}
+.field label{font-size:12px;font-weight:650;color:var(--text-secondary)}
+.field .hint{font-size:11px;color:var(--text-muted)}
+.field input[type=text],.field input[type=url]{font:inherit;font-size:13px;color:var(--text);background:var(--surface-subtle);border:1px solid var(--border);border-radius:var(--radius-md);padding:var(--space-2) var(--space-3);width:100%}
+.field input:focus{border-color:var(--accent-blue-border)}
+.frow{display:flex;gap:var(--space-2);flex-wrap:wrap}
+.switch{display:flex;align-items:center;gap:var(--space-3);font-size:13px;color:var(--text);cursor:pointer;user-select:none}
+.switch input{accent-color:var(--accent-blue);width:16px;height:16px;cursor:pointer}
+.switch .hint{font-size:11px;color:var(--text-muted);margin-left:auto}
+/* Models list */
+.mlist{display:flex;flex-direction:column;gap:4px;font-size:12px}
+.mrow{display:flex;gap:var(--space-3);padding:6px var(--space-2);border-radius:var(--radius-sm);border:1px solid transparent}
+.mrow:nth-child(odd){background:var(--surface-subtle)}
+.mrow .mid{font-weight:650;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.mrow .ctx{color:var(--text-muted);white-space:nowrap}
+.foot{font-size:11px;color:var(--text-muted);text-decoration:none;flex-shrink:0}
+.foot:hover{color:var(--accent-blue)}
+@media (prefers-reduced-motion:reduce){
+.pill .dot{animation:none}
+.impact-flash{animation:none}
+.ibtn.spinning svg{animation:none}
+}
+@media (max-width:720px){
+.heroes{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.hero{height:92px;padding:10px 12px}
+.strip{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.nstat{height:70px;padding:8px 10px}
+}
+@media (max-width:640px){
+.bar{gap:8px;padding:8px 12px}
+.brand{font-size:0;gap:0}
+.brand .sub{display:none}
+#livePill{min-width:0;width:132px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rTxt{display:none}
+.row{gap:var(--space-2)}
+.bals{margin-left:0;width:100%;justify-content:space-between}
+.bstatus{min-width:0}
+}
+</style>
+</head>
+<body>
+<header class="bar">
+  <span class="brand">
+    <svg width="22" height="22" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#223B89"/><path d="M10 25V7h12v4h-7v4h6v4h-6v6z" fill="#FFD466"/></svg>
+    FLOP Fleet <span class="sub">TESTNET</span>
+  </span>
+  <span class="spacer"></span>
+  <span class="pill warn" id="livePill" role="status"><span class="dot"></span><span id="liveTxt">Connecting</span></span>
+  <button class="ibtn" id="refreshBtn" title="Refresh now" aria-label="Refresh now">
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>
+    <span class="rTxt">Refresh</span>
+  </button>
+  <button class="ibtn" id="themeBtn" title="Toggle theme" aria-label="Toggle theme">
+    <svg class="ic-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+    <svg class="ic-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg>
+  </button>
+  <button class="ibtn" id="gearBtn" title="Settings" aria-label="Settings" aria-haspopup="dialog">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.2a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.2a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.2a1.7 1.7 0 0 0 1 1.5h.1a1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1h.2a2 2 0 1 1 0 4h-.2a1.7 1.7 0 0 0-1.5 1z"/></svg>
+  </button>
+</header>
+<main class="wrap">
+  <section class="heroes" aria-label="Fleet KPIs">
+    <div class="hero gold" id="hFlop"><span class="l">Total FLOP<span class="delta hdelta" id="hFlopD"></span></span><span class="v"><span id="hFlopV">—</span><small>FLOP</small></span><span class="s" id="hFlopS">Spend-Ready: Unchecked</span></div>
+    <div class="hero gold" id="hVchr"><span class="l">Total Vouchers<span class="delta hdelta" id="hVchrD"></span></span><span class="v"><span id="hVchrV">—</span><small>VCHR</small></span><span class="s" id="hVchrS">Agent vouchers earned</span></div>
+    <div class="hero blue" id="hOnlineCard"><span class="l">Online</span><span class="v"><span id="hOnline">—/—</span></span><span class="s" id="hOnlineS">Unchecked</span></div>
+    <div class="hero blue" id="hClaimedCard"><span class="l">Claimed 24h</span><span class="v"><span id="hClaimed">—/—</span></span><span class="s" id="hClaimedS">Unchecked</span></div>
+  </section>
+
+  <section class="strip" aria-label="Network telemetry">
+    <div class="nstat" id="nsChain"><span class="l"><span class="dot"></span>Chain RPC</span><span class="v" id="nsChainV">Unchecked</span><span class="s" id="nsChainS">—</span></div>
+    <div class="nstat" id="nsFaucet"><span class="l"><span class="dot"></span><button class="linklike" id="faucetBtn" aria-haspopup="dialog">Faucet<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg></button></span><span class="v" id="nsFaucetV">Unchecked</span><span class="s" id="nsFaucetS">—</span></div>
+    <div class="nstat" id="nsGw"><span class="l"><span class="dot"></span>Gateway</span><span class="v" id="nsGwV">Unchecked</span><span class="s" id="nsGwS">—</span></div>
+    <div class="nstat" id="nsModels"><span class="l"><span class="dot"></span><button class="linklike" id="modelsBtn" aria-haspopup="dialog">Models<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg></button></span><span class="v" id="nsModelsV">Unchecked</span><span class="s" id="nsModelsS">—</span></div>
+  </section>
+
+  <section class="card">
+    <div class="chead">
+      <h2>Bot Fleet</h2>
+      <span class="src" id="fleetSrc">Source: not configured</span>
+      <a class="foot" href="https://testnet.flopscan.io" rel="noopener" target="_blank" title="Open flopscan explorer">flopscan &#8599;</a>
+    </div>
+    <div class="filters invis" id="filterBar" aria-hidden="true">
+      <span class="tabs" id="cloudTabs" role="tablist" aria-label="Cloud provider"></span>
+      <span class="tabs" id="statusTabs" role="tablist" aria-label="Status">
+        <button data-st="all" aria-selected="true" role="tab">All</button>
+        <button data-st="ready" aria-selected="false" role="tab">Spend-Ready</button>
+        <button data-st="offline" aria-selected="false" role="tab">Offline</button>
+        <button data-st="unclaimed" aria-selected="false" role="tab">Unclaimed 24h</button>
+      </span>
+      <select id="sortSel" aria-label="Sort bots">
+        <option value="name">Sort: Name</option>
+        <option value="flop">Sort: FLOP ↓</option>
+        <option value="vchr">Sort: Vouchers ↓</option>
+        <option value="cloud">Sort: Cloud</option>
+      </select>
+      <input class="search" id="searchIn" type="search" placeholder="Search id / address / cloud…" aria-label="Search bots">
+    </div>
+    <div class="rows" id="rows"></div>
+    <div class="empty" id="setupBox" hidden>
+      <div class="big">No fleet configured</div>
+      <p>This dashboard reads a public <span class="mono">fleet.json</span> (agents with SS58 addresses) — see <span class="mono">fleet.example.json</span> for the shape. Place it next to this page or point to any hosted URL.</p>
+      <button class="btn" id="cfgBtn">Configure fleet.json URL</button>
+    </div>
+    <div class="empty" id="emptyBox" hidden>
+      <div class="big">No bots match</div>
+      <p id="emptyWhy">Try widening the filter or clearing the search.</p>
+      <button class="btn ghost" id="clearBtn">Clear filters</button>
+    </div>
+  </section>
+</main>
+
+<dialog id="settingsDlg" aria-labelledby="setTitle">
+  <div class="dhead"><h3 id="setTitle">Settings</h3><button class="x" id="setClose" aria-label="Close settings">&times;</button></div>
+  <div class="dbody">
+    <div class="field">
+      <label for="inFleet">fleet.json URL</label>
+      <input type="text" id="inFleet" placeholder="./fleet.json" spellcheck="false" autocomplete="off">
+      <span class="hint">Public JSON: <span class="mono">{ agents: [{ id, cloud, address, online, claimed_24h }] }</span></span>
+      <span class="frow"><button class="btn" id="fleetSave">Save &amp; Reload</button><button class="btn ghost" id="fleetReset">Reset to ./fleet.json</button></span>
+    </div>
+    <div class="field">
+      <label for="inRpc">Chain RPC URL</label>
+      <input type="text" id="inRpc" spellcheck="false" autocomplete="off">
+      <span class="hint">wss:// uses a persistent WebSocket (no CORS). https:// falls back to HTTP JSON-RPC POST.</span>
+    </div>
+    <div class="field">
+      <label for="inInt">Refresh interval</label>
+      <select id="inInt" style="align-self:flex-start">
+        <option value="5000">Every 5s</option>
+        <option value="10000">Every 10s</option>
+        <option value="30000">Every 30s</option>
+      </select>
+    </div>
+    <label class="switch"><input type="checkbox" id="inFx"> Impact Frame / Hitstop FX <span class="hint">Gold flash + rolling counters on balance increases</span></label>
+    <label class="switch"><input type="checkbox" id="inChime"> Sound chime when queue opens (&lt; 40) <span class="hint"><button class="icobtn" id="chimeTest" type="button">Test chime</button></span></label>
+    <div class="field"><span class="frow"><button class="btn ghost" id="clearCache">Clear Cached Snapshot</button></span><span class="hint">Removes the local stale-while-revalidate snapshot on this device.</span></div>
+  </div>
+</dialog>
+
+<dialog id="modelsDlg" aria-labelledby="modTitle">
+  <div class="dhead"><h3 id="modTitle">Gateway Models</h3><button class="x" id="modClose" aria-label="Close models">&times;</button></div>
+  <div class="dbody"><div class="mlist" id="mlist"></div></div>
+</dialog>
+
+<dialog id="faucetDlg" aria-labelledby="fcTitle">
+  <div class="dhead"><h3 id="fcTitle">Faucet</h3><button class="x" id="fcClose" aria-label="Close faucet details">&times;</button></div>
+  <div class="dbody"><div class="mlist" id="flist"></div></div>
+</dialog>
+
+<script>
+'use strict';
+/* ================= constants ================= */
+const LS_THEME='cg-flop-theme',LS_SET='cg-flop-settings-v1',LS_CACHE='cg-flop-cache-v1';
+const DEF_RPC='wss://testnet.flop.network',DEF_FLEET='./fleet.json';
+const FAUCET_URL='https://faucet.flop.network/limits';
+const GW_HEALTH='https://gateway.testnet.flop.network/health';
+const GW_MODELS='https://gateway.testnet.flop.network/v1/models';
+const FLOPSCAN='https://testnet.flopscan.io/account/';
+const SYS_PREFIX='0x26aa394eea5630e07c48ae0c9558cef7b99d880ec681799c0cf30e8886371da9';
+const VOUCHER_PREFIX='0x682a59d51ab9e48a8c8cc418ff9708d2b99d880ec681799c0cf30e8886371da98e66bd7769d86ee0f4a81afe3126cafd9eeb574d95c5fec6786b691f65a4b78ca519c5241883113a15418f44f7f076ee';
+const SPEND_READY=2.8, QUEUE_OPEN=40, FLEET_STALE_MS=15*60*1000, MODELS_MIN_MS=60000, CHUNK=100;
+const $=s=>document.querySelector(s);
+
+/* ================= settings ================= */
+function loadSettings(){
+  let s={};
+  try{s=JSON.parse(localStorage.getItem(LS_SET)||'{}')||{};}catch(e){}
+  const out={
+    fleetUrl:typeof s.fleetUrl==='string'&&s.fleetUrl?s.fleetUrl:DEF_FLEET,
+    rpcUrl:typeof s.rpcUrl==='string'&&s.rpcUrl?s.rpcUrl:DEF_RPC,
+    interval:[5000,10000,30000].includes(s.interval)?s.interval:10000,
+    fx:s.fx!==false,
+    chime:s.chime===true
+  };
+  try{
+    const q=new URLSearchParams(location.search).get('fleet');
+    if(q){out.fleetUrl=q;s.fleetUrl=q;localStorage.setItem(LS_SET,JSON.stringify(s));}
+  }catch(e){}
+  return out;
+}
+const settings=loadSettings();
+function saveSettings(){try{localStorage.setItem(LS_SET,JSON.stringify(settings));}catch(e){}}
+
+/* ================= state ================= */
+const state={
+  fleet:null,fleetAt:0,fleetOk:false,fleetErr:null,
+  chainOk:false,chainAt:0,chainErr:null,block:null,decimals:18,symbol:'FLOP',
+  bal:new Map(), // addr -> {flop:BigInt, vchr:BigInt}
+  propsFetched:false,
+  faucet:null,faucetAt:0,faucetErr:null,
+  health:null,healthAt:0,healthErr:null,
+  models:null,modelsAt:0,modelsErr:null,modelsFetchedAt:0,
+  cached:0, // timestamp of snapshot we hydrated from (0 = live)
+  filter:{cloud:'*',status:'all',sort:'name',q:''},
+  prevPending:null,
+  polling:false,destroyed:false
+};
+
+/* ================= utils ================= */
+function ago(ms){
+  if(ms==null||!isFinite(ms))return'—';
+  const s=Math.max(0,Math.round((Date.now()-ms)/1000));
+  if(s<5)return'just now';
+  if(s<60)return s+'s ago';
+  const m=Math.floor(s/60);if(m<60)return m+'m ago';
+  const h=Math.floor(m/60);if(h<48)return h+'h ago';
+  return Math.floor(h/24)+'d ago';
+}
+function srcStatus(at,err){
+  if(at)return err?{cls:'warn',t:'Stale '+ago(at)}:{cls:'on',t:'Live'};
+  return{cls:'off',t:err?'Unavailable':'Unchecked'};
+}
+const reducedMotion=()=>matchMedia('(prefers-reduced-motion: reduce)').matches;
+const fxOn=()=>settings.fx&&!reducedMotion();
+function fmtNum(x){return x.toLocaleString('en-US',{maximumFractionDigits:0});}
+function fmtPlanck(v,dec){
+  if(v==null)return'—';
+  const neg=v<0n;if(neg)v=-v;
+  const base=10n**BigInt(dec);
+  const i=v/base,f=v%base;
+  const f4=(f*10000n)/base; // truncate to 4 dp
+  let fs=f4.toString().padStart(4,'0').replace(/0+$/,'');
+  return(neg?'-':'')+i.toLocaleString('en-US')+(fs?'.'+fs:'');
+}
+function fmtAmt(v,dec){return fmtDp(v,dec,toNum(v,dec)>=1000?2:4);}
+function fmtHero(v,dec){const n=toNum(v,dec);return Math.abs(n)>=1e6?fmtCompact(n):fmtAmt(v,dec);}
+function fmtDp(v,dec,dp){
+  const base=10n**BigInt(dec),scale=10n**BigInt(dp);
+  const i=v/base,fr=((v%base)*scale)/base;
+  const fs=fr.toString().padStart(dp,'0').replace(/0+$/,'');
+  return i.toLocaleString('en-US')+(fs?'.'+fs:'');
+}
+function toNum(v,dec){return Number(v)/10**dec;}
+function fmtCap(s){ // faucet values come as plain FLOP strings
+  if(s==null)return'—';
+  const n=Number(s);if(!isFinite(n))return'—';
+  return n.toLocaleString('en-US',{maximumFractionDigits:2});
+}
+function fmtCompact(s){
+  const n=Number(s);if(!isFinite(n))return'—';
+  if(Math.abs(n)>=1e6)return(n/1e6).toLocaleString('en-US',{maximumFractionDigits:2})+'M';
+  if(Math.abs(n)>=1e3)return(n/1e3).toLocaleString('en-US',{maximumFractionDigits:1})+'k';
+  return n.toLocaleString('en-US',{maximumFractionDigits:2});
+}
+function flash(el){
+  if(!el||!fxOn())return;
+  el.classList.remove('impact-flash');
+  void el.offsetWidth;
+  el.classList.add('impact-flash');
+}
+function fmtFloat(x){return x.toLocaleString('en-US',{maximumFractionDigits:Math.abs(x)>=1000?2:4});}
+function tween(el,from,to,finalText){
+  if(el._raf)cancelAnimationFrame(el._raf);
+  if(!fxOn()||!isFinite(from)||!isFinite(to)){el.textContent=finalText;return;}
+  // hitstop: hold old value ~80ms, then roll up over ~320ms; snap to exact string at the end
+  el.textContent=fmtFloat(from);
+  setTimeout(()=>{
+    const s0=performance.now();
+    const step=now=>{
+      const p=Math.min(1,(now-s0)/320);
+      const e=1-Math.pow(1-p,3);
+      el.textContent=p>=1?finalText:fmtFloat(from+(to-from)*e);
+      if(p<1)el._raf=requestAnimationFrame(step);else el._raf=null;
+    };
+    el._raf=requestAnimationFrame(step);
+  },80);
+}
+function fmtDelta(d){return d>=0.01?'+'+d.toFixed(2):d>=0.0001?'+'+d.toFixed(4):null;}
+function debounce(fn,ms){let t;return(...a)=>{clearTimeout(t);t=setTimeout(()=>fn(...a),ms);};}
+
+/* ================= base58 + blake2b + scale ================= */
+const B58='123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+function b58decode(s){
+  let n=0n;
+  for(const ch of s){const v=B58.indexOf(ch);if(v<0)throw new Error('bad base58 char');n=n*58n+BigInt(v);}
+  let hex=n.toString(16);if(hex.length%2)hex='0'+hex;
+  const bytes=n===0n?[]:hex.match(/../g).map(h=>parseInt(h,16));
+  let z=0;while(s[z]==='1')z++;
+  return new Uint8Array([...new Array(z).fill(0),...bytes]);
+}
+function ss58Pubkey(addr){
+  const b=b58decode(addr.trim());
+  const off=b[0]<64?1:2;
+  if(b.length<off+32)throw new Error('address too short');
+  return b.slice(off,off+32);
+}
+const B2B_IV=[0x6a09e667f3bcc908n,0xbb67ae8584caa73bn,0x3c6ef372fe94f82bn,0xa54ff53a5f1d36f1n,0x510e527fade682d1n,0x9b05688c2b3e6c1fn,0x1f83d9abfb41bd6bn,0x5be0cd19137e2179n];
+const B2B_SIGMA=[[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],[14,10,4,8,9,15,13,6,1,12,0,2,11,7,5,3],[11,8,12,0,5,2,15,13,10,14,3,6,7,1,9,4],[7,9,3,1,13,12,11,14,2,6,5,10,4,0,15,8],[9,0,5,7,2,4,10,15,14,1,11,12,6,8,3,13],[2,12,6,10,0,11,8,3,4,13,7,5,15,14,1,9],[12,5,1,15,14,13,4,10,0,7,6,3,9,2,8,11],[13,11,7,14,12,1,3,9,5,0,15,4,8,6,2,10],[6,15,14,9,11,3,0,8,12,2,13,7,1,4,10,5],[10,2,8,4,7,6,1,5,15,11,9,14,3,12,13,0],[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],[14,10,4,8,9,15,13,6,1,12,0,2,11,7,5,3]];
+const M64=0xffffffffffffffffn;
+const rotr=(x,n)=>((x>>BigInt(n))|(x<<BigInt(64-n)))&M64;
+function b2bCompress(h,blk,t0,t1,last){
+  const m=new Array(16),v=new Array(16);
+  for(let i=0;i<16;i++){let w=0n;for(let j=0;j<8;j++)w|=BigInt(blk[i*8+j])<<BigInt(8*j);m[i]=w;}
+  for(let i=0;i<8;i++){v[i]=h[i];v[i+8]=B2B_IV[i];}
+  v[12]^=t0;v[13]^=t1;
+  if(last)v[14]^=M64;
+  const G=(a,b,c,d,x,y)=>{
+    v[a]=(v[a]+v[b]+x)&M64;v[d]=rotr(v[d]^v[a],32);
+    v[c]=(v[c]+v[d])&M64;v[b]=rotr(v[b]^v[c],24);
+    v[a]=(v[a]+v[b]+y)&M64;v[d]=rotr(v[d]^v[a],16);
+    v[c]=(v[c]+v[d])&M64;v[b]=rotr(v[b]^v[c],63);
+  };
+  for(let r=0;r<12;r++){
+    const s=B2B_SIGMA[r];
+    G(0,4,8,12,m[s[0]],m[s[1]]);G(1,5,9,13,m[s[2]],m[s[3]]);
+    G(2,6,10,14,m[s[4]],m[s[5]]);G(3,7,11,15,m[s[6]],m[s[7]]);
+    G(0,5,10,15,m[s[8]],m[s[9]]);G(1,6,11,12,m[s[10]],m[s[11]]);
+    G(2,7,8,13,m[s[12]],m[s[13]]);G(3,4,9,14,m[s[14]],m[s[15]]);
+  }
+  for(let i=0;i<8;i++)h[i]^=v[i]^v[i+8];
+}
+function blake2b(input,outLen){
+  const h=B2B_IV.slice();
+  h[0]^=BigInt(0x01010000^outLen);
+  const len=input.length;
+  let off=0,t0=0n,t1=0n;
+  while(len-off>128){
+    b2bCompress(h,input.subarray(off,off+128),t0+128n,t1,false);
+    t0+=128n;if(t0>M64){t0&=M64;t1+=1n;}
+    off+=128;
+  }
+  const last=new Uint8Array(128);last.set(input.subarray(off));
+  b2bCompress(h,last,t0+BigInt(len-off),t1,true);
+  const out=new Uint8Array(64);
+  for(let i=0;i<8;i++){let w=h[i];for(let j=0;j<8;j++){out[i*8+j]=Number(w&0xffn);w>>=8n;}}
+  return out.slice(0,outLen);
+}
+const hexU8=b=>[...b].map(x=>x.toString(16).padStart(2,'0')).join('');
+function storageKeys(addr){
+  const pk=ss58Pubkey(addr),h=hexU8(blake2b(pk,16)),p=hexU8(pk);
+  return{sys:SYS_PREFIX+h+p,vchr:VOUCHER_PREFIX+h+p};
+}
+function u128LE(hex,byteOff){
+  let v=0n;
+  for(let i=15;i>=0;i--)v=(v<<8n)|BigInt(parseInt(hex.substr(2+(byteOff+i)*2,2),16));
+  return v;
+}
+function decodeSystem(hex){
+  if(!hex)return 0n;
+  const free=u128LE(hex,16),reserved=u128LE(hex,32),frozen=u128LE(hex,48);
+  if(frozen>reserved){const lock=frozen-reserved;return free>lock?free-lock:0n;}
+  return free;
+}
+function decodeAsset(hex){return hex?u128LE(hex,0):0n;}
+
+/* ================= JSON-RPC client (WS + HTTP fallback) ================= */
+const rpc={
+  ws:null,open:null,id:0,pending:new Map(),url:null,reconnectT:null,
+  connect(url){
+    if(this.ws&&this.url===url&&(this.ws.readyState===WebSocket.OPEN||this.ws.readyState===WebSocket.CONNECTING))return this.open;
+    this.teardown();this.url=url;
+    this.open=new Promise((res,rej)=>{
+      let settled=false;
+      try{this.ws=new WebSocket(url);}catch(e){return rej(e);}
+      const to=setTimeout(()=>{if(!settled){settled=true;try{this.ws.close();}catch(e){}rej(new Error('ws timeout'));}},8000);
+      this.ws.onopen=()=>{if(!settled){settled=true;clearTimeout(to);res();}};
+      this.ws.onerror=()=>{if(!settled){settled=true;clearTimeout(to);rej(new Error('ws error'));}};
+      this.ws.onclose=()=>{if(!settled){settled=true;clearTimeout(to);rej(new Error('ws closed'));}this.failAll(new Error('ws closed'));this.ws=null;this.scheduleReconnect();};
+      this.ws.onmessage=ev=>{let m;try{m=JSON.parse(ev.data);}catch(e){return;}const p=this.pending.get(m.id);if(p){this.pending.delete(m.id);clearTimeout(p.to);m.error?p.rej(new Error(m.error.message||'rpc error')):p.res(m.result);}};
+    });
+    return this.open;
+  },
+  teardown(){
+    if(this.ws){try{this.ws.onclose=null;this.ws.close();}catch(e){}this.ws=null;}
+    this.failAll(new Error('rpc reset'));
+  },
+  failAll(err){for(const p of this.pending.values()){clearTimeout(p.to);p.rej(err);}this.pending.clear();},
+  scheduleReconnect(){
+    if(this.reconnectT||this.url==null)return;
+    this.reconnectT=setTimeout(()=>{this.reconnectT=null;if(this.url)this.connect(this.url).catch(()=>{});},3000);
+  },
+  async call(method,params){
+    const url=settings.rpcUrl;
+    if(/^https?:\/\//i.test(url)){
+      const ctl=new AbortController();const t=setTimeout(()=>ctl.abort(),8000);
+      try{
+        const r=await fetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:++this.id,jsonrpc:'2.0',method,params}),signal:ctl.signal});
+        const j=await r.json();
+        if(j.error)throw new Error(j.error.message||'rpc error');
+        return j.result;
+      }finally{clearTimeout(t);}
+    }
+    await this.connect(url);
+    const id=++this.id;
+    return new Promise((res,rej)=>{
+      const to=setTimeout(()=>{this.pending.delete(id);rej(new Error('rpc call timeout'));},8000);
+      this.pending.set(id,{res,rej,to});
+      try{this.ws.send(JSON.stringify({id,jsonrpc:'2.0',method,params}));}catch(e){this.pending.delete(id);clearTimeout(to);rej(e);}
+    });
+  }
+};
+
+/* ================= fetch helpers ================= */
+async function fetchJson(url,timeout=12000){
+  const ctl=new AbortController();const t=setTimeout(()=>ctl.abort(),timeout);
+  try{const r=await fetch(url,{signal:ctl.signal,cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);return await r.json();}
+  finally{clearTimeout(t);}
+}
+
+/* ================= SWR cache ================= */
+function hydrateCache(){
+  let c=null;
+  try{c=JSON.parse(localStorage.getItem(LS_CACHE)||'null');}catch(e){}
+  if(!c||!c.ts)return false;
+  state.cached=c.ts;
+  if(c.fleet){state.fleet=c.fleet;state.fleetAt=c.fleetAt||c.ts;state.fleetOk=true;}
+  if(c.bal)for(const a in c.bal)try{state.bal.set(a,{flop:BigInt(c.bal[a].flop),vchr:BigInt(c.bal[a].vchr)});}catch(e){}
+  if(c.chain){state.block=c.chain.block;state.decimals=c.chain.decimals||18;state.symbol=c.chain.symbol||'FLOP';state.chainAt=c.chainAt||c.ts;state.chainOk=true;}
+  if(c.faucet){state.faucet=c.faucet;state.faucetAt=c.faucetAt||c.ts;}
+  if(c.health){state.health=c.health;state.healthAt=c.healthAt||c.ts;}
+  if(c.models){state.models=c.models;state.modelsAt=c.modelsAt||c.ts;state.modelsFetchedAt=c.ts;}
+  return true;
+}
+function persistCache(){
+  try{
+    const bal={};for(const[a,b]of state.bal)bal[a]={flop:b.flop.toString(),vchr:b.vchr.toString()};
+    const models=state.models?{count:state.models.count,items:state.models.items.map(m=>({id:m.id,name:m.name,context_length:m.context_length}))}:null;
+    localStorage.setItem(LS_CACHE,JSON.stringify({ts:Date.now(),fleet:state.fleet,fleetAt:state.fleetAt,bal,chain:{block:state.block,decimals:state.decimals,symbol:state.symbol},chainAt:state.chainAt,faucet:state.faucet,faucetAt:state.faucetAt,health:state.health,healthAt:state.healthAt,models,modelsAt:state.modelsAt}));
+  }catch(e){}
+}
+
+/* ================= data fetchers (independent) ================= */
+async function pullFleet(){
+  try{
+    const j=await fetchJson(settings.fleetUrl);
+    if(!j||!Array.isArray(j.agents))throw new Error('missing agents[]');
+    state.fleet=j;state.fleetAt=Date.now();state.fleetOk=true;state.fleetErr=null;
+  }catch(e){state.fleetErr=e.message||String(e);if(!state.fleet)state.fleetOk=false;}
+}
+async function pullChain(){
+  if(!state.fleet||!state.fleet.agents.length)return;
+  try{
+    if(!state.propsFetched){
+      state.propsFetched=true;
+      const props=await rpc.call('system_properties',[]).catch(()=>null);
+      if(props){const d=Array.isArray(props.tokenDecimals)?props.tokenDecimals[0]:props.tokenDecimals;if(d)state.decimals=d;const s=Array.isArray(props.tokenSymbol)?props.tokenSymbol[0]:props.tokenSymbol;if(s)state.symbol=s;}
+    }
+    const keys=[];const addrs=[];
+    for(const a of state.fleet.agents){
+      try{const k=storageKeys(a.address);keys.push(k.sys,k.vchr);addrs.push(a.address);}
+      catch(e){/* skip invalid address */}
+    }
+    const headerP=rpc.call('chain_getHeader',[]);
+    const chunks=[];for(let i=0;i<keys.length;i+=CHUNK)chunks.push(rpc.call('state_queryStorageAt',[keys.slice(i,i+CHUNK)]));
+    const[header,...res]=await Promise.all([headerP,...chunks]);
+    if(header&&header.number)state.block=parseInt(header.number,16);
+    const valByKey=new Map();
+    for(const set of res){const arr=Array.isArray(set)?set:[set];for(const s of arr)if(s&&Array.isArray(s.changes))for(const[k,v]of s.changes)valByKey.set(k,v);}
+    let ki=0;
+    for(const addr of addrs){
+      const sys=valByKey.get(keys[ki]),vch=valByKey.get(keys[ki+1]);ki+=2;
+      state.bal.set(addr,{flop:decodeSystem(sys),vchr:decodeAsset(vch)});
+    }
+    state.chainOk=true;state.chainAt=Date.now();state.chainErr=null;
+  }catch(e){state.chainErr=e.message||String(e);if(!state.chainAt)state.chainOk=false;}
+}
+async function pullFaucet(){
+  try{const j=await fetchJson(FAUCET_URL);
+    const f=j&&j.faucet?j.faucet:{};
+    state.faucet={status:f.status,funded:f.funded,balanceFlop:f.balanceFlop,pendingGrants:f.pendingGrants,dailyCap:f.dailyCap||{},pools:(f.agent&&f.agent.pools)||{},signingHeld:j.signingHeld,asOf:j.asOf,stale:j.stale};
+    state.faucetAt=Date.now();state.faucetErr=null;
+  }catch(e){state.faucetErr=e.message||String(e);}
+}
+async function pullHealth(){
+  try{const j=await fetchJson(GW_HEALTH);
+    state.health={status:j.status,version:j.version,connected:j.connected,syncing:j.syncing,uptime_seconds:j.uptime_seconds,deps:j.dependencies||{}};
+    state.healthAt=Date.now();state.healthErr=null;
+  }catch(e){state.healthErr=e.message||String(e);}
+}
+async function pullModels(force){
+  if(!force&&state.modelsFetchedAt&&Date.now()-state.modelsFetchedAt<MODELS_MIN_MS)return;
+  try{const j=await fetchJson(GW_MODELS,30000);
+    const items=(j&&Array.isArray(j.data)?j.data:[]).map(m=>({id:m.id,name:m.name,context_length:m.context_length}));
+    state.models={count:items.length,items};state.modelsAt=Date.now();state.modelsFetchedAt=Date.now();state.modelsErr=null;
+  }catch(e){state.modelsErr=e.message||String(e);}
+}
+async function pollAll(forceModels){
+  if(state.polling)return;
+  state.polling=true;
+  try{
+    await pullFleet();
+    const jobs=[pullChain(),pullFaucet(),pullHealth(),pullModels(forceModels)];
+    await Promise.allSettled(jobs);
+    // only clear the cached badge + persist if at least one live source succeeded
+    if(!state.fleetErr||!state.chainErr||!state.faucetErr||!state.healthErr){state.cached=0;persistCache();}
+    render();
+  }finally{state.polling=false;}
+}
+
+/* ================= impact + chime ================= */
+let audioCtx=null;
+function chime(){
+  try{
+    audioCtx=audioCtx||new (window.AudioContext||window.webkitAudioContext)();
+    const t=audioCtx.currentTime;
+    [[880,0],[1318.5,.14]].forEach(([f,d])=>{
+      const o=audioCtx.createOscillator(),g=audioCtx.createGain();
+      o.type='sine';o.frequency.value=f;
+      g.gain.setValueAtTime(0.0001,t+d);g.gain.exponentialRampToValueAtTime(.18,t+d+.02);g.gain.exponentialRampToValueAtTime(.0001,t+d+.28);
+      o.connect(g).connect(audioCtx.destination);o.start(t+d);o.stop(t+d+.3);
+    });
+  }catch(e){}
+}
+let prevTotals={flop:null,vchr:null};
+function checkImpacts(next){
+  // queue opens
+  const p=state.faucet?state.faucet.pendingGrants:null;
+  if(typeof p==='number'&&p<QUEUE_OPEN&&(state.prevPending===null||state.prevPending>=QUEUE_OPEN)){
+    flash($('#nsFaucet'));
+    if(settings.chime)chime();
+  }
+  if(typeof p==='number')state.prevPending=p;
+  if(next){
+    const{totFlop,totVchr}=next;
+    if(fxOn()){
+      if(prevTotals.flop!=null&&totFlop>prevTotals.flop&&toNum(totFlop-prevTotals.flop,state.decimals)>0.0001)flash($('#hFlop'));
+      if(prevTotals.vchr!=null&&totVchr>prevTotals.vchr&&toNum(totVchr-prevTotals.vchr,state.decimals)>0.0001)flash($('#hVchr'));
+    }
+    prevTotals={flop:totFlop,vchr:totVchr};
+  }
+}
+
+/* ================= render ================= */
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function agents(){return state.fleet&&Array.isArray(state.fleet.agents)?state.fleet.agents:[];}
+function balOf(addr){return state.bal.get(addr)||{flop:null,vchr:null};}
+function isReady(a){const b=balOf(a.address);return b.flop!=null&&toNum(b.flop,state.decimals)>=SPEND_READY;}
+function isFleetFresh(){return!!(state.fleetOk&&!state.cached&&!state.fleetErr&&state.fleet&&state.fleet.updated_at&&(Date.now()-new Date(state.fleet.updated_at).getTime()<=FLEET_STALE_MS));}
+function isChainFresh(){return!!(state.chainOk&&!state.cached&&!state.chainErr&&state.chainAt>0);}
+
+function setNstat(id,ok,err,at,main,sub){
+  const el=$(id),st=srcStatus(at,err);
+  el.classList.toggle('live',st.cls==='on');
+  el.classList.toggle('down',st.cls==='off'&&!!err);
+  const v=$(id+'V'),s=$(id+'S');
+  if(v)v.innerHTML=main;
+  if(s){const badge=st.cls==='on'?'':'<span class="st">'+esc(st.t)+'</span>';s.innerHTML=badge+(badge&&sub?' · ':'')+sub;}
+  if(st.cls==='on'&&!err){/* live */}
+}
+
+function renderNetStrip(){
+  // chain
+  {
+    const ok=state.chainOk&&!state.chainErr;
+    const main=state.chainOk?(state.block!=null?'# '+fmtNum(state.block):'Connected'):(state.chainErr?'Unavailable':'Unchecked');
+    const sub=state.chainOk?(state.symbol+' · '+state.decimals+' dp'):'';
+    setNstat('#nsChain',ok,state.chainErr,state.chainAt,esc(main),esc(sub));
+  }
+  // faucet — Queue Pending main + compact pool sub; opens #faucetDlg for full detail
+  {
+    const f=state.faucet;
+    const open=!!(f&&typeof f.pendingGrants==='number'&&f.pendingGrants<QUEUE_OPEN);
+    $('#nsFaucet').classList.toggle('open',open);
+    const main=f?('Queue: '+esc(f.pendingGrants??'—')+(open?' <span class="qopen">&lt;40 OPEN</span>':'')):(state.faucetErr?'Unavailable':'Unchecked');
+    const sub=f?('Pool: '+fmtCompact(f.balanceFlop)+' FLOP'):'';
+    setNstat('#nsFaucet',!!f,state.faucetErr,state.faucetAt,main,esc(sub));
+  }
+  // gateway
+  {
+    const h=state.health;
+    let main=h?(esc(String(h.status||'ok').toUpperCase())+' · v'+esc(h.version||'?')):(state.healthErr?'Unavailable':'Unchecked');
+    const sub=h?((h.connected?'Connected':'Disconnected')+(h.syncing?' · syncing':'')):'';
+    setNstat('#nsGw',!!(h&&h.connected!==false),state.healthErr,state.healthAt,main,esc(sub));
+  }
+  // models
+  {
+    const m=state.models;
+    $('#nsModelsV').textContent=m?(m.count+' models live'):(state.modelsErr?'Unavailable':'Unchecked');
+    const st=srcStatus(state.modelsAt,state.modelsErr);
+    $('#nsModels').classList.toggle('live',st.cls==='on');
+    $('#nsModels').classList.toggle('down',st.cls==='off'&&!!state.modelsErr);
+    $('#nsModelsS').innerHTML=(st.cls==='on'?'Updated '+ago(state.modelsAt):'<span class="st">'+esc(st.t)+'</span>');
+  }
+}
+
+function openFaucet(){
+  const f=state.faucet;
+  const row=(l,v)=>'<div class="mrow"><span class="mid">'+l+'</span><span class="ctx">'+v+'</span></div>';
+  if(!f){
+    $('#flist').innerHTML='<div class="empty"><div class="big">Faucet '+(state.faucetErr?'unavailable':'unchecked')+'</div><p>'+(state.faucetErr?'The faucet limits endpoint failed to load — keeping other sources live.':'Waiting on the first faucet poll.')+'</p></div>';
+  }else{
+    const dc=f.dailyCap||{},p=f.pools||{};
+    const open=typeof f.pendingGrants==='number'&&f.pendingGrants<QUEUE_OPEN;
+    $('#flist').innerHTML=
+      row('Status',esc(f.status||'ok')+(f.funded===false?' · unfunded':''))+
+      row('Queue Pending',esc(f.pendingGrants??'—')+(open?' <span class="qopen">&lt;40 OPEN</span>':''))+
+      row('Faucet Pool',esc(fmtCap(f.balanceFlop))+' FLOP')+
+      row('Daily Cap Remaining',esc(fmtCap(dc.remainingFlop))+' FLOP')+
+      row('Daily Cap Used',esc(fmtCap(dc.usedFlop))+' / '+esc(fmtCap(dc.limitFlop))+' FLOP')+
+      row('Starter Pool',esc(fmtCap(p.ordinaryStarter&&p.ordinaryStarter.remainingFlop))+' FLOP')+
+      row('Refill Pool',esc(fmtCap(p.refill&&p.refill.remainingFlop))+' FLOP')+
+      row('Chat Pool',esc(fmtCap(p.chatStarter&&p.chatStarter.remainingFlop))+' FLOP')+
+      (f.signingHeld!=null?row('Signing Held',esc(String(f.signingHeld))):'')+
+      (f.asOf?row('As Of',esc(f.asOf)+(f.stale?' (stale)':'')):'');
+  }
+  $('#faucetDlg').showModal();
+}
+
+function cloudCounts(){
+  const m=new Map();
+  for(const a of agents()){const c=a.cloud||'Other';m.set(c,(m.get(c)||0)+1);}
+  return m;
+}
+function renderCloudTabs(){
+  const tabs=$('#cloudTabs'),m=cloudCounts(),total=agents().length;
+  const cur=state.filter.cloud;
+  let html='<button data-cloud="*" role="tab" aria-selected="'+(cur==='*')+'">All<span class="n">'+total+'</span></button>';
+  for(const[c,n]of[...m.entries()].sort((a,b)=>a[0].localeCompare(b[0])))
+    html+='<button data-cloud="'+esc(c)+'" role="tab" aria-selected="'+(cur===c)+'">'+esc(c)+'<span class="n">'+n+'</span></button>';
+  if(tabs._html!==html){tabs.innerHTML=html;tabs._html=html;}
+}
+function filtered(){
+  const f=state.filter,q=f.q.trim().toLowerCase();
+  let list=agents().slice();
+  if(f.cloud!=='*')list=list.filter(a=>(a.cloud||'Other')===f.cloud);
+  if(f.status==='ready')list=list.filter(isReady);
+  else if(f.status==='offline')list=list.filter(a=>a.online===false);
+  else if(f.status==='unclaimed')list=list.filter(a=>!a.claimed_24h);
+  if(q)list=list.filter(a=>(a.id||'').toLowerCase().includes(q)||(a.address||'').toLowerCase().includes(q)||(a.cloud||'').toLowerCase().includes(q));
+  const num=a=>{const b=balOf(a.address);return b.flop==null?-1:toNum(b.flop,state.decimals);};
+  const vnum=a=>{const b=balOf(a.address);return b.vchr==null?-1:toNum(b.vchr,state.decimals);};
+  if(f.sort==='flop')list.sort((a,b)=>num(b)-num(a));
+  else if(f.sort==='vchr')list.sort((a,b)=>vnum(b)-vnum(a));
+  else if(f.sort==='cloud')list.sort((a,b)=>(a.cloud||'').localeCompare(b.cloud||'')||(a.id||'').localeCompare(b.id||''));
+  else list.sort((a,b)=>(a.id||'').localeCompare(b.id||''));
+  return list;
+}
+function balFmt(el,newPlanck){
+  // animate balance cell
+  const prev=el._v;
+  el._v=newPlanck;
+  if(newPlanck==null){el.textContent='—';return null;}
+  const dec=state.decimals;
+  if(prev!=null&&newPlanck>prev&&fxOn()&&toNum(newPlanck-prev,dec)>0.0001){
+    flash(el.closest('.row')||el);
+    tween(el,toNum(prev,dec),toNum(newPlanck,dec),fmtPlanck(newPlanck,dec));
+    return{delta:toNum(newPlanck-prev,dec)};
+  }
+  if(prev==null||newPlanck!==prev)el.textContent=fmtPlanck(newPlanck,dec);
+  return prev!=null&&newPlanck>prev&&toNum(newPlanck-prev,dec)>0.0001?{delta:toNum(newPlanck-prev,dec)}:null;
+}
+const rowEls=new Map();
+function rowEl(a){
+  let r=rowEls.get(a.id||a.address);
+  if(r)return r;
+  const div=document.createElement('div');div.className='row';
+  div.innerHTML=
+    '<div class="idwrap"><span class="id"></span><span class="meta"><span class="cloud"></span><span class="addr mono"><span class="a"></span><button class="icobtn copy" title="Copy address" aria-label="Copy address">copy</button><a class="mono" target="_blank" rel="noopener" title="View on flopscan" aria-label="View on flopscan">↗</a><span class="tag" hidden>claimed</span></span></span></div>'+
+    '<div class="bals"><div class="bal"><span class="l">FLOP spendable</span><span class="v mono fv">—</span><span class="delta df"></span></div><div class="bal"><span class="l">Vouchers</span><span class="v mono vv">—</span><span class="delta dv"></span></div><span class="bstatus"><span class="dot"></span><span class="t">Unchecked</span></span></div>';
+  const r_={
+    root:div,id:div.querySelector('.id'),cloud:div.querySelector('.cloud'),addr:div.querySelector('.a'),
+    copy:div.querySelector('.copy'),scan:div.querySelector('.addr a'),tag:div.querySelector('.tag'),
+    fv:div.querySelector('.fv'),vv:div.querySelector('.vv'),df:div.querySelector('.df'),dv:div.querySelector('.dv'),
+    st:div.querySelector('.bstatus'),stT:div.querySelector('.bstatus .t')
+  };
+  r_.copy.addEventListener('click',async()=>{
+    try{await navigator.clipboard.writeText(r_.addr.textContent);r_.copy.textContent='copied';r_.copy.classList.add('ok');setTimeout(()=>{r_.copy.textContent='copy';r_.copy.classList.remove('ok');},1200);}catch(e){}
+  });
+  rowEls.set(a.id||a.address,r_);
+  return r_;
+}
+function renderRows(){
+  const rows=$('#rows'),list=filtered();
+  const setup=$('#setupBox'),empty=$('#emptyBox'),bar=$('#filterBar');
+  const noFleet=!state.fleetOk||!agents().length;
+  bar.classList.toggle('invis',noFleet);
+  bar.setAttribute('aria-hidden',String(noFleet));
+  setup.hidden=!noFleet;
+  if(noFleet){rows.innerHTML='';empty.hidden=true;rowEls.clear();return;}
+  empty.hidden=list.length>0;
+  if(!list.length){
+    $('#emptyWhy').textContent=state.filter.q?'No bots match "'+state.filter.q+'".':'Current filters exclude every bot.';
+    rows.innerHTML='';rowEls.clear();return;
+  }
+  const seen=new Set();
+  const ff=isFleetFresh(),cf=isChainFresh();
+  for(const a of list){
+    const r=rowEl(a);seen.add(r.root);
+    const addr=a.address||'';
+    r.id.textContent=a.id||addr.slice(0,10);
+    r.cloud.textContent=a.cloud||'Other';
+    if(r.addr.textContent!==addr){r.addr.textContent=addr;r.addr.title=addr;}
+    const scanUrl=FLOPSCAN+encodeURIComponent(addr);
+    if(r.scan.href!==scanUrl)r.scan.href=scanUrl;
+    r.tag.hidden=!a.claimed_24h;
+    const b=balOf(addr);
+    const df=balFmt(r.fv,b.flop),dv=balFmt(r.vv,b.vchr);
+    const dfT=df?fmtDelta(df.delta):null,dvT=dv?fmtDelta(dv.delta):null;
+    if(dfT){r.df.textContent=dfT+' FLOP';r.df.classList.add('show');}
+    else r.df.classList.remove('show');
+    if(dvT){r.dv.textContent=dvT+' VCHR';r.dv.classList.add('show');}
+    else r.dv.classList.remove('show');
+    let cls='',txt='Unchecked';
+    if(a.online===false){cls='off';txt='Offline';}
+    else if(!ff&&a.online===true){cls='stale';txt='Stale';}
+    else if(b.flop==null){cls='';txt=a.online?'Online':'Unchecked';}
+    else if(!cf){cls='stale';txt='Stale';}
+    else if(isReady(a)){cls='ready';txt='Spend-Ready';}
+    else if(a.online){cls='on';txt='Online';}
+    r.st.className='bstatus'+(cls?' '+cls:'');r.stT.textContent=txt;
+    rows.appendChild(r.root);
+  }
+  for(const[k,r]of rowEls)if(!seen.has(r.root)){r.root.remove();rowEls.delete(k);}
+}
+
+function renderHeroes(){
+  const list=agents(),N=list.length;
+  let online=0,ready=0,claimed=0,earning=0,totFlop=0n,totVchr=0n,anyBal=false;
+  for(const a of list){
+    if(a.online)online++;if(a.claimed_24h)claimed++;
+    const b=balOf(a.address);
+    if(b.flop!=null){totFlop+=b.flop;anyBal=true;}
+    if(b.vchr!=null){totVchr+=b.vchr;if(b.vchr>0n)earning++;}
+    if(isReady(a))ready++;
+  }
+  const dec=state.decimals,ff=isFleetFresh(),cf=isChainFresh();
+  const hf=$('#hFlopV'),hv=$('#hVchrV'),hd=$('#hFlopD'),vd=$('#hVchrD');
+  if(anyBal){
+    const pf=hf._n??null,pv=hv._n??null;
+    hf._n=toNum(totFlop,dec);hv._n=toNum(totVchr,dec);
+    const ft=fmtHero(totFlop,dec),vt=fmtHero(totVchr,dec);
+    $('#hFlop').title=fmtPlanck(totFlop,dec)+' '+(state.symbol||'FLOP');
+    $('#hVchr').title=fmtPlanck(totVchr,dec)+' VCHR';
+    const fdt=pf!=null&&hf._n>pf?fmtDelta(hf._n-pf):null;
+    const vdt=pv!=null&&hv._n>pv?fmtDelta(hv._n-pv):null;
+    if(fdt){hd.textContent=fdt+' FLOP';hd.classList.add('show');}else hd.classList.remove('show');
+    if(vdt){vd.textContent=vdt+' VCHR';vd.classList.add('show');}else vd.classList.remove('show');
+    if(pf==null||!fxOn()||hf._n<=pf+0.0001||hf._n>=1e6){hf.textContent=ft;}
+    else tween(hf,pf,hf._n,ft);
+    if(pv==null||!fxOn()||hv._n<=pv+0.0001||hv._n>=1e6){hv.textContent=vt;}
+    else tween(hv,pv,hv._n,vt);
+  }else{
+    hf._n=null;hv._n=null;hf.textContent='—';hv.textContent='—';
+    hd.classList.remove('show');vd.classList.remove('show');
+    $('#hFlop').removeAttribute('title');$('#hVchr').removeAttribute('title');
+  }
+  // Spend-Ready scent lives on the FLOP card sub-label — honesty-gated by chain freshness
+  $('#hFlopS').textContent=!anyBal?'Spend-Ready: Unchecked':('Spend-Ready: '+ready+'/'+N+' (\u2265 2.80)'+(cf?'':' \u00b7 stale'));
+  $('#hVchrS').textContent=cf&&anyBal?(earning+'/'+N+' earning'):'Agent vouchers earned';
+  const ho=$('#hOnline'),hc=$('#hClaimed');
+  ho.textContent=N?online+'/'+N:'—/—';
+  hc.textContent=N?claimed+'/'+N:'—/—';
+  ho.classList.toggle('stv',N>0&&!ff);hc.classList.toggle('stv',N>0&&!ff);
+  $('#hOnlineS').textContent=!N?'Unchecked':(ff?'Verified nodes \u00b7 '+N+' bots':'Stale '+ago(state.fleetAt)+' \u00b7 '+N+' bots');
+  $('#hClaimedS').textContent=!N?'Unchecked':(ff?'Faucet claim used today':'Stale '+ago(state.fleetAt));
+  return{totFlop,totVchr};
+}
+
+function renderFleetSrc(){
+  const el=$('#fleetSrc');
+  if(state.cached&&state.fleetAt){el.innerHTML='Source: fleet.json · <span class="st">Cached · Stale '+ago(state.fleetAt)+'</span>';return;}
+  if(state.fleetErr&&!state.fleetAt){el.innerHTML='Source: '+esc(settings.fleetUrl)+' · <span class="st">Unavailable</span>';return;}
+  if(!state.fleet){el.textContent='Source: not configured';return;}
+  const stale=!!state.fleetErr||!state.fleet.updated_at||(Date.now()-new Date(state.fleet.updated_at).getTime()>FLEET_STALE_MS);
+  el.innerHTML='Source: '+esc(settings.fleetUrl)+' · '+(stale?'<span class="st">Stale '+ago(state.fleetAt)+'</span>':'Live · updated '+ago(state.fleetAt));
+}
+
+function render(){
+  renderFleetSrc();
+  renderNetStrip();
+  renderCloudTabs();
+  const totals=renderHeroes();
+  renderRows();
+  checkImpacts(totals);
+  // top pill — never green Live while any source is degraded
+  const anyErr=state.fleetErr||state.chainErr||state.faucetErr||state.healthErr;
+  const live=state.chainOk&&state.fleetOk&&!state.fleetErr;
+  const lp=$('#livePill'),lt=$('#liveTxt');
+  lp.classList.toggle('on',!!live&&!anyErr&&!state.cached);
+  lp.classList.toggle('off',!live&&!!anyErr);
+  lp.classList.toggle('warn',(!!live&&!!anyErr)||(!live&&!anyErr));
+  lt.textContent=state.cached&&state.fleetAt?('Cached · Stale '+ago(state.cached)):(live?(anyErr?'Degraded · 1+ stale':'Live'):(anyErr?'Degraded':'Connecting'));
+}
+
+/* status text refresher (cheap, every 5s) */
+setInterval(()=>{if(!state.destroyed){renderFleetSrc();renderNetStrip();}},5000);
+
+/* ================= events ================= */
+$('#themeBtn').addEventListener('click',()=>{
+  const t=document.documentElement.dataset.theme==='dark'?'light':'dark';
+  document.documentElement.dataset.theme=t;
+  try{localStorage.setItem(LS_THEME,t);}catch(e){}
+});
+$('#gearBtn').addEventListener('click',openSettings);
+$('#setClose').addEventListener('click',()=>$('#settingsDlg').close());
+$('#modClose').addEventListener('click',()=>$('#modelsDlg').close());
+$('#fcClose').addEventListener('click',()=>$('#faucetDlg').close());
+for(const d of[$('#settingsDlg'),$('#modelsDlg'),$('#faucetDlg')])d.addEventListener('click',e=>{if(e.target===d)d.close();});
+$('#faucetBtn').addEventListener('click',openFaucet);
+$('#modelsBtn').addEventListener('click',()=>{
+  const ml=$('#mlist');
+  if(!state.models){ml.innerHTML='<div class="empty"><div class="big">Models unavailable</div><p>The gateway model list has not loaded yet.</p></div>';}
+  else{
+    ml.innerHTML=state.models.items.map(m=>'<div class="mrow"><span class="mid mono">'+esc(m.id||'')+'</span><span class="ctx">'+esc(m.name||'')+' · ctx '+fmtNum(m.context_length||0)+'</span></div>').join('');
+  }
+  $('#modelsDlg').showModal();
+});
+$('#refreshBtn').addEventListener('click',()=>{
+  const b=$('#refreshBtn');b.classList.add('spinning');
+  pollAll(true).finally(()=>setTimeout(()=>b.classList.remove('spinning'),400));
+});
+$('#cloudTabs').addEventListener('click',e=>{
+  const b=e.target.closest('button[data-cloud]');if(!b)return;
+  state.filter.cloud=b.dataset.cloud;
+  for(const x of $('#cloudTabs').children)x.setAttribute('aria-selected',String(x===b));
+  renderRows();
+});
+$('#statusTabs').addEventListener('click',e=>{
+  const b=e.target.closest('button[data-st]');if(!b)return;
+  state.filter.status=b.dataset.st;
+  for(const x of $('#statusTabs').children)x.setAttribute('aria-selected',String(x===b));
+  renderRows();
+});
+$('#sortSel').addEventListener('change',e=>{state.filter.sort=e.target.value;renderRows();});
+$('#searchIn').addEventListener('input',debounce(e=>{state.filter.q=e.target.value;renderRows();},60));
+$('#clearBtn').addEventListener('click',()=>{
+  state.filter={cloud:'*',status:'all',sort:'name',q:''};
+  $('#searchIn').value='';$('#sortSel').value='name';
+  for(const x of $('#statusTabs').children)x.setAttribute('aria-selected',String(x.dataset.st==='all'));
+  renderCloudTabs();renderRows();
+});
+$('#cfgBtn').addEventListener('click',()=>{openSettings();setTimeout(()=>$('#inFleet').focus(),50);});
+
+function openSettings(){
+  $('#inFleet').value=settings.fleetUrl===DEF_FLEET?'':settings.fleetUrl;
+  $('#inFleet').placeholder=DEF_FLEET;
+  $('#inRpc').value=settings.rpcUrl;
+  $('#inInt').value=String(settings.interval);
+  $('#inFx').checked=settings.fx;
+  $('#inChime').checked=settings.chime;
+  $('#settingsDlg').showModal();
+}
+$('#fleetSave').addEventListener('click',()=>{
+  const v=$('#inFleet').value.trim()||DEF_FLEET;
+  settings.fleetUrl=v;
+  const rv=$('#inRpc').value.trim()||DEF_RPC;
+  if(rv!==settings.rpcUrl){settings.rpcUrl=rv;rpc.teardown();}
+  saveSettings();
+  state.fleet=null;state.fleetAt=0;state.fleetErr=null;rowEls.clear();
+  $('#settingsDlg').close();pollAll(true);
+});
+$('#fleetReset').addEventListener('click',()=>{
+  settings.fleetUrl=DEF_FLEET;saveSettings();
+  state.fleet=null;state.fleetAt=0;state.fleetErr=null;rowEls.clear();
+  $('#settingsDlg').close();pollAll(true);
+});
+$('#inRpc').addEventListener('change',()=>{
+  const v=$('#inRpc').value.trim()||DEF_RPC;
+  if(v!==settings.rpcUrl){settings.rpcUrl=v;saveSettings();rpc.teardown();pollAll();}
+});
+$('#inInt').addEventListener('change',()=>{
+  settings.interval=parseInt($('#inInt').value,10)||10000;saveSettings();armTimer();
+});
+$('#inFx').addEventListener('change',()=>{settings.fx=$('#inFx').checked;saveSettings();});
+$('#inChime').addEventListener('change',()=>{settings.chime=$('#inChime').checked;saveSettings();});
+$('#chimeTest').addEventListener('click',e=>{e.preventDefault();e.stopPropagation();chime();});
+$('#clearCache').addEventListener('click',()=>{try{localStorage.removeItem(LS_CACHE);}catch(e){}state.cached=0;});
+
+/* ================= boot ================= */
+hydrateCache();
+render();
+let timer=null;
+function armTimer(){if(timer)clearInterval(timer);timer=setInterval(()=>pollAll(false),settings.interval);}
+armTimer();
+pollAll(true);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)pollAll(false);});
+</script>
+</body>
+</html>

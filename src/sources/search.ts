@@ -1,0 +1,519 @@
+import type { Config } from "../config/env.js";
+import type { DelphiDb } from "../db/sqlite.js";
+import type { CompetitionMarket } from "../types.js";
+import type { ProviderRouter, QuotaMode } from "../llm/providerRouter.js";
+import { fetchPageContent } from "./playwrightFetch.js";
+import { matchSoftwareRelease } from "./recipes/softwareReleases.js";
+import { sanitizeScrapedText } from "../utils/sanitize.js";
+
+const UA = "cg-research-miner/1.0";
+const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+
+export interface SearchResult {
+  title: string;
+  url: string;
+  snippet?: string;
+  publishedDate?: string;
+  source:
+    | "gemini_grounding"
+    | "serper"
+    | "tavily"
+    | "searxng"
+    | "google_news"
+    | "duckduckgo";
+}
+
+export interface SearchDeps {
+  router?: ProviderRouter;
+}
+
+// ---------------------------------------------------------------------------
+// Result-URL hygiene: unwrap Google/DDG redirect wrappers and DROP
+// un-unwrappable redirect URLs (they resolve to junk for fetch + precheck).
+// ---------------------------------------------------------------------------
+
+export function cleanResultUrl(url: string): string | null {
+  try {
+    const u = new URL(url);
+    const host = u.hostname.replace(/^www\./, "");
+    if (host === "google.com" || host.endsWith(".google.com")) {
+      const q = u.searchParams.get("q") ?? u.searchParams.get("url");
+      if (q && /^https?:\/\//.test(q)) return q;
+      // google.com/goto, google.com/url without a clean target,
+      // news.google.com/rss/articles — all un-unwrappable junk.
+      return null;
+    }
+    if (host === "duckduckgo.com" && u.pathname.startsWith("/l/")) {
+      const uddg = u.searchParams.get("uddg");
+      if (uddg) return decodeURIComponent(uddg);
+      return null;
+    }
+    if (host === "news.google.com" && u.pathname.startsWith("/rss/articles")) {
+      return null;
+    }
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+/** Official primary domains (gov/court/parliament/central-bank/stats/council). */
+const OFFICIAL_DOMAIN_RE =
+  /(?:^|\.)(?:gov|gov\.uk|europa\.eu|admin\.ch|parlament\.ch|bundestag\.de|nrw\.de|senat\.fr|assemblee-nationale\.fr|go\.jp|gov\.br|gob\.mx|gov\.cn|riigikogu\.ee|rada\.gov\.ua|knesset\.gov\.il|assembly\.go\.kr|bankofcanada\.ca|federalreserve\.gov|ons\.gov\.uk|fipe\.org\.br|ibge\.gov\.br|bcb\.gov\.br|inegi\.org\.mx|statcan\.gc\.ca|rlp\.de|zuerich\.ch|toronto\.ca|calgary\.ca|newyorkfed\.org|chicagofed\.org|stlouisfed\.org|dallasfed\.org|atlantafed\.org|clevelandfed\.org|kansascityfed\.org|sanfranciscofed\.org|gouv\.fr|gob\.es|congreso\.es|senado\.es|gov\.au|aph\.gov\.au|gov\.ca|gc\.ca|canada\.ca|elections\.ca|parl\.ca|parliament\.uk|parliament\.nz|gov\.nz|gov\.ie|gov\.sg|gov\.in|nic\.in|gov\.pl|sejm\.gov\.pl|gov\.cz|gov\.za|gov\.il|gov\.it|governo\.it|go\.kr|bundesverfassungsgericht\.de|legifrance\.gouv\.fr|riksdagen\.se|tweedekamer\.nl|eerstekamer\.nl|parlamento\.it|senato\.it|camera\.it|diputados\.gob\.mx|senado\.gob\.mx|shugiin\.go\.jp|sangiin\.go\.jp|diet\.go\.jp|kantei\.go\.jp|cao\.go\.jp|un\.org|imf\.org|worldbank\.org|bis\.org|ecb\.europa\.eu|oecd\.org|wto\.org|who\.int|elexon\.co\.uk|bmreports\.com|ree\.es|caiso\.com|eia\.gov|usda\.gov|nodejs\.org|go\.dev|kubernetes\.io|bun\.sh|fide\.com|bolsadecereales\.com|bcr\.com\.ar)$/i;
+
+/** Domains that can NEVER be an official primary source for our evidence. */
+const BANNED_DOMAIN_RE =
+  /(?:^|\.)(?:water\.noaa\.gov|wsv\.de|elwis\.de|bafg\.de|open-meteo\.com|x\.com|twitter\.com|reddit\.com|polymarket\.com|kalshi\.com|metaculus\.com|manifold\.markets)$/i;
+
+const GITHUB_HOSTS = new Set([
+  "github.com",
+  "api.github.com",
+  "raw.githubusercontent.com",
+]);
+
+type MarketRef = Pick<
+  CompetitionMarket,
+  "question" | "resolutionCriteria" | "dataSources"
+>;
+
+function githubOwnerRepo(url: string, host: string): { owner: string; repo?: string } | null {
+  try {
+    const seg = new URL(url).pathname.split("/").filter(Boolean);
+    if (host === "api.github.com") {
+      if (seg[0] === "repos" && seg.length >= 3) return { owner: seg[1], repo: seg[2] };
+      if ((seg[0] === "orgs" || seg[0] === "users") && seg.length >= 2) return { owner: seg[1] };
+      return null;
+    }
+    if (seg.length >= 2) return { owner: seg[0], repo: seg[1] };
+    if (seg.length === 1) return { owner: seg[0] };
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** owner/repo pairs the market itself names on GitHub. */
+function marketGithubRepos(market: MarketRef): { owner: string; repo: string }[] {
+  const text = `${market.question}\n${market.resolutionCriteria}\n${(market.dataSources ?? []).join("\n")}`;
+  const out: { owner: string; repo: string }[] = [];
+  for (const m of text.matchAll(/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)/gi)) {
+    out.push({ owner: m[1].toLowerCase(), repo: m[2].toLowerCase() });
+  }
+  const sr = matchSoftwareRelease(market as CompetitionMarket);
+  if (sr) out.push({ owner: sr.owner.toLowerCase(), repo: sr.repo.toLowerCase() });
+  return out;
+}
+
+/** GitHub is official ONLY for the repo the market actually names. */
+function githubAllowedForMarket(url: string, host: string, market: MarketRef): boolean {
+  const cand = githubOwnerRepo(url, host);
+  if (!cand) return false;
+  const owner = cand.owner.toLowerCase();
+  const repo = cand.repo?.toLowerCase();
+  const allowed = marketGithubRepos(market);
+  if (!repo) return allowed.some((a) => a.owner === owner);
+  return allowed.some((a) => a.owner === owner && a.repo === repo);
+}
+
+// File-extension lookalikes (markets.json, faq.md) are not real domains.
+const FAKE_TLD = /^(?:json|csv|md|txt|pdf|xml|html?|js|ts|css|png|jpe?g|gif|svg|zip|yaml|yml|toml)$/i;
+const DOMAIN_LITERAL_RE = /(?:https?:\/\/)?(?:www\.)?((?:[a-z0-9-]+\.)+[a-z]{2,})\b/gi;
+
+/** Domains the market itself lists as its official sources. */
+function marketListedDomains(market: MarketRef): Set<string> {
+  const text = `${market.question}\n${market.resolutionCriteria}\n${(market.dataSources ?? []).join("\n")}`;
+  const out = new Set<string>();
+  for (const m of text.matchAll(DOMAIN_LITERAL_RE)) {
+    const host = m[1].replace(/^www\./, "").toLowerCase();
+    const tld = host.split(".").pop() ?? "";
+    if (FAKE_TLD.test(tld) || GITHUB_HOSTS.has(host)) continue;
+    out.add(host);
+  }
+  return out;
+}
+
+/**
+ * Official primary source check: banned domains first (river/gauge,
+ * forecast-only weather, social, prediction markets), then GitHub (only the
+ * market's own repo), then any domain the market itself lists, then the
+ * built-in official-domain allowlist.
+ */
+export function isOfficialPrimaryDomain(
+  url: string | null | undefined,
+  market?: MarketRef,
+): boolean {
+  if (!url) return false;
+  let host: string;
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    host = url;
+  }
+  host = host.replace(/^www\./, "").toLowerCase();
+  if (host.includes("pegelonline") || BANNED_DOMAIN_RE.test(host)) return false;
+  if (GITHUB_HOSTS.has(host)) {
+    return market ? githubAllowedForMarket(url, host, market) : false;
+  }
+  if (market) {
+    for (const d of marketListedDomains(market)) {
+      if (host === d || host.endsWith(`.${d}`)) return true;
+    }
+  }
+  return OFFICIAL_DOMAIN_RE.test(host);
+}
+
+function decodeEntities(s: string): string {
+  return s
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/<[^>]+>/g, "")
+    .trim();
+}
+
+export function parseRssItems(xml: string): { title: string; url: string; publishedDate?: string }[] {
+  const items: { title: string; url: string; publishedDate?: string }[] = [];
+  const re = /<item>([\s\S]*?)<\/item>/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(xml)) !== null) {
+    const item = m[1];
+    const title = /<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/.exec(item)?.[1];
+    const link = /<link>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/link>/.exec(item)?.[1];
+    const pub = /<pubDate>([\s\S]*?)<\/pubDate>/.exec(item)?.[1];
+    if (title && link) {
+      items.push({
+        title: decodeEntities(title),
+        url: decodeEntities(link),
+        publishedDate: pub?.trim(),
+      });
+    }
+  }
+  return items;
+}
+
+// ---------------------------------------------------------------------------
+// 1. Gemini Grounding (Google Search) — delegated to ProviderRouter for
+//    cooldown/cap handling. Returns URLs for us to fetch & verify ourselves.
+// ---------------------------------------------------------------------------
+
+async function groundingSearch(
+  query: string,
+  router: ProviderRouter,
+  mode: QuotaMode = "background",
+): Promise<SearchResult[]> {
+  const r = await router.groundingSearch(query, { mode });
+  return r.chunks.slice(0, 6).map((c) => ({
+    title: c.title || c.uri,
+    url: c.uri,
+    source: "gemini_grounding" as const,
+  }));
+}
+
+// ---------------------------------------------------------------------------
+// 2. Serper — google.serper.dev, optional hl/gl for local-language results.
+// ---------------------------------------------------------------------------
+
+async function serperSearch(
+  query: string,
+  apiKey: string,
+  opts: { hl?: string; gl?: string; tbs?: string } = {},
+): Promise<SearchResult[]> {
+  const res = await fetch("https://google.serper.dev/search", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-API-KEY": apiKey, "User-Agent": UA },
+    body: JSON.stringify({
+      q: query,
+      num: 6,
+      hl: opts.hl,
+      gl: opts.gl,
+      ...(opts.tbs ? { tbs: opts.tbs } : {}),
+    }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!res.ok) throw new Error(`Serper HTTP ${res.status}`);
+  const json = (await res.json()) as {
+    organic?: { title?: string; link?: string; snippet?: string; date?: string }[];
+  };
+  return (json.organic ?? [])
+    .filter((r) => r.link)
+    .map((r) => ({
+      title: r.title ?? r.link!,
+      url: r.link!,
+      snippet: r.snippet,
+      publishedDate: r.date,
+      source: "serper" as const,
+    }));
+}
+
+// ---------------------------------------------------------------------------
+// 3. Tavily — STRICTLY search_depth:"basic". Never "advanced", never extract.
+// ---------------------------------------------------------------------------
+
+async function tavilySearch(
+  query: string,
+  apiKey: string,
+): Promise<SearchResult[]> {
+  const res = await fetch("https://api.tavily.com/search", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "User-Agent": UA },
+    body: JSON.stringify({
+      api_key: apiKey,
+      query,
+      max_results: 5,
+      search_depth: "basic",
+    }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!res.ok) throw new Error(`Tavily HTTP ${res.status}`);
+  const json = (await res.json()) as {
+    results?: { title?: string; url?: string; content?: string; published_date?: string }[];
+  };
+  return (json.results ?? [])
+    .filter((r) => r.url)
+    .map((r) => ({
+      title: r.title ?? r.url!,
+      url: r.url!,
+      snippet: r.content,
+      publishedDate: r.published_date,
+      source: "tavily" as const,
+    }));
+}
+
+// ---------------------------------------------------------------------------
+// 4a. Self-hosted SearXNG  4b. Google News RSS (free).
+// ---------------------------------------------------------------------------
+
+async function searxngSearch(
+  query: string,
+  baseUrl: string,
+): Promise<SearchResult[]> {
+  const url = `${baseUrl.replace(/\/$/, "")}/search?q=${encodeURIComponent(query)}&format=json`;
+  const res = await fetch(url, {
+    headers: { "User-Agent": UA },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!res.ok) throw new Error(`SearXNG HTTP ${res.status}`);
+  const json = (await res.json()) as {
+    results?: { title?: string; url?: string; content?: string }[];
+  };
+  return (json.results ?? [])
+    .filter((r) => r.url)
+    .slice(0, 6)
+    .map((r) => ({
+      title: r.title ?? r.url!,
+      url: r.url!,
+      snippet: r.content,
+      source: "searxng" as const,
+    }));
+}
+
+async function googleNewsSearch(query: string): Promise<SearchResult[]> {
+  const url =
+    `https://news.google.com/rss/search?q=${encodeURIComponent(query)}` +
+    `&hl=en-US&gl=US&ceid=US:en`;
+  const res = await fetch(url, {
+    headers: { "User-Agent": UA },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!res.ok) throw new Error(`Google News RSS HTTP ${res.status}`);
+  const xml = await res.text();
+  return parseRssItems(xml)
+    .slice(0, 5)
+    .map((i) => ({ ...i, source: "google_news" as const }));
+}
+
+export function parseDuckDuckGoHtml(html: string): { title: string; url: string }[] {
+  const out: { title: string; url: string }[] = [];
+  const re =
+    /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(html)) !== null) {
+    let url = decodeEntities(m[1]);
+    const uddg = /[?&]uddg=([^&]+)/.exec(url);
+    if (uddg) url = decodeURIComponent(uddg[1]);
+    out.push({ title: decodeEntities(m[2]), url });
+  }
+  return out;
+}
+
+async function duckDuckGoSearch(query: string): Promise<SearchResult[]> {
+  const res = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, {
+    headers: { "User-Agent": UA },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!res.ok) throw new Error(`DuckDuckGo HTTP ${res.status}`);
+  const html = await res.text();
+  return parseDuckDuckGoHtml(html)
+    .slice(0, 5)
+    .map((r) => ({ ...r, source: "duckduckgo" as const }));
+}
+
+// ---------------------------------------------------------------------------
+// Chained web search — FREE sources first (self-hosted SearXNG), paid serper /
+// tavily only on SearXNG error-or-empty and always via an atomic quota
+// reservation BEFORE the HTTP request. Then Gemini Grounding, GNews RSS, DDG.
+// Order: SearXNG -> Serper -> Tavily(basic) -> Grounding -> GNews -> DDG.
+// ---------------------------------------------------------------------------
+
+export async function searchWeb(
+  query: string,
+  db: DelphiDb,
+  cfg: Config,
+  opts: {
+    ttlMs?: number;
+    hl?: string;
+    gl?: string;
+    tbs?: string;
+    router?: ProviderRouter;
+    mode?: QuotaMode;
+  } = {},
+): Promise<SearchResult[]> {
+  const ttl = opts.ttlMs ?? CACHE_TTL_MS;
+  const cached = db.getSearchCache(query, "web", ttl);
+  if (cached) return cached as SearchResult[];
+
+  const mode = opts.mode ?? "background";
+  let results: SearchResult[] = [];
+
+  // 1. FREE FIRST — self-hosted SearXNG. Every attempt is logged to
+  //    api_usage (ok:<n> / empty / err:<reason>) so SearXNG reliability is
+  //    visible in providerQuotaSnapshot instead of invisible in a catch.
+  if (cfg.searxngUrl) {
+    try {
+      const raw = await searxngSearch(query, cfg.searxngUrl);
+      // Clean/unwrap NOW so a page of redirect-wrapper junk counts as
+      // "empty" and triggers the paid fallback.
+      const cleaned = raw
+        .map((r) => {
+          const clean = cleanResultUrl(r.url);
+          return clean ? { ...r, url: clean } : null;
+        })
+        .filter((r): r is SearchResult => r !== null);
+      if (cleaned.length > 0) {
+        db.recordApiUsage("searxng", { meta: `ok:${cleaned.length}` });
+        results = cleaned;
+      } else {
+        db.recordApiUsage("searxng", { meta: "empty" });
+      }
+    } catch (e) {
+      const reason = (e instanceof Error ? e.message : String(e)).slice(0, 60);
+      db.recordApiUsage("searxng", { meta: `err:${reason}` });
+    }
+  }
+
+  // 2. Serper — ONLY when SearXNG errored or returned zero usable URLs.
+  //    Atomic quota reserve BEFORE the HTTP call: no check-then-call race.
+  if (results.length === 0 && cfg.serperApiKey) {
+    const res = db.tryReserveQuota("serper", {
+      mode,
+      meta: query.slice(0, 120),
+    });
+    if (res.allowed) {
+      try {
+        results = await serperSearch(query, cfg.serperApiKey, {
+          hl: opts.hl,
+          gl: opts.gl,
+          tbs: opts.tbs,
+        });
+      } catch {
+        results = [];
+      }
+    }
+  }
+
+  // 3. Tavily basic — ONLY if Serper also failed (never advanced/extract).
+  if (results.length === 0 && cfg.tavilyApiKey) {
+    const res = db.tryReserveQuota("tavily", {
+      mode,
+      meta: query.slice(0, 120),
+    });
+    if (res.allowed) {
+      try {
+        results = await tavilySearch(query, cfg.tavilyApiKey);
+      } catch {
+        results = [];
+      }
+    }
+  }
+
+  // 4. Gemini Grounding (free-tier quota; falls through when rate-limited).
+  if (results.length === 0 && opts.router) {
+    try {
+      results = await groundingSearch(query, opts.router, mode);
+    } catch {
+      results = [];
+    }
+  }
+  if (results.length === 0) {
+    try {
+      results = await googleNewsSearch(query);
+    } catch {
+      /* fall through */
+    }
+  }
+  if (results.length === 0) {
+    try {
+      results = await duckDuckGoSearch(query);
+    } catch {
+      results = [];
+    }
+  }
+
+  // Unwrap redirect wrappers; drop un-unwrappable redirect URLs entirely.
+  results = results
+    .map((r) => {
+      const clean = cleanResultUrl(r.url);
+      return clean ? { ...r, url: clean } : null;
+    })
+    .filter((r): r is SearchResult => r !== null);
+
+  // Never cache an empty result — a transient provider outage must not
+  // poison the 6h cache for this query.
+  if (results.length > 0) {
+    db.putSearchCache(query, "web", results);
+  }
+  return results;
+}
+
+/**
+ * Fetched-page cache + prompt-injection sanitization. 6h TTL in url_cache;
+ * returns sanitized plain text safe to feed into LLM prompts.
+ */
+export async function fetchSanitizedPage(
+  url: string,
+  db: DelphiDb | undefined,
+  opts: { artifactsDir: string; ttlMs?: number; captureScreenshot?: boolean },
+): Promise<string> {
+  const ttl = opts.ttlMs ?? CACHE_TTL_MS;
+  const cached = db?.getUrlCache(url, ttl);
+  if (cached !== null && cached !== undefined) return cached;
+  const page = await fetchPageContent(url, {
+    artifactsDir: opts.artifactsDir,
+    captureScreenshot: opts.captureScreenshot,
+  });
+  const text = sanitizeScrapedText(page.text);
+  db?.putUrlCache(url, text);
+  return text;
+}
+
+/** Free Google News RSS headlines for the hard novelty pre-check (no search quota). */
+export async function fetchMainstreamNewsHeadlines(
+  query: string,
+  db?: DelphiDb,
+): Promise<string[]> {
+  const cacheKey = `headlines:${query}`;
+  if (db) {
+    const cached = db.getSearchCache(cacheKey, "gnews", CACHE_TTL_MS);
+    if (cached) return cached as string[];
+  }
+  const items = await googleNewsSearch(query);
+  const headlines = items.map((i) => i.title);
+  // Never cache an empty list — a transient RSS outage must not poison the
+  // 6h headline cache for this market.
+  if (headlines.length > 0) {
+    db?.putSearchCache(cacheKey, "gnews", headlines);
+  }
+  return headlines;
+}

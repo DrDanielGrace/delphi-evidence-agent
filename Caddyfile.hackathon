@@ -1,0 +1,18 @@
+# hackathon.creativegrace.tech -> cg-hackathon-ui (127.0.0.1:3847)
+# Deploy: append this block to the VPS Caddyfile and `systemctl reload caddy`.
+hackathon.creativegrace.tech {
+	reverse_proxy 127.0.0.1:3847
+
+	header {
+		# Never frameable (prevents clickjacking of the private dashboard).
+		X-Frame-Options "DENY"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		# Strip any proxy-side caching of the private API.
+		Cache-Control "no-store"
+	}
+
+	# Private API must never be cached at the edge.
+	@api path /api/*
+	header @api Cache-Control "no-store"
+}
