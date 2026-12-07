@@ -516,15 +516,21 @@ describe("edge-case regressions (diff review)", () => {
       },
     ];
     const writerRouter = {
-      generateGateJson: vi.fn(async (_p: string, o?: { label?: string }) => {
-        const l = o?.label ?? "";
-        if (l.startsWith("fact-check:")) return { data: { score: 0.9, reason: "ok" } };
-        if (l.startsWith("subj:")) return { data: { exact_entity_match: true, exact_event_match: true, confidence: 0.9 } };
-        if (l.startsWith("dup:")) return { data: { adds_new_fact: true, likely_duplicate: false, confidence: 0.9 } };
-        if (l.startsWith("val:")) return { data: { adds_material_value: true, expected_verdict: "paid", confidence: 0.9 } };
-        return { data: { score: 0.9 } };
-      }),
-      writeNoteJson: vi.fn(async () => ({
+      checkGateJson: vi.fn(async () => ({
+        data: {
+          exact_entity_match: true,
+          exact_event_match: true,
+          matches_resolution_criteria: 0.9,
+          adds_new_fact: true,
+          likely_duplicate: false,
+          adds_material_value: true,
+          expected_verdict: "paid",
+          confidence: 0.9,
+          reason: "ok",
+        },
+        provider: "gemini_lite",
+      })),
+      writeJson: vi.fn(async () => ({
         data: {
           note: `Go 1.27.5 is listed on the official releases page. Direct quote: "go1.27.5 released ${stale.slice(0, 10)}". Official release feed.`,
           summaryOneLine: "release",
@@ -709,7 +715,6 @@ describe("SubQ is reader-only", () => {
     competitionSiteUrl: "https://c.test",
     geminiApiKey: "gk",
     geminiModel: "g",
-    geminiHardModel: "g",
     groqApiKey: "k",
     groqModel: "g",
     openrouterApiKey: "k",
@@ -759,22 +764,19 @@ describe("SubQ is reader-only", () => {
     return { router, calls, db };
   }
 
-  it("extract uses SubQ in primary; gates + writer NEVER do", async () => {
+  it("writeJson uses SubQ in primary; checkGateJson NEVER does", async () => {
     const { router, calls } = makeRouter("primary");
-    const ex = await router.generateReaderJson<{ candidates: unknown[] }>("p", {
+    const ex = await router.writeJson<{ candidates: unknown[] }>("p", {
       label: "extract",
       task: "extract",
     });
     expect(ex.provider).toBe("subq");
-    const gate = await router.generateGateJson<{ ok: boolean }>("p", { label: "exact_subject" });
+    const gate = await router.checkGateJson<{ ok: boolean }>("p", { label: "consolidated_check" });
     expect(gate.provider).not.toBe("subq");
-    const fc = await router.generateReaderJson<{ matches_resolution_criteria?: number }>("p", {
-      label: "fact_check_criteria",
-      task: "fact_check_criteria",
-    });
-    expect(fc.provider).not.toBe("subq");
-    const w = await router.writeNoteJson<{ note: string }>("p", "note-writer");
-    expect(w.provider).toBe("deepseek");
-    expect(calls.filter((u) => u.includes("api.subq.ai")).length).toBe(1);
+    expect(gate.provider).toBe("gemini_lite");
+    const w = await router.writeJson<{ note: string }>("p", { label: "note-writer" });
+    expect(w.provider).toBe("subq");
+    // SubQ served both writes; the gate used Gemini only.
+    expect(calls.filter((u) => u.includes("api.subq.ai")).length).toBe(2);
   });
 });

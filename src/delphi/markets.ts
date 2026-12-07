@@ -20,6 +20,10 @@ export interface MarketsFetchResult {
   rankedOpenMarkets: { market: CompetitionMarket; ranking: MarketRanking }[];
   /** Open US NWS river markets skipped by the forecast-restatement ban. */
   skippedUsNws: number;
+  /** ETag from the response — feed back via opts.etag for conditional polls. */
+  etag?: string | null;
+  /** HTTP 304 — caller keeps its last rankedOpenMarkets. */
+  notModified?: boolean;
 }
 
 const UA = "cg-research-miner/1.0";
@@ -39,6 +43,8 @@ export function rankOpenMarkets(
     nowMs?: number;
     submissionsPerMarket?: number;
     newMarketAddresses?: Set<string>;
+    potPriorityEnabled?: boolean;
+    multiNoteEnabled?: boolean;
   } = {},
 ): { market: CompetitionMarket; ranking: MarketRanking }[] {
   const nowMs = opts.nowMs ?? Date.now();
@@ -96,6 +102,8 @@ export function rankOpenMarkets(
           market.category,
         ),
         alreadySubmitted: totalSubs > 0,
+        potPriorityEnabled: opts.potPriorityEnabled,
+        multiNoteEnabled: opts.multiNoteEnabled,
       });
       return { market, ranking };
     })
@@ -107,15 +115,39 @@ export function rankOpenMarkets(
 export async function fetchAndStoreMarkets(
   db: DelphiDb,
   cfg: Config,
-  opts: { fetchFn?: typeof fetch; submissionsPerMarket?: number } = {},
+  opts: {
+    fetchFn?: typeof fetch;
+    submissionsPerMarket?: number;
+    /** Send If-None-Match — returns notModified:true on HTTP 304. */
+    etag?: string;
+  } = {},
 ): Promise<MarketsFetchResult> {
   const fetchFn = opts.fetchFn ?? fetch;
+  const headers: Record<string, string> = {
+    "User-Agent": UA,
+    Accept: "application/json",
+  };
+  if (opts.etag) headers["If-None-Match"] = opts.etag;
   const res = await fetchFn(`${cfg.competitionSiteUrl}/markets.json`, {
-    headers: { "User-Agent": UA, Accept: "application/json" },
+    headers,
     signal: AbortSignal.timeout(20_000),
   });
+  if (res.status === 304) {
+    // Conditional poll — zero parsing, zero DB writes; caller keeps the
+    // last rankedOpenMarkets snapshot.
+    return {
+      markets: [],
+      newMarkets: [],
+      newlySettledMarkets: [],
+      rankedOpenMarkets: [],
+      skippedUsNws: 0,
+      etag: res.headers.get("etag") ?? opts.etag ?? null,
+      notModified: true,
+    };
+  }
   if (!res.ok) throw new Error(`markets.json fetch failed: HTTP ${res.status}`);
   const markets = (await res.json()) as CompetitionMarket[];
+  const etag = res.headers.get("etag");
 
   const newMarkets: CompetitionMarket[] = [];
   const newlySettledMarkets: CompetitionMarket[] = [];
@@ -136,6 +168,8 @@ export async function fetchAndStoreMarkets(
     nowMs,
     submissionsPerMarket: perMarketLimit,
     newMarketAddresses: new Set(newMarkets.map((m) => m.address)),
+    potPriorityEnabled: cfg.potPriorityEnabled,
+    multiNoteEnabled: cfg.multiNoteEnabled,
   });
 
   const skippedUsNws = markets.filter(
@@ -148,5 +182,7 @@ export async function fetchAndStoreMarkets(
     newlySettledMarkets,
     rankedOpenMarkets,
     skippedUsNws,
+    etag,
+    notModified: false,
   };
 }

@@ -1,7 +1,6 @@
 import { resolve } from "node:path";
 import { getConfig } from "../config/env.js";
 import { DelphiDb } from "../db/sqlite.js";
-import { GeminiClient } from "../llm/gemini.js";
 import { DeepSeekClient } from "../llm/deepseek.js";
 import { ProviderRouter } from "../llm/providerRouter.js";
 import { replayUrlCache } from "../pipeline/urlCacheReplay.js";
@@ -18,11 +17,10 @@ async function main(): Promise<void> {
   const dryRun = process.argv.includes("--dry-run");
   const cfg = getConfig();
   const db = new DelphiDb(resolve(cfg.dataDir, "delphi.sqlite"));
-  const gemini = new GeminiClient(cfg, db);
   const deepseek = new DeepSeekClient(cfg, db);
   const router = new ProviderRouter(cfg, db, { deepseek });
   const summary = await replayUrlCache(
-    { db, router, gemini, deepseek },
+    { db, router, deepseek },
     { dryRun },
   );
   console.log(

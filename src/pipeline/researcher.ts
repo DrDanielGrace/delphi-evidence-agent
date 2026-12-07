@@ -12,11 +12,11 @@ import {
   RESERVE_RELEASE_MINUTE_UTC,
 } from "../config/scoring.js";
 import type { DelphiEvidenceClient } from "../delphi/client.js";
-import type { GeminiClient } from "../llm/gemini.js";
 import type { DeepSeekClient } from "../llm/deepseek.js";
 import type { ProviderRouter, QuotaMode } from "../llm/providerRouter.js";
-import type { PreCheckAnswer } from "../llm/geminiDecisions.js";
+import { nextGeminiResetMs } from "../llm/providerRouter.js";
 import { parseMarketRules } from "./rulesParser.js";
+import { containsUnfilledPlaceholder } from "./prewrittenNotes.js";
 import {
   checkNeutralWording,
   isNearDuplicateText,
@@ -80,7 +80,6 @@ export interface ResearchDeps {
   db: DelphiDb;
   cfg: Config;
   delphi?: DelphiEvidenceClient;
-  gemini?: GeminiClient;
   deepseek?: DeepSeekClient;
   router?: ProviderRouter;
   discord?: DiscordNotifier;
@@ -91,53 +90,49 @@ export interface ResearchDeps {
 const REALTIME_RECIPES = new Set(["river", "weather_metar", "grid_energy"]);
 const STALE_REALTIME_MS = 4 * 60 * 60 * 1000;
 
-/** Reader-model call: router fallback chain when available, else Gemini direct. */
+/**
+ * Reader/writer model call — BOTH route through router.writeJson
+ * (subq > groq > openrouter > deepseek). Returns the data plus which
+ * provider produced it (writerProvider for the checker self-check rule).
+ * No router and no direct DeepSeek client -> null (fail closed).
+ */
 async function readerJson<T>(
   deps: ResearchDeps,
   prompt: string,
   label: string,
-  hardNonEnglish = false,
   mode: QuotaMode = "background",
   subqOpts?: {
-    task?: "query-plan" | "extract" | "fact_check_criteria";
+    task?: "query-plan" | "extract";
     fullPrompt?: string;
     marketAddress?: string;
   },
 ): Promise<T | null> {
-  if (deps.router) {
-    try {
-      const r = await deps.router.generateReaderJson<T>(prompt, {
-        label,
-        hardNonEnglish,
-        mode,
-        task: subqOpts?.task,
-        fullPrompt: subqOpts?.fullPrompt,
-        marketAddress: subqOpts?.marketAddress,
-      });
-      return r.data;
-    } catch {
-      return null;
-    }
-  }
-  if (!deps.gemini) return null;
-  try {
-    return await deps.gemini.generateJson<T>(prompt, label);
-  } catch {
-    return null;
-  }
+  const r = await writerJson<T>(deps, prompt, label, subqOpts?.marketAddress, {
+    mode,
+    task: subqOpts?.task,
+    fullPrompt: subqOpts?.fullPrompt,
+  });
+  return r?.data ?? null;
 }
 
-/** Writer-model call: router (deepseek thinking disabled) else direct client. */
+/** Writer-model call: router.writeJson, else direct DeepSeek client. */
 async function writerJson<T>(
   deps: ResearchDeps,
   prompt: string,
   label: string,
   marketAddress?: string,
-): Promise<T | null> {
+  opts: { mode?: QuotaMode; task?: "query-plan" | "extract"; fullPrompt?: string } = {},
+): Promise<{ data: T; provider: string } | null> {
   if (deps.router) {
     try {
-      const r = await deps.router.writeNoteJson<T>(prompt, label, { marketAddress });
-      return r.data;
+      const r = await deps.router.writeJson<T>(prompt, {
+        label,
+        mode: opts.mode,
+        task: opts.task,
+        fullPrompt: opts.fullPrompt,
+        marketAddress,
+      });
+      return { data: r.data, provider: r.provider };
     } catch {
       return null;
     }
@@ -149,7 +144,7 @@ async function writerJson<T>(
       thinking: "disabled",
       label,
     });
-    return r.data;
+    return { data: r.data, provider: "deepseek" };
   } catch {
     return null;
   }
@@ -383,9 +378,13 @@ export async function rebuildFreshBeforeSubmit(
     "rebuild-note",
     market.address,
   );
-  const neutral = noteRes?.note ? checkNeutralWording(noteRes.note) : { safe: false };
+  const neutral = noteRes?.data.note
+    ? checkNeutralWording(noteRes.data.note)
+    : { safe: false };
   const note =
-    noteRes?.note && neutral.safe ? trimNoteToSentence(noteRes.note, 1500) : undefined;
+    noteRes?.data.note && neutral.safe
+      ? trimNoteToSentence(noteRes.data.note, 1500)
+      : undefined;
 
   // A rewritten note must still pass every deterministic precision gate —
   // never submit a rebuild that reintroduces absence, wrong-doc chrome,
@@ -426,6 +425,7 @@ export async function rebuildFreshBeforeSubmit(
         router: deps.router,
         mode: "background",
         precisionMode: isPrecisionMode(deps.db.qualificationCounts()),
+        writerProvider: noteRes?.provider,
       },
       market,
       fcCandidate,
@@ -443,7 +443,7 @@ export async function rebuildFreshBeforeSubmit(
     ok: true,
     official,
     note: note ?? candidate.note ?? undefined,
-    summaryOneLine: noteRes?.summaryOneLine,
+    summaryOneLine: noteRes?.data.summaryOneLine,
     filePath: csvPath ?? candidate.filePath ?? undefined,
   };
 }
@@ -472,8 +472,6 @@ export interface SampleNote {
   csvPath?: string;
   csvPreview?: string;
   officialApiUsed?: string;
-  /** Calibrated gemini-decision-1 pre-check probabilities (5 nouls). */
-  precheck?: PreCheckAnswer;
   /** Passed the DeepSeek adversarial-scorer quality gate. */
   gatePassed?: boolean;
   /** Independent second-opinion scores (provider + pass/fail). */
@@ -749,7 +747,11 @@ export async function checkStanding(
   data: unknown,
 ): Promise<string> {
   const d = (data ?? {}) as {
-    standing?: { tier?: string; restrictedReasons?: string[] };
+    standing?: {
+      tier?: string;
+      restrictedReasons?: string[];
+      strikes?: { inWindow?: number; windowSeconds?: number; blockAt?: number };
+    };
     tier?: string;
     restricted?: boolean;
     restrictedReasons?: string[];
@@ -762,14 +764,50 @@ export async function checkStanding(
   if (tier === "restricted" && prev !== "restricted") {
     await alertRestricted(deps, reasons);
   }
+  // 3-strike auto-stop — server strike window vs our own rejected rows.
+  await updateStrikeCount(deps, d.standing?.strikes?.inWindow);
   return tier;
+}
+
+/**
+ * 3-strike auto-stop: rejected/manipulation submissions in the trailing 24h
+ * (local SQLite ∪ server inWindow count) pause auto-submit at >=3 — Delphi's
+ * hard ban is 10, so three leaves headroom for a human review. Fires ONE
+ * urgent alert per 24h.
+ */
+export async function updateStrikeCount(
+  deps: Pick<ResearchDeps, "db" | "telegram">,
+  serverInWindow?: number,
+): Promise<number> {
+  const strikes24h = Math.max(serverInWindow ?? 0, deps.db.strikesInLast24h());
+  deps.db.setState("strikes_24h", String(strikes24h));
+  if (strikes24h >= 3) {
+    deps.db.setState("auto_submit_paused", "1");
+    if (!deps.db.getState("strike_stop_at")) {
+      deps.db.setState("strike_stop_at", new Date().toISOString());
+    }
+    const alertedAt = deps.db.getState("strike_stop_alerted_at");
+    const alertDue =
+      !alertedAt || Date.now() - Date.parse(alertedAt) > 24 * 3600e3;
+    if (alertDue) {
+      deps.db.setState("strike_stop_alerted_at", new Date().toISOString());
+      await deps.telegram
+        ?.sendUrgent(
+          `🛑 Auto-submit stopped: ${strikes24h}/3 strikes in 24h ` +
+            `(Delphi ban threshold is 10). Send /resume after review.`,
+        )
+        .catch(() => false);
+    }
+  }
+  return strikes24h;
 }
 
 /** Auto-submit is allowed only when the account is clean and unpaused. */
 export function autoSubmitAllowed(db: DelphiDb): boolean {
   return (
     db.getState("standing_tier") !== "restricted" &&
-    db.getState("auto_submit_paused") !== "1"
+    db.getState("auto_submit_paused") !== "1" &&
+    db.strikesInLast24h() < 3
   );
 }
 
@@ -999,12 +1037,14 @@ export async function runResearchCycle(
       // 2. Query plan (reader chain: gemini_lite -> groq -> openrouter -> deepseek).
       let plan: QueryPlan = {};
       {
-        const isLocal = /local_language/i.test(market.category ?? "");
         const p = await readerJson<QueryPlan>(
           deps,
-          buildQueryPlanPrompt(market, potDropping),
+          buildQueryPlanPrompt(
+            market,
+            potDropping,
+            deps.cfg.inBetweenFactsEnabled !== false,
+          ),
           "query-plan",
-          isLocal,
           quotaMode,
           { task: "query-plan", marketAddress: market.address },
         );
@@ -1077,7 +1117,6 @@ export async function runResearchCycle(
             opts.qualifyMode === true,
           ),
           "extract",
-          /local_language/i.test(market.category ?? ""),
           quotaMode,
           {
             task: "extract",
@@ -1265,9 +1304,9 @@ export async function runResearchCycle(
           "note-writer",
           market.address,
         );
-        if (!noteRes?.note) continue;
+        if (!noteRes?.data.note) continue;
         out.notesWritten++;
-        const noteText = trimNoteToSentence(noteRes.note, 1500);
+        const noteText = trimNoteToSentence(noteRes.data.note, 1500);
 
         // Deterministic neutral-wording screen — no judge-addressing or
         // pipeline vocabulary may survive into a submitted note.
@@ -1293,6 +1332,7 @@ export async function runResearchCycle(
             precisionMode: isPrecisionMode(deps.db.qualificationCounts()),
             knownMarketNotes: ownNotesList,
             dataSourcesSnippets,
+            writerProvider: noteRes.provider,
           },
           market,
           {
@@ -1365,6 +1405,38 @@ export async function runResearchCycle(
           candidateIdempotencyKey(candidateId, market.address, noteText),
         );
 
+        if (factRes.checkerUnavailable) {
+          // Both checkers (Gemini + DeepSeek) down — NEVER submit. Defer to
+          // the next Gemini daily reset (00:00 Pacific) when the cutoff
+          // still allows it with a 15-min margin; otherwise skip.
+          const resetMs = nextGeminiResetMs();
+          const cutoffMs = Date.parse(market.evidenceCutoffAt);
+          if (resetMs + 15 * 60_000 < cutoffMs) {
+            deps.db.updateCandidateStatus(
+              candidateId,
+              "awaiting_checker",
+              `awaiting_checker:${new Date(resetMs).toISOString()}`,
+            );
+            deps.db.setCandidateRationale(
+              candidateId,
+              JSON.stringify({
+                writerProvider: noteRes.provider,
+                dateUtc: candidate.dateUtc ?? null,
+              }),
+            );
+            note(
+              `[${market.address}] awaiting checker until ${new Date(resetMs).toISOString()}`,
+            );
+          } else {
+            deps.db.updateCandidateStatus(
+              candidateId,
+              "skipped_checker_unavailable",
+              "checker_past_cutoff",
+            );
+            note(`[${market.address}] skipped — no checker before cutoff`);
+          }
+          continue;
+        }
         if (!factRes.pass) {
           deps.db.updateCandidateStatus(
             candidateId,
@@ -1385,7 +1457,7 @@ export async function runResearchCycle(
           direction,
           candidate,
           note: noteText,
-          summaryOneLine: noteRes.summaryOneLine ?? "",
+          summaryOneLine: noteRes.data.summaryOneLine ?? "",
           scores,
           csvPath,
           csvPreview,
@@ -1448,6 +1520,73 @@ export async function runResearchCycle(
  * snipers until `RESERVE_RELEASE_MINUTE_UTC`, then it's released to the
  * best queued candidate so no hourly slot is ever wasted.
  */
+/**
+ * Gemini-reset drain: once the checker quota resets (00:00 Pacific), re-run
+ * runFactChecks on `awaiting_checker` candidates. Passers promote to
+ * queued_ready and dispatch immediately; failures reject normally.
+ */
+export async function drainAwaitingChecker(deps: ResearchDeps): Promise<number> {
+  if (!deps.router) return 0;
+  const nowMs = Date.now();
+  let promoted = 0;
+  for (const c of deps.db.listAwaitingCheckerCandidates(20)) {
+    const m = /^awaiting_checker:(\S+)/.exec(c.blockReason ?? "");
+    const eligibleAfterMs = m ? Date.parse(m[1]!) : NaN;
+    if (Number.isFinite(eligibleAfterMs) && nowMs < eligibleAfterMs) continue;
+    const market = deps.db.getMarket(c.marketAddress);
+    if (
+      !market ||
+      !market.evidenceOpen ||
+      !c.note ||
+      !c.direction ||
+      Date.parse(market.evidenceCutoffAt) <= nowMs
+    ) {
+      deps.db.updateCandidateStatus(
+        c.id,
+        "skipped_checker_unavailable",
+        "checker_past_cutoff",
+      );
+      continue;
+    }
+    let meta: { writerProvider?: string; dateUtc?: string | null } = {};
+    try {
+      meta = JSON.parse(c.rationale ?? "{}");
+    } catch {
+      /* keep empty meta */
+    }
+    const fc = await runFactChecks(
+      {
+        db: deps.db,
+        router: deps.router,
+        precisionMode: isPrecisionMode(deps.db.qualificationCounts()),
+        writerProvider: meta.writerProvider,
+      },
+      market,
+      {
+        claim: c.claim ?? undefined,
+        dateUtc: meta.dateUtc ?? undefined,
+        direction: c.direction,
+        sourceUrl: c.sourceUrl,
+        sourceType: c.sourceType,
+        note: c.note,
+      },
+    );
+    if (fc.checkerUnavailable) continue; // still down — retry next cycle
+    if (!fc.pass) {
+      deps.db.updateCandidateStatus(
+        c.id,
+        "rejected_factcheck",
+        fc.failed.join(","),
+      );
+      continue;
+    }
+    deps.db.updateCandidateStatus(c.id, "queued_ready");
+    promoted++;
+  }
+  if (promoted > 0) await drainSubmitQueue(deps).catch(() => 0);
+  return promoted;
+}
+
 // Per-process in-flight guard — runResearchCycle fires an immediate drain
 // on every queued_ready AND the 3-minute scheduler timer fires too; only
 // one drain may run at a time so submits never race or double-send.
@@ -1584,6 +1723,12 @@ async function drainSubmitQueueInner(
     });
     note = readable.note;
     const finalFiles = readable.files;
+    // Belt-and-suspenders: a pre-written draft that never got its verified
+    // values filled can NEVER reach the submit API under any circumstance.
+    if (containsUnfilledPlaceholder(note)) {
+      deps.db.updateCandidateStatus(c.id, "blocked", "unfilled_placeholder");
+      continue;
+    }
     // Guaranteed stable Idempotency-Key on every submit & retry.
     const idemKey =
       c.idempotencyKey ??
@@ -1625,6 +1770,23 @@ async function drainSubmitQueueInner(
         `[submit] candidate=${c.id} market=${c.marketAddress} elapsedMs=${elapsedMs}`,
       );
       deps.db.setState("last_submit_latency_ms", String(elapsedMs));
+      // Change→submit latency: if this market's submit traces back to a
+      // watched-source trigger, record the delta + rolling average.
+      const changeAt = Number(
+        deps.db.getState(`watcher_change_ms_${c.marketAddress}`) ?? 0,
+      );
+      if (changeAt > 0) {
+        const delta = Math.max(0, Date.now() - changeAt);
+        const n = Number(deps.db.getState("avg_change_to_submit_n") ?? 0);
+        const avg = Number(deps.db.getState("avg_change_to_submit_ms") ?? 0);
+        deps.db.setState(
+          "avg_change_to_submit_ms",
+          String(Math.round((avg * n + delta) / (n + 1))),
+        );
+        deps.db.setState("avg_change_to_submit_n", String(n + 1));
+        deps.db.setState("last_change_to_submit_ms", String(delta));
+        deps.db.setState(`watcher_change_ms_${c.marketAddress}`, "");
+      }
       sent++;
       // Exit qualify mode the instant the buffer target is reached.
       await syncQualifyMode(deps.db, deps.telegram).catch(() => undefined);

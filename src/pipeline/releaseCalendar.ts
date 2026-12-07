@@ -242,6 +242,9 @@ export interface BuildEntryOpts {
   nowMs?: number;
   /** Refined event instant from official-page verification, when known. */
   eventUtcOverride?: string;
+  /** Multi-note: already-submitted drops only once this many submissions
+   *  exist (default 3; callers pass 1 when multi-note is disabled). */
+  maxSubmissionsPerMarket?: number;
 }
 
 export interface ReleasePlanResult {
@@ -298,9 +301,10 @@ export function planReleaseEntry(
   if (m.status !== "open" || !m.evidenceOpen) return drop("closed");
   if (Number(m.potsRemaining.judgement) <= 0) return drop("pot_empty");
   if (isRiverGaugeMarket(m)) return drop("river_gauge");
+  const maxSubs = opts.maxSubmissionsPerMarket ?? 3;
   if (
-    (opts.db && opts.db.totalSubmissionsOnMarket(m.address) > 0) ||
-    opts.submittedAddresses?.has(m.address.toLowerCase())
+    (opts.db && opts.db.totalSubmissionsOnMarket(m.address) >= maxSubs) ||
+    (maxSubs <= 1 && opts.submittedAddresses?.has(m.address.toLowerCase()))
   ) {
     return drop("already_submitted");
   }
@@ -560,6 +564,7 @@ export async function rebuildSnipeCalendar(
       allowPreEvent: opts.allowPreEvent ?? true,
       nowMs,
       eventUtcOverride,
+      maxSubmissionsPerMarket: deps.cfg.multiNoteEnabled === false ? 1 : 3,
     });
     if (!entry) {
       deps.db.deleteReleaseEntry(m.address);

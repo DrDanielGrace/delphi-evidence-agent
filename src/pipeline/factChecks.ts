@@ -1,6 +1,7 @@
 import type { CompetitionMarket, Direction } from "../types.js";
 import type { DelphiDb } from "../db/sqlite.js";
 import type { ProviderRouter, QuotaMode } from "../llm/providerRouter.js";
+import { CheckerUnavailableError } from "../llm/providerRouter.js";
 import { isOfficialPrimaryDomain } from "../sources/search.js";
 import { isNearDuplicateText } from "../utils/sanitize.js";
 import { isPrecisionMode } from "./qualifyMode.js";
@@ -27,7 +28,24 @@ export type FactCheckName =
   | "notProjectionOrOwnMath"
   | "matchesTargetStatPeriod"
   | "notNonEvent"
-  | "notStalePublicFeed";
+  | "notStalePublicFeed"
+  | "checkerUnavailable";
+
+/**
+ * ONE consolidated checker response — the single LLM call per note that
+ * evaluates all four gate dimensions at once (gemini_lite > deepseek).
+ */
+export interface ConsolidatedCheckResult {
+  exact_entity_match?: boolean;
+  exact_event_match?: boolean;
+  matches_resolution_criteria?: number;
+  adds_new_fact?: boolean;
+  likely_duplicate?: boolean;
+  adds_material_value?: boolean;
+  expected_verdict?: string;
+  confidence?: number;
+  reason?: string;
+}
 
 export interface FactCheckCandidate {
   claim?: string | null;
@@ -73,8 +91,8 @@ export interface FactCheckDeps {
   /** Fetched dataSource snippets for the duplicate/novelty gate. */
   dataSourcesSnippets?: string;
   /**
-   * Injectable exact-subject LLM gate (production: router.generateGateJson
-   * — the strict gemini_lite > groq > openrouter chain, NEVER SubQ/DeepSeek).
+   * Injectable exact-subject LLM gate (production: router.checkGateJson
+   * — the strict gemini_lite > deepseek chain, NEVER SubQ/Groq/OpenRouter).
    */
   checkExactSubject?: (input: {
     market: CompetitionMarket;
@@ -107,6 +125,19 @@ export interface FactCheckDeps {
     confidence?: number;
     reason?: string;
   } | null>;
+  /**
+   * Provider that wrote this note. When it is "deepseek" AND the checker
+   * also resolved to "deepseek" (Gemini out), the self-check rule raises
+   * every numeric threshold to 0.90 and requires all boolean fields true.
+   */
+  writerProvider?: string;
+  /** Internal: memoized result of the single consolidated checker call. */
+  consolidatedCheck?: {
+    fetched: boolean;
+    unavailable: boolean;
+    provider: string | null;
+    result: ConsolidatedCheckResult | null;
+  };
 }
 
 export interface FactCheckResult {
@@ -115,6 +146,10 @@ export interface FactCheckResult {
   /** Priority hint: fact argues AGAINST the crowd (>+100 queue boost). */
   contrarian: boolean;
   direction: Direction;
+  /** Both checkers (Gemini + DeepSeek) unavailable — defer, never submit. */
+  checkerUnavailable?: boolean;
+  /** Which provider answered the consolidated check ("gemini_lite"|"deepseek"). */
+  checkerProvider?: string;
 }
 
 /**
@@ -467,7 +502,11 @@ export async function failsExternalNovelty(
  * dropped. Deterministic checks first; a dedicated LLM novelty gate
  * (gate chain — NEVER SubQ/DeepSeek) confirms the fact adds something new.
  */
-export async function failsAlreadyKnown(
+/** Zero-cost half of the duplicate gate — external novelty vs listed
+ *  sources/headlines, near-duplicate vs known notes, pot-dropped generic
+ *  reports. Runs before ANY LLM call so deterministic rejects never spend
+ *  checker quota. */
+async function failsAlreadyKnownDeterministic(
   deps: FactCheckDeps,
   market: CompetitionMarket,
   candidate: FactCheckCandidate,
@@ -482,15 +521,7 @@ export async function failsAlreadyKnown(
   // SUBMISSIONS and any server-side/public evidence. Queued candidate
   // drafts are deliberately excluded — the pre-submit rebuild would
   // otherwise match its own queued note and self-duplicate.
-  const knownNotes: string[] = [];
-  if (deps.db) {
-    try {
-      knownNotes.push(...deps.db.ownSubmissionTexts(market.address));
-    } catch {
-      /* note lookups are best-effort */
-    }
-  }
-  knownNotes.push(...(deps.knownMarketNotes ?? []));
+  const knownNotes = collectKnownNotes(deps, market);
   for (const n of knownNotes) {
     if (n && isNearDuplicateText(claim, n)) return true;
   }
@@ -510,12 +541,23 @@ export async function failsAlreadyKnown(
       return true;
     }
   }
-  // LLM duplicate/novelty gate (only when enabled via router/injectable;
-  // fails closed whenever it runs).
-  const checker =
-    deps.checkDuplicate ??
-    (deps.router ? defaultDuplicateChecker(deps.router, deps.mode) : null);
-  if (checker) {
+  return false;
+}
+
+export async function failsAlreadyKnown(
+  deps: FactCheckDeps,
+  market: CompetitionMarket,
+  candidate: FactCheckCandidate,
+): Promise<boolean> {
+  if (await failsAlreadyKnownDeterministic(deps, market, candidate)) {
+    return true;
+  }
+  const potAlreadyDropped = judgementPotDropped(market);
+  const knownNotes = collectKnownNotes(deps, market);
+  // LLM duplicate/novelty gate — injectable in tests; production shares
+  // the ONE consolidated checker call (fails closed whenever it runs).
+  if (deps.checkDuplicate) {
+    const checker = deps.checkDuplicate;
     const threshold = resolvePrecisionMode(deps) ? 0.85 : 0.7;
     const pass = await gateCached(
       deps,
@@ -531,6 +573,23 @@ export async function failsAlreadyKnown(
         checker({ market, candidate, knownNotes, potAlreadyDropped }).catch(
           () => null,
         ),
+    );
+    if (!pass) return true;
+  } else if (deps.router) {
+    const pass = await consolidatedGate(
+      deps,
+      "dup",
+      market,
+      candidate,
+      0.7,
+      0.85,
+      (v, t, self) =>
+        self
+          ? passesSelfCheck(v)
+          : v.adds_new_fact === true &&
+            v.likely_duplicate !== true &&
+            typeof v.confidence === "number" &&
+            v.confidence >= t,
     );
     if (!pass) return true;
   }
@@ -1002,9 +1061,10 @@ function publicationVerbDatesMs(text: string): number[] {
 }
 
 // ---------------------------------------------------------------------------
-// Shared LLM-gate plumbing — all gates route through generateGateJson
-// (gemini_lite > groq > openrouter — NEVER SubQ/DeepSeek), cache their
-// pass/fail verdict in fact_check_cache, and fail closed on any error.
+// Shared LLM-gate plumbing — all gates share ONE consolidated
+// router.checkGateJson call (gemini_lite > deepseek — NEVER
+// SubQ/Groq/OpenRouter), cache their pass/fail verdict in
+// fact_check_cache, and fail closed on any error.
 // ---------------------------------------------------------------------------
 
 function resolvePrecisionMode(deps: FactCheckDeps): boolean {
@@ -1016,7 +1076,9 @@ function resolvePrecisionMode(deps: FactCheckDeps): boolean {
   }
 }
 
-/** Cached gate verdict: 1 = pass, 0 = fail; null fetches are never cached. */
+/** Cached gate verdict: 1 = pass, 0 = fail; null fetches are never cached.
+ *  DeepSeek-written notes use a `:self` key suffix so a normal-mode pass
+ *  can never bypass the stricter 0.90 self-check thresholds. */
 async function gateCached<T>(
   deps: FactCheckDeps,
   prefix: string,
@@ -1024,16 +1086,167 @@ async function gateCached<T>(
   evaluate: (v: T | null) => boolean,
   fetcher: () => Promise<T | null>,
 ): Promise<boolean> {
-  const ck = `${prefix}:${key}`;
+  const ck =
+    `${prefix}:${key}` +
+    (deps.writerProvider === "deepseek" ? ":self" : "");
   if (deps.db) {
     const c = deps.db.factCheckCacheGet(ck, FC_CACHE_TTL_MS);
     if (c !== null) return c >= 0.5;
   }
   const v = await fetcher();
-  if (v === null) return false; // fail closed, never cached
+  // Fail closed, NEVER cached — a checker outage must not poison the cache
+  // or drainAwaitingChecker would auto-fail after the Gemini reset.
+  if (v === null || deps.consolidatedCheck?.unavailable) return false;
   const pass = evaluate(v);
   deps.db?.factCheckCacheSet(ck, pass ? 1 : 0);
   return pass;
+}
+
+/** Known-note corpus for the duplicate gate and the consolidated prompt. */
+function collectKnownNotes(
+  deps: FactCheckDeps,
+  market: CompetitionMarket,
+): string[] {
+  const knownNotes: string[] = [];
+  if (deps.db) {
+    try {
+      knownNotes.push(...deps.db.ownSubmissionTexts(market.address));
+    } catch {
+      /* note lookups are best-effort */
+    }
+  }
+  knownNotes.push(...(deps.knownMarketNotes ?? []));
+  return knownNotes;
+}
+
+/** DeepSeek self-check (wrote AND checked the note): every field required. */
+function passesSelfCheck(v: ConsolidatedCheckResult): boolean {
+  return (
+    v.exact_entity_match === true &&
+    v.exact_event_match === true &&
+    typeof v.matches_resolution_criteria === "number" &&
+    v.matches_resolution_criteria >= 0.9 &&
+    v.adds_new_fact === true &&
+    v.likely_duplicate !== true &&
+    v.adds_material_value === true &&
+    v.expected_verdict === "paid" &&
+    typeof v.confidence === "number" &&
+    v.confidence >= 0.9
+  );
+}
+
+/**
+ * Mode-aware numeric threshold for one gate. DeepSeek self-check (deepseek
+ * wrote AND deepseek checked) hardens every numeric threshold to 0.90.
+ */
+function checkerThreshold(
+  deps: FactCheckDeps,
+  provider: string | null,
+  normal: number,
+  precision: number,
+): number {
+  if (provider === "deepseek" && deps.writerProvider === "deepseek") {
+    return 0.9;
+  }
+  return resolvePrecisionMode(deps) ? precision : normal;
+}
+
+/**
+ * The ONE consolidated checker call (gemini_lite > deepseek) shared by all
+ * four LLM gate dimensions. Memoized on deps so a runFactChecks pass costs
+ * exactly one checker call; CheckerUnavailableError is recorded on the
+ * memo (not thrown) so every gate still fails closed.
+ */
+async function getCheckerOutcome(
+  deps: FactCheckDeps,
+  market: CompetitionMarket,
+  candidate: FactCheckCandidate,
+): Promise<NonNullable<FactCheckDeps["consolidatedCheck"]>> {
+  if (deps.consolidatedCheck?.fetched) return deps.consolidatedCheck;
+  const outcome = {
+    fetched: true,
+    unavailable: false,
+    provider: null as string | null,
+    result: null as ConsolidatedCheckResult | null,
+  };
+  deps.consolidatedCheck = outcome;
+  if (!deps.router) return outcome;
+  try {
+    const res = await deps.router.checkGateJson<ConsolidatedCheckResult>(
+      buildConsolidatedCheckPrompt(deps, market, candidate),
+      { label: "consolidated_check", mode: deps.mode },
+    );
+    outcome.result = res.data ?? null;
+    outcome.provider = res.provider ?? null;
+  } catch (e) {
+    if (e instanceof CheckerUnavailableError) outcome.unavailable = true;
+  }
+  return outcome;
+}
+
+/**
+ * Shared single-call LLM gate evaluation: runs the memoized consolidated
+ * checker, applies `pred` with the mode-aware threshold, and caches the
+ * boolean under `prefix:key` exactly like the legacy per-gate calls.
+ */
+async function consolidatedGate(
+  deps: FactCheckDeps,
+  prefix: string,
+  market: CompetitionMarket,
+  candidate: FactCheckCandidate,
+  normal: number,
+  precision: number,
+  pred: (
+    v: ConsolidatedCheckResult,
+    threshold: number,
+    selfCheck: boolean,
+  ) => boolean,
+): Promise<boolean> {
+  let provider: string | null = null;
+  return gateCached<ConsolidatedCheckResult>(
+    deps,
+    prefix,
+    fcKey(market, candidate),
+    (v) =>
+      v !== null &&
+      pred(
+        v,
+        checkerThreshold(deps, provider, normal, precision),
+        provider === "deepseek" && deps.writerProvider === "deepseek",
+      ),
+    async () => {
+      const o = await getCheckerOutcome(deps, market, candidate);
+      provider = o.provider;
+      return o.result;
+    },
+  );
+}
+
+function buildConsolidatedCheckPrompt(
+  deps: FactCheckDeps,
+  market: CompetitionMarket,
+  candidate: FactCheckCandidate,
+): string {
+  const knownNotes = collectKnownNotes(deps, market);
+  const potAlreadyDropped = judgementPotDropped(market);
+  return [
+    gatePromptBase(market, candidate),
+    `JUDGEMENT POT ALREADY DROPPED (earlier entrants already submitted the obvious public sources): ${potAlreadyDropped}`,
+    knownNotes.length
+      ? `KNOWN NOTES ON THIS MARKET:\n${knownNotes
+          .slice(0, 12)
+          .map((n) => `- ${n.slice(0, 400)}`)
+          .join("\n")}`
+      : "KNOWN NOTES ON THIS MARKET: (none)",
+    `Evaluate ALL checks below in ONE JSON response.`,
+    `1) exact_entity_match / exact_event_match: does the candidate prove the EXACT entity named by the market AND the EXACT event/document/bill/vote/version/date the question asks about? Any different vote, scrutin, bill, milestone, version, or date counts as false.`,
+    `2) matches_resolution_criteria: 0.0-1.0 — how directly does this fact bear on the exact resolution criteria?`,
+    `3) adds_new_fact / likely_duplicate: does this candidate add a genuinely new fact vs everything already submitted/known on this market?`,
+    `4) adds_material_value / expected_verdict: does the note supply a NEW, specific, cited fact that materially changes or confirms the outcome beyond the listed sources? Predict the verdict a strict judge would return.`,
+    `Reply JSON {"exact_entity_match":<bool>,"exact_event_match":<bool>,"matches_resolution_criteria":<0.0-1.0>,"adds_new_fact":<bool>,"likely_duplicate":<bool>,"adds_material_value":<bool>,"expected_verdict":"<paid|below_minimum|duplicate|irrelevant|manipulation>","confidence":<0.0-1.0>,"reason":"<short>"} only.`,
+  ]
+    .join("\n")
+    .slice(0, 8000);
 }
 
 /** Exact-subject gate: deterministic fast-fails + LLM entity/event match. */
@@ -1043,22 +1256,37 @@ export async function matchesExactSubject(
   candidate: FactCheckCandidate,
 ): Promise<boolean> {
   if (failsExactSubjectDeterministic(market, candidate)) return false;
-  const checker =
-    deps.checkExactSubject ??
-    (deps.router ? defaultExactSubjectChecker(deps.router, deps.mode) : null);
-  if (!checker) return true;
   const threshold = resolvePrecisionMode(deps) ? 0.85 : 0.75;
-  return gateCached(
+  if (deps.checkExactSubject) {
+    const checker = deps.checkExactSubject;
+    return gateCached(
+      deps,
+      "subj",
+      fcKey(market, candidate),
+      (v) =>
+        v !== null &&
+        v.exact_entity_match === true &&
+        v.exact_event_match === true &&
+        typeof v.confidence === "number" &&
+        v.confidence >= threshold,
+      () => checker({ market, candidate }).catch(() => null),
+    );
+  }
+  if (!deps.router) return true;
+  return consolidatedGate(
     deps,
     "subj",
-    fcKey(market, candidate),
-    (v) =>
-      v !== null &&
-      v.exact_entity_match === true &&
-      v.exact_event_match === true &&
-      typeof v.confidence === "number" &&
-      v.confidence >= threshold,
-    () => checker({ market, candidate }).catch(() => null),
+    market,
+    candidate,
+    0.75,
+    0.85,
+    (v, t, self) =>
+      self
+        ? passesSelfCheck(v)
+        : v.exact_entity_match === true &&
+          v.exact_event_match === true &&
+          typeof v.confidence === "number" &&
+          v.confidence >= t,
   );
 }
 
@@ -1078,22 +1306,37 @@ export async function passesMinimumValueGate(
   ) {
     return false;
   }
-  const checker =
-    deps.checkMinimumValue ??
-    (deps.router ? defaultMinValueChecker(deps.router, deps.mode) : null);
-  if (!checker) return true;
   const threshold = resolvePrecisionMode(deps) ? 0.85 : 0.7;
-  return gateCached(
+  if (deps.checkMinimumValue) {
+    const checker = deps.checkMinimumValue;
+    return gateCached(
+      deps,
+      "val",
+      fcKey(market, candidate),
+      (v) =>
+        v !== null &&
+        v.adds_material_value === true &&
+        v.expected_verdict === "paid" &&
+        typeof v.confidence === "number" &&
+        v.confidence >= threshold,
+      () => checker({ market, candidate }).catch(() => null),
+    );
+  }
+  if (!deps.router) return true;
+  return consolidatedGate(
     deps,
     "val",
-    fcKey(market, candidate),
-    (v) =>
-      v !== null &&
-      v.adds_material_value === true &&
-      v.expected_verdict === "paid" &&
-      typeof v.confidence === "number" &&
-      v.confidence >= threshold,
-    () => checker({ market, candidate }).catch(() => null),
+    market,
+    candidate,
+    0.7,
+    0.85,
+    (v, t, self) =>
+      self
+        ? passesSelfCheck(v)
+        : v.adds_material_value === true &&
+          v.expected_verdict === "paid" &&
+          typeof v.confidence === "number" &&
+          v.confidence >= t,
   );
 }
 
@@ -1112,82 +1355,6 @@ function gatePromptBase(
   ]
     .filter(Boolean)
     .join("\n");
-}
-
-function defaultExactSubjectChecker(
-  router: ProviderRouter,
-  mode: QuotaMode = "background",
-): NonNullable<FactCheckDeps["checkExactSubject"]> {
-  return async ({ market, candidate }) => {
-    const prompt = [
-      gatePromptBase(market, candidate),
-      `Does the candidate prove the EXACT entity named by the market AND the EXACT event/document/bill/vote/version/date the question asks about? Any different vote, scrutin, bill, milestone, version, or date counts as false.`,
-      `Reply JSON {"exact_entity_match": <bool>, "exact_event_match": <bool>, "confidence": <0.0-1.0>, "reason": "<short>"} only.`,
-    ]
-      .join("\n")
-      .slice(0, 8000);
-    const res = await router
-      .generateGateJson<{
-        exact_entity_match?: boolean;
-        exact_event_match?: boolean;
-        confidence?: number;
-        reason?: string;
-      }>(prompt, { label: "exact_subject", mode })
-      .catch(() => null);
-    return res?.data ?? null;
-  };
-}
-
-function defaultMinValueChecker(
-  router: ProviderRouter,
-  mode: QuotaMode = "background",
-): NonNullable<FactCheckDeps["checkMinimumValue"]> {
-  return async ({ market, candidate }) => {
-    const prompt = [
-      gatePromptBase(market, candidate),
-      `Does this note supply a NEW, specific, cited fact that materially changes or confirms the market outcome beyond a basic check of the listed sources? Predict the verdict a strict judge would return.`,
-      `Reply JSON {"adds_material_value": <bool>, "expected_verdict": "<paid|below_minimum|duplicate|irrelevant|manipulation>", "confidence": <0.0-1.0>, "reason": "<short>"} only.`,
-    ]
-      .join("\n")
-      .slice(0, 8000);
-    const res = await router
-      .generateGateJson<{
-        adds_material_value?: boolean;
-        expected_verdict?: string;
-        confidence?: number;
-        reason?: string;
-      }>(prompt, { label: "minimum_value", mode })
-      .catch(() => null);
-    return res?.data ?? null;
-  };
-}
-
-function defaultDuplicateChecker(
-  router: ProviderRouter,
-  mode: QuotaMode = "background",
-): NonNullable<FactCheckDeps["checkDuplicate"]> {
-  return async ({ market, candidate, knownNotes, potAlreadyDropped }) => {
-    const prompt = [
-      gatePromptBase(market, candidate),
-      `JUDGEMENT POT ALREADY DROPPED (earlier entrants already submitted the obvious public sources): ${potAlreadyDropped}`,
-      knownNotes.length
-        ? `KNOWN NOTES ON THIS MARKET:\n${knownNotes.slice(0, 12).map((n) => `- ${n.slice(0, 400)}`).join("\n")}`
-        : "KNOWN NOTES ON THIS MARKET: (none)",
-      `Does this candidate add a genuinely new fact vs everything already submitted/known on this market?`,
-      `Reply JSON {"adds_new_fact": <bool>, "likely_duplicate": <bool>, "confidence": <0.0-1.0>, "reason": "<short>"} only.`,
-    ]
-      .join("\n")
-      .slice(0, 8000);
-    const res = await router
-      .generateGateJson<{
-        adds_new_fact?: boolean;
-        likely_duplicate?: boolean;
-        confidence?: number;
-        reason?: string;
-      }>(prompt, { label: "duplicate_check", mode })
-      .catch(() => null);
-    return res?.data ?? null;
-  };
 }
 
 /** Check 5 — one market, one direction (chosen_direction lock). */
@@ -1226,50 +1393,44 @@ export async function hitsResolutionCriteria(
   market: CompetitionMarket,
   candidate: FactCheckCandidate,
 ): Promise<boolean> {
-  const matcher =
-    deps.matchCriteria ??
-    (deps.router ? defaultCriteriaMatcher(deps.router, deps.mode) : null);
-  if (!matcher) return false; // no way to verify a fact-bears-on-criteria -> fail closed
-  const key = fcKey(market, candidate);
+  const key =
+    fcKey(market, candidate) +
+    (deps.writerProvider === "deepseek" ? ":self" : "");
   let score: number | null = null;
-  if (deps.db) {
-    const cached = deps.db.factCheckCacheGet(key, FC_CACHE_TTL_MS);
-    if (cached !== null) score = cached;
+  let provider: string | null = null;
+  if (deps.matchCriteria) {
+    if (deps.db) {
+      const cached = deps.db.factCheckCacheGet(key, FC_CACHE_TTL_MS);
+      if (cached !== null) score = cached;
+    }
+    if (score === null) {
+      score = await deps.matchCriteria({ market, candidate }).catch(() => null);
+      if (score !== null) deps.db?.factCheckCacheSet(key, score);
+    }
+  } else if (deps.router) {
+    // Consolidated checker path — memoized single call per candidate.
+    if (deps.db) {
+      const cached = deps.db.factCheckCacheGet(key, FC_CACHE_TTL_MS);
+      if (cached !== null) score = cached;
+    }
+    if (score === null) {
+      const o = await getCheckerOutcome(deps, market, candidate);
+      provider = o.provider;
+      const self = provider === "deepseek" && deps.writerProvider === "deepseek";
+      if (self) {
+        score = o.result !== null && passesSelfCheck(o.result) ? 1 : 0;
+      } else {
+        const v = o.result?.matches_resolution_criteria;
+        score = typeof v === "number" && Number.isFinite(v) ? v : null;
+      }
+      // Unavailable/null scores are NEVER cached (same poison rule).
+      if (score !== null && !o.unavailable) deps.db?.factCheckCacheSet(key, score);
+    }
+  } else {
+    return false; // no way to verify a fact-bears-on-criteria -> fail closed
   }
-  if (score === null) {
-    score = await matcher({ market, candidate }).catch(() => null);
-    if (score !== null) deps.db?.factCheckCacheSet(key, score);
-  }
-  const threshold = resolvePrecisionMode(deps) ? 0.8 : 0.55;
+  const threshold = checkerThreshold(deps, provider, 0.55, 0.8);
   return score !== null && score >= threshold;
-}
-
-/** Production matcher: decisions provider (gemini decisions / groq / free). */
-function defaultCriteriaMatcher(
-  router: ProviderRouter,
-  mode: QuotaMode = "background",
-): NonNullable<FactCheckDeps["matchCriteria"]> {
-  return async ({ market, candidate }) => {
-    const prompt = [
-      `MARKET QUESTION: ${market.question}`,
-      `RESOLUTION CRITERIA: ${market.resolutionCriteria ?? "(none)"}`,
-      `CANDIDATE FACT: ${candidate.claim ?? ""}`,
-      candidate.note ? `NOTE: ${candidate.note.slice(0, 1500)}` : "",
-      `Does this fact directly bear on the exact resolution criteria? ` +
-        `Reply JSON {"matches_resolution_criteria": <0.0-1.0>} only.`,
-    ]
-      .filter(Boolean)
-      .join("\n")
-      .slice(0, 8000);
-    const res = await router
-      .generateGateJson<{ matches_resolution_criteria?: number }>(prompt, {
-        label: "fact_check_criteria",
-        mode,
-      })
-      .catch(() => null);
-    const v = res?.data?.matches_resolution_criteria;
-    return typeof v === "number" && Number.isFinite(v) ? v : null;
-  };
 }
 
 /**
@@ -1285,6 +1446,8 @@ export async function runFactChecks(
   const failed: FactCheckName[] = [];
   const nowMs = deps.nowMs ?? Date.now();
 
+  // ---- Phase 1: ALL zero-cost deterministic checks FIRST (fail closed).
+  // A deterministic rejection NEVER spends a checker call.
   if (!publishedAfterMarketOpened(market, candidate)) {
     failed.push("publishedAfterMarketOpened");
   }
@@ -1299,11 +1462,6 @@ export async function runFactChecks(
   }
   if (failsNonEventCheck(candidate)) {
     failed.push("notNonEvent");
-  }
-  // Exact-subject gate — deterministic fast-fails + LLM entity/event match
-  // (gate chain only: gemini_lite > groq > openrouter, NEVER SubQ/DeepSeek).
-  if (!(await matchesExactSubject(deps, market, candidate))) {
-    failed.push("matchesExactSubject");
   }
   // No absence-as-proof before the market deadline.
   if (failsAbsenceAsProofCheck(market, candidate, nowMs)) {
@@ -1320,21 +1478,86 @@ export async function runFactChecks(
   if (!sameDirectionOnly(deps.db, market, direction)) {
     failed.push("sameDirectionOnly");
   }
+  // Deterministic halves of the four LLM gates — evaluated here so the
+  // checker is never consulted on a deterministic rejection.
+  const detExact = failsExactSubjectDeterministic(market, candidate);
+  const detMinValue = failsMinimumValueDeterministic(
+    market,
+    candidate,
+    deps.nowMs,
+    deps.qualifyMode === true,
+  );
+  const detDup = await failsAlreadyKnownDeterministic(deps, market, candidate);
+
+  const hooksInjected = !!(
+    deps.checkExactSubject ||
+    deps.matchCriteria ||
+    deps.checkDuplicate ||
+    deps.checkMinimumValue
+  );
+
+  // Deterministic gate failures get their names now — whether or not we
+  // still run the LLM gates below (injected-hook test paths).
+  if (detExact) failed.push("matchesExactSubject");
+  if (detDup) failed.push("notAlreadyKnown");
+  if (detMinValue) failed.push("passesMinimumValue");
+
+  // Deterministic rejection + no injected per-gate test hooks -> return NOW
+  // without calling deps.router.checkGateJson (zero checker quota spent,
+  // and never a false checkerUnavailable on a dead-on-arrival candidate).
+  const detRejected = failed.length > 0;
+  if (detRejected && !hooksInjected) {
+    return {
+      pass: false,
+      failed,
+      contrarian: isContrarian(market, direction),
+      direction,
+    };
+  }
+
+  // ---- Phase 2: the four gates — injected test hooks or ONE consolidated
+  // checker call (gemini_lite > deepseek — NEVER SubQ/Groq/OpenRouter).
+  if (
+    !failed.includes("matchesExactSubject") &&
+    !(await matchesExactSubject(deps, market, candidate))
+  ) {
+    failed.push("matchesExactSubject");
+  }
   if (!(await hitsResolutionCriteria(deps, market, candidate))) {
     failed.push("hitsResolutionCriteria");
   }
-  if (await failsAlreadyKnown(deps, market, candidate)) {
+  if (
+    !failed.includes("notAlreadyKnown") &&
+    (await failsAlreadyKnown(deps, market, candidate))
+  ) {
     failed.push("notAlreadyKnown");
   }
   // Minimum-value gate — deterministic fast-fails + LLM verdict check.
-  if (!(await passesMinimumValueGate(deps, market, candidate))) {
+  if (
+    !failed.includes("passesMinimumValue") &&
+    !(await passesMinimumValueGate(deps, market, candidate))
+  ) {
     failed.push("passesMinimumValue");
   }
 
-  return {
+  // Both checkers down: NEVER submit — caller defers to the Gemini reset.
+  if (deps.consolidatedCheck?.unavailable) {
+    return {
+      pass: false,
+      failed: ["checkerUnavailable"],
+      contrarian: isContrarian(market, direction),
+      direction,
+      checkerUnavailable: true,
+    };
+  }
+  const result: FactCheckResult = {
     pass: failed.length === 0,
     failed,
     contrarian: isContrarian(market, direction),
     direction,
   };
+  if (deps.consolidatedCheck?.provider) {
+    result.checkerProvider = deps.consolidatedCheck.provider;
+  }
+  return result;
 }

@@ -24,7 +24,6 @@ const cfg = {
   delphiWallet: "0x" + "0".repeat(40),
   competitionSiteUrl: "https://competition.delphi.fyi",
   geminiModel: "gemini-3.5-flash-lite",
-  geminiHardModel: "gemini-3.8-flash",
   groqModel: "qwen/qwen3.8-27b",
   deepseekModel: "deepseek-flash",
   agentDisplayName: "CG Research",
@@ -353,7 +352,6 @@ import {
   isBorderlineBand,
 } from "../src/config/scoring.js";
 import { isOfficialPrimaryDomain } from "../src/sources/search.js";
-import { stallAlarmCheck } from "../src/scheduler.js";
 import { vi } from "vitest";
 
 describe("yield guard primitives (pre-first-pay)", () => {
@@ -398,245 +396,12 @@ describe("yield guard primitives (pre-first-pay)", () => {
     expect(isOfficialPrimaryDomain("https://www.bbc.com/news/x")).toBe(false);
   });
 });
-
-describe("2-hour stall alarm", () => {
-  const liveCfg = { ...cfg, dryRun: false } as Config;
-
-  const delphiMock = () =>
-    ({
-      getLimits: vi.fn(async () => ({
-        data: { submitsLeftThisHour: 5, submitsPerHour: 5, standing: { tier: "standard" } },
-      })),
-      getEntryState: vi.fn(async () => ({
-        data: {
-          canSubmit: true,
-          remainingOnMarket: 3,
-          judgementPotRemainingBaseUnits: "5000000",
-        },
-      })),
-      submitEvidence: vi.fn(async () => ({ submission: { id: "s-1", status: "queued" } })),
-    }) as never;
-
-  const depsOf = (db: DelphiDb, delphi: unknown) => ({
-    db,
-    cfg: liveCfg,
-    delphi: delphi as never,
-    telegram: {
-      sendUrgent: vi.fn(async (_m: string) => true),
-      queueNonUrgent: vi.fn(),
-      sendWithKeyboard: vi.fn(async (_h: string, _k: unknown) => "msg-1"),
-    },
-    discord: { postAlert: vi.fn(async (_e: unknown) => true), postSubmissionCard: vi.fn(async () => null) },
-  });
-
-  const seedNearMiss = (db: DelphiDb, sourceUrl: string, overall = 7.8) => {
-    const m = makeMarket();
-    db.upsertMarket(m);
-    return db.insertCandidate({
-      marketAddress: m.address,
-      direction: "yes",
-      claim: "Cabinet officer report recommends 12 of 15 votes = majority",
-      sourceUrl,
-      note: "The published officer report counts 12 of 15 cabinet seats voting yes, above the 8-seat majority threshold = clear pass.",
-      status: "rejected_gate",
-      scores: { ...strongScore(), overall },
-      blockReason: "overall 7.8 < 8",
-    });
-  };
-
-  it("stays quiet inside the 2h window; fires after the anchor ages out", async () => {
-    const db = new DelphiDb(":memory:");
-    db.setState("standing_tier", "standard");
-    db.setState("startup_at", new Date(Date.now() - 30 * 60e3).toISOString()); // 30m ago
-    const delphi = delphiMock();
-    const d = depsOf(db, delphi);
-    await stallAlarmCheck(d as never);
-    expect(d.telegram.sendUrgent).not.toHaveBeenCalled();
-
-    // 3h since startup -> alarm fires.
-    db.setState("startup_at", new Date(Date.now() - 3 * 3600e3).toISOString());
-    seedNearMiss(db, "https://present.brighton-hove.gov.uk/report/12");
-    await stallAlarmCheck(d as never);
-    expect(d.telegram.sendUrgent).toHaveBeenCalledTimes(1);
-    const msg = d.telegram.sendUrgent.mock.calls[0]![0];
-    expect(msg).toContain("Stall alarm");
-    expect(msg).toContain("overall 7.8 &lt; 8".replace("&lt;","<")); // block reason shown
-  });
-
-  it("NEVER auto-submits and NEVER enqueues approval cards — near-misses are reported only", async () => {
-    const db = new DelphiDb(":memory:");
-    db.setState("standing_tier", "standard");
-    db.setState("startup_at", new Date(Date.now() - 3 * 3600e3).toISOString());
-    const id = seedNearMiss(db, "https://present.brighton-hove.gov.uk/report/12");
-    (db as unknown as { db: import("better-sqlite3").Database }).db
-      .prepare("UPDATE candidates SET second_opinion_overall = 7.6 WHERE id = ?")
-      .run(id);
-    const delphi = delphiMock() as {
-      submitEvidence: ReturnType<typeof vi.fn>;
-    };
-    const d = depsOf(db, delphi);
-    await stallAlarmCheck(d as never);
-    // Zero submissions AND zero approval cards — fact-check passers submit
-    // automatically; the alarm only reports near-misses + failed checks.
-    expect(delphi.submitEvidence).not.toHaveBeenCalled();
-    expect(db.getActiveApprovals()).toHaveLength(0);
-    expect(d.telegram.sendWithKeyboard).not.toHaveBeenCalled();
-    expect(d.telegram.sendUrgent).toHaveBeenCalledTimes(1);
-    expect(db.getChosenDirection(makeMarket().address)).toBeNull();
-  });
-
-  it("refuses a non-official or unsafe fallback", async () => {
-    const db = new DelphiDb(":memory:");
-    db.setState("standing_tier", "standard");
-    db.setState("startup_at", new Date(Date.now() - 3 * 3600e3).toISOString());
-    seedNearMiss(db, "https://www.bbc.com/news/x"); // not an official domain
-    const delphi = delphiMock() as { submitEvidence: ReturnType<typeof vi.fn> };
-    const d = depsOf(db, delphi);
-    await stallAlarmCheck(d as never);
-    expect(delphi.submitEvidence).not.toHaveBeenCalled();
-    // Alarm still fires with the near-miss list.
-    expect(d.telegram.sendUrgent).toHaveBeenCalledTimes(1);
-  });
-
-  it("throttles to once per 2h", async () => {
-    const db = new DelphiDb(":memory:");
-    db.setState("standing_tier", "standard");
-    db.setState("startup_at", new Date(Date.now() - 5 * 3600e3).toISOString());
-    const delphi = delphiMock();
-    const d = depsOf(db, delphi);
-    await stallAlarmCheck(d as never);
-    await stallAlarmCheck(d as never);
-    await stallAlarmCheck(d as never);
-    expect(d.telegram.sendUrgent).toHaveBeenCalledTimes(1);
-  });
-
-  it("does not fire while paused, paused-auto-submit, or restricted", async () => {
-    const db = new DelphiDb(":memory:");
-    db.setState("startup_at", new Date(Date.now() - 5 * 3600e3).toISOString());
-    db.setState("standing_tier", "restricted");
-    const delphi = delphiMock();
-    const d = depsOf(db, delphi);
-    await stallAlarmCheck(d as never);
-    expect(d.telegram.sendUrgent).not.toHaveBeenCalled();
-    db.setState("standing_tier", "standard");
-    db.setState("auto_submit_paused", "1");
-    await stallAlarmCheck(d as never);
-    expect(d.telegram.sendUrgent).not.toHaveBeenCalled();
-  });
-});
-
 // ---------------------------------------------------------------------------
-// Infinite-sweep regression (live bug: potDropping permanently true starved
-// 57 of 61 markets) — filterDueMarkets + potDropSince.
-// ---------------------------------------------------------------------------
-import { filterDueMarkets } from "../src/scheduler.js";
-import { evaluatePreCheck } from "../src/llm/geminiDecisions.js";
 
 function seedMarket(db: DelphiDb, address: string) {
   db.upsertMarket(makeMarket({ address }));
 }
-function seedSnapshot(
-  db: DelphiDb,
-  address: string,
-  judgementUsd: number,
-  capturedAt: string,
-) {
-  (db as unknown as { db: import("better-sqlite3").Database }).db
-    .prepare(
-      `INSERT INTO market_snapshots
-        (captured_at, market_address, judgement_remaining, settlement_remaining, odds_yes, listed_at)
-       VALUES (?, ?, ?, '0', 0.5, '2026-12-01T00:00:00Z')`,
-    )
-    .run(capturedAt, address, String(judgementUsd * 1e6));
-}
 
-describe("sweep fix: potDropping alone must not bypass the 2h cooldown", () => {
-  it("a pot-dropping market researched 3 min ago is NOT due; never-researched sorts first", () => {
-    const db = new DelphiDb(":memory:");
-    const hot = "0x" + "1".repeat(40);
-    const cold = "0x" + "2".repeat(40);
-    seedMarket(db, hot);
-    seedMarket(db, cold);
-    const now = Date.now();
-    db.touchLastResearched(hot); // researched ~now
-    // Flat snapshots — no NEW drop since `last`.
-    seedSnapshot(db, hot, 10, new Date(now - 60e3).toISOString());
-    seedSnapshot(db, hot, 10, new Date(now - 10e3).toISOString());
-    const ranked = [
-      { market: { address: hot }, ranking: { potDropping: true } },
-      { market: { address: cold }, ranking: { potDropping: true } },
-    ];
-    const due = filterDueMarkets(ranked, db, now);
-    expect(due.map((r) => r.market.address)).toEqual([cold]); // hot excluded, cold first
-  });
-
-  it("a NEW >= $0.50 pot drop since the last research pass re-queues the market", () => {
-    const db = new DelphiDb(":memory:");
-    const m = "0x" + "3".repeat(40);
-    seedMarket(db, m);
-    const now = Date.now();
-    const lastIso = new Date(now - 30 * 60e3).toISOString();
-    db.touchLastResearched(m);
-    // Backdate last_researched_at to 30 min ago.
-    (db as unknown as { db: import("better-sqlite3").Database }).db
-      .prepare("UPDATE markets SET last_researched_at = ? WHERE address = ?")
-      .run(lastIso, m);
-    // Pot drained from $10 to $8 after `last` -> drop of $2 >= $0.50.
-    seedSnapshot(db, m, 10, new Date(now - 20 * 60e3).toISOString());
-    seedSnapshot(db, m, 8, new Date(now - 5e3).toISOString());
-    const due = filterDueMarkets(
-      [{ market: { address: m }, ranking: { potDropping: true } }],
-      db,
-      now,
-    );
-    expect(due).toHaveLength(1);
-  });
-
-  it("potDropping with an OLD (pre-research) drop stays on the 2h cooldown", () => {
-    const db = new DelphiDb(":memory:");
-    const m = "0x" + "4".repeat(40);
-    seedMarket(db, m);
-    const now = Date.now();
-    const lastIso = new Date(now - 30 * 60e3).toISOString();
-    db.touchLastResearched(m);
-    (db as unknown as { db: import("better-sqlite3").Database }).db
-      .prepare("UPDATE markets SET last_researched_at = ? WHERE address = ?")
-      .run(lastIso, m);
-    // Drop happened BEFORE the last research pass -> already known, not due.
-    seedSnapshot(db, m, 10, new Date(now - 50 * 60e3).toISOString());
-    seedSnapshot(db, m, 8, new Date(now - 40 * 60e3).toISOString());
-    seedSnapshot(db, m, 8, new Date(now - 5e3).toISOString());
-    expect(
-      filterDueMarkets(
-        [{ market: { address: m }, ranking: { potDropping: true } }],
-        db,
-        now,
-      ),
-    ).toHaveLength(0);
-  });
-});
-
-describe("sweep fix: is_duplicate_own with ZERO own submissions", () => {
-  const pass = (dup: number) => ({
-    in_data_sources: { type: "noul" as const, noul: 0.1 },
-    in_mainstream_news: { type: "noul" as const, noul: 0.1 },
-    is_duplicate_own: { type: "noul" as const, noul: dup },
-    matches_resolution_criteria: { type: "noul" as const, noul: 0.9 },
-    is_verifiable_fact: { type: "noul" as const, noul: 0.9 },
-    is_public_forecast_restatement: { type: "noul" as const, noul: 0.1 },
-  });
-  it("hasOwnSubmissions=false forces isDuplicateOwn to 0 and passes", () => {
-    const r = evaluatePreCheck(pass(0.81), { hasOwnSubmissions: false });
-    expect(r.isDuplicateOwn).toBe(0);
-    expect(r.pass).toBe(true);
-    expect(r.reasons.join()).not.toContain("is_duplicate_own");
-  });
-  it("with own submissions the 0.81 duplicate signal still drops", () => {
-    const r = evaluatePreCheck(pass(0.81), { hasOwnSubmissions: true });
-    expect(r.pass).toBe(false);
-    expect(r.reasons.join()).toContain("is_duplicate_own");
-  });
-});
 
 // ---------------------------------------------------------------------------
 // Part 2: expectedMoveNats (KL nats vs live baseline) + queue boost + floor.

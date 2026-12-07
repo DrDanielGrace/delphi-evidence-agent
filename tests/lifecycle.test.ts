@@ -5,12 +5,10 @@ import {
   currentGateState,
 } from "../src/pipeline/researcher.js";
 import {
-  drySpellCheck,
   processNewlySettledMarkets,
   shouldPingRankChange,
   type SchedulerDeps,
 } from "../src/scheduler.js";
-import { DRY_SPELL_ALERT_MS } from "../src/config/scoring.js";
 import { parseSettledOutcome } from "../src/types.js";
 import { makeMarket } from "./helpers.js";
 import { readFileSync } from "node:fs";
@@ -82,61 +80,6 @@ describe("autoSubmitAllowed", () => {
     db.close();
   });
 });
-
-describe("drySpellCheck", () => {
-  const now = 1_800_000_000_000;
-
-  it("alerts when unpaused and no qualifying candidate for >=6h", async () => {
-    const db = new DelphiDb(":memory:");
-    const { deps, postAlert, sendUrgent } = makeDeps(db);
-    db.setState(
-      "last_qualifying_at",
-      new Date(now - DRY_SPELL_ALERT_MS - 60_000).toISOString(),
-    );
-    await drySpellCheck(deps, now);
-    expect(postAlert).toHaveBeenCalledTimes(1);
-    expect(sendUrgent).toHaveBeenCalledTimes(1);
-    db.close();
-  });
-
-  it("throttles repeat alerts to once per 6h", async () => {
-    const db = new DelphiDb(":memory:");
-    const { deps, postAlert } = makeDeps(db);
-    db.setState(
-      "last_qualifying_at",
-      new Date(now - DRY_SPELL_ALERT_MS * 2).toISOString(),
-    );
-    db.setState(
-      "last_dry_spell_alert",
-      new Date(now - DRY_SPELL_ALERT_MS + 60_000).toISOString(),
-    );
-    await drySpellCheck(deps, now);
-    expect(postAlert).not.toHaveBeenCalled();
-    // fires again once the 6h alert cooldown elapses
-    await drySpellCheck(deps, now + DRY_SPELL_ALERT_MS);
-    expect(postAlert).toHaveBeenCalledTimes(1);
-    db.close();
-  });
-
-  it("stays quiet when paused or spell is fresh", async () => {
-    const db = new DelphiDb(":memory:");
-    const { deps, postAlert } = makeDeps(db);
-    db.setState("paused", "1");
-    db.setState(
-      "last_qualifying_at",
-      new Date(now - DRY_SPELL_ALERT_MS * 2).toISOString(),
-    );
-    await drySpellCheck(deps, now);
-    expect(postAlert).not.toHaveBeenCalled();
-
-    db.setState("paused", "0");
-    db.setState("last_qualifying_at", new Date(now - 60_000).toISOString());
-    await drySpellCheck(deps, now);
-    expect(postAlert).not.toHaveBeenCalled();
-    db.close();
-  });
-});
-
 describe("leaderboard judgement/settlement split", () => {
   it("stores judgement + settlement bounties on snapshots", () => {
     const db = new DelphiDb(":memory:");

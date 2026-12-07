@@ -174,33 +174,42 @@ describe("H6 speed", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const router = {
-      generateGateJson: vi.fn(async (_p: string, o?: { label?: string }) => {
-        if (o?.label === "fact_check_criteria") {
-          return { data: { matches_resolution_criteria: 0.9 }, provider: "gemini_lite" };
-        }
-        if (o?.label === "exact_subject") {
-          return { data: { exact_entity_match: true, exact_event_match: true, confidence: 0.95 }, provider: "gemini_lite" };
-        }
-        if (o?.label === "minimum_value") {
-          return { data: { adds_material_value: true, expected_verdict: "paid", confidence: 0.95 }, provider: "gemini_lite" };
-        }
-        return { data: { adds_new_fact: true, likely_duplicate: false, confidence: 0.95 }, provider: "gemini_lite" };
-      }),
-      generateReaderJson: vi.fn(
+      checkGateJson: vi.fn(async () => ({
+        data: {
+          exact_entity_match: true,
+          exact_event_match: true,
+          matches_resolution_criteria: 0.9,
+          adds_new_fact: true,
+          likely_duplicate: false,
+          adds_material_value: true,
+          expected_verdict: "paid",
+          confidence: 0.95,
+          reason: "ok",
+        },
+        provider: "gemini_lite",
+      })),
+      writeJson: vi.fn(
         async (_p: string, o?: { label?: string }) => {
-          if (o?.label === "plan") {
+          if (o?.label === "query-plan" || o?.label === "plan") {
             return {
               data: {
                 localQueries: ["council harbor lease decision record"],
                 englishQueries: [],
               },
-              provider: "gemini_lite",
+              provider: "subq",
             };
           }
-          if (o?.label === "fact_check_criteria") {
+          if (o?.label === "note-writer" || o?.label === "rebuild-note") {
             return {
-              data: { matches_resolution_criteria: 0.9 },
-              provider: "gemini_lite",
+              data: {
+                note:
+                  "Dated fact: the council published the harbor lease decision " +
+                  `record on the official city site on ${fresh.slice(0, 10)}. ` +
+                  "Primary source: official record, published recently. This " +
+                  "addresses the resolution criteria named in the market question.",
+                summaryOneLine: "council published record",
+              },
+              provider: "subq",
             };
           }
           return {
@@ -225,21 +234,10 @@ describe("H6 speed", () => {
                 },
               ],
             },
-            provider: "gemini_lite",
+            provider: "subq",
           };
         },
       ),
-      writeNoteJson: vi.fn(async () => ({
-        data: {
-          note:
-            "Dated fact: the council published the harbor lease decision " +
-            `record on the official city site on ${fresh.slice(0, 10)}. ` +
-            "Primary source: official record, published recently. This " +
-            "addresses the resolution criteria named in the market question.",
-          summaryOneLine: "council published record",
-        },
-        provider: "gemini_lite",
-      })),
     } as unknown as ProviderRouter;
 
     const submitSpy = vi.fn(async () => ({
@@ -519,7 +517,7 @@ describe("H1 shared ranking", () => {
     db.close();
   });
 
-  it("already-submitted market gets the 0.4x discount and ranks below an equal untouched market", () => {
+  it("already-submitted market gets the 0.7x multi-note discount and ranks below an equal untouched market", () => {
     const db = new DelphiDb(":memory:");
     const a = makeMarket({
       address: "0x" + "4".repeat(40),
@@ -542,7 +540,8 @@ describe("H1 shared ranking", () => {
     const ra = ranked.find((r) => r.market.address === a.address)!;
     const rb = ranked.find((r) => r.market.address === b.address)!;
     expect(rb.ranking.score).toBeGreaterThan(ra.ranking.score);
-    expect(ra.ranking.score).toBeCloseTo(rb.ranking.score * 0.4, 1);
+    // Multi-note is on by default: gentler 0.7x while slots remain.
+    expect(ra.ranking.score).toBeCloseTo(rb.ranking.score * 0.7, 1);
     expect(ranked[0].market.address).toBe(b.address);
     db.close();
   });
@@ -692,35 +691,31 @@ describe("3-market-type dry-run", () => {
       `This directly addresses the resolution criteria named in the market question.`;
 
     const router = {
-      generateGateJson: vi.fn(async (_p: string, o?: { label?: string }) => {
-        if (o?.label === "fact_check_criteria") {
-          return {
-            data: { matches_resolution_criteria: 0.9 },
-            provider: "gemini_lite",
-          };
-        }
-        if (o?.label === "exact_subject") {
-          return {
-            data: { exact_entity_match: true, exact_event_match: true, confidence: 0.95 },
-            provider: "gemini_lite",
-          };
-        }
-        if (o?.label === "minimum_value") {
-          return {
-            data: { adds_material_value: true, expected_verdict: "paid", confidence: 0.95 },
-            provider: "gemini_lite",
-          };
-        }
-        return {
-          data: { adds_new_fact: true, likely_duplicate: false, confidence: 0.95 },
-          provider: "gemini_lite",
-        };
-      }),
-      generateReaderJson: vi.fn(
+      checkGateJson: vi.fn(async () => ({
+        data: {
+          exact_entity_match: true,
+          exact_event_match: true,
+          matches_resolution_criteria: 0.9,
+          adds_new_fact: true,
+          likely_duplicate: false,
+          adds_material_value: true,
+          expected_verdict: "paid",
+          confidence: 0.95,
+          reason: "ok",
+        },
+        provider: "gemini_lite",
+      })),
+      writeJson: vi.fn(
         async (prompt: string, o?: { label?: string }) => {
-          if (o?.label === "fact_check_criteria") {
+          if (o?.label === "replay-note" || o?.label === "note-writer" || o?.label === "rebuild-note") {
+            const c = Object.values(candByAddr).find((x) =>
+              prompt.includes((x as { claim: string }).claim.slice(0, 40)),
+            ) as { claim: string; sourceUrl: string } | undefined;
             return {
-              data: { matches_resolution_criteria: 0.9 },
+              data: {
+                note: c ? noteFor(c.claim, c.sourceUrl) : "no note",
+                summaryOneLine: "s",
+              },
               provider: "gemini_lite",
             };
           }
@@ -737,18 +732,6 @@ describe("3-market-type dry-run", () => {
           };
         },
       ),
-      writeNoteJson: vi.fn(async (prompt: string) => {
-        const c = Object.values(candByAddr).find((x) =>
-          prompt.includes((x as { claim: string }).claim.slice(0, 40)),
-        ) as { claim: string; sourceUrl: string } | undefined;
-        return {
-          data: {
-            note: c ? noteFor(c.claim, c.sourceUrl) : "no note",
-            summaryOneLine: "s",
-          },
-          provider: "gemini_lite",
-        };
-      }),
     } as unknown as ProviderRouter;
 
     const dry = await replayUrlCache({ db, router }, { dryRun: true });

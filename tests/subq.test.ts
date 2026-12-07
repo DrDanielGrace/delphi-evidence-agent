@@ -16,7 +16,6 @@ function testCfg(overrides: Partial<Config> = {}): Config {
     competitionSiteUrl: "https://c.test",
     geminiApiKey: "gk",
     geminiModel: "g",
-    geminiHardModel: "g",
     groqApiKey: "k",
     groqModel: "g",
     openrouterApiKey: "k",
@@ -46,6 +45,7 @@ function res(body: unknown, status = 200): Response {
   return {
     ok: status >= 200 && status < 300,
     status,
+    headers: { get: () => null },
     text: async () => text,
     json: async () => JSON.parse(text),
   } as unknown as Response;
@@ -131,11 +131,11 @@ describe("subq", () => {
       if (url.includes("generativelanguage")) return geminiOk(EXTRACT_JSON);
       return chatOk(EXTRACT_JSON);
     });
-    const r = await router.generateReaderJson<typeof EXTRACT_JSON>("prompt", {
+    const r = await router.writeJson<typeof EXTRACT_JSON>("prompt", {
       label: "extract",
       task: "extract",
     });
-    expect(r.provider).toBe("gemini_lite");
+    expect(r.provider).toBe("groq");
     expect(r.data.candidates).toHaveLength(1);
     expect(subqCalls(calls)).toHaveLength(0);
   });
@@ -150,14 +150,14 @@ describe("subq", () => {
       return chatOk(EXTRACT_JSON);
     });
     const t0 = Date.now();
-    const r = await router.generateReaderJson<typeof EXTRACT_JSON>("prompt", {
+    const r = await router.writeJson<typeof EXTRACT_JSON>("prompt", {
       label: "extract",
       task: "extract",
       marketAddress: "0xabc",
     });
     // SubQ still in-flight (unreleased) — primary result must come back fast.
     expect(Date.now() - t0).toBeLessThan(2000);
-    expect(r.provider).toBe("gemini_lite");
+    expect(r.provider).toBe("groq");
     expect(subqCalls(calls)).toHaveLength(1); // fired, not awaited
     releaseSubq(chatOk(EXTRACT_JSON));
     await vi.waitFor(() => {
@@ -183,9 +183,9 @@ describe("subq", () => {
     const db = new DelphiDb(":memory:");
     const { router, calls } = makeRouter(testCfg({ subqMode: "primary" }), db, (url) => {
       if (url.includes("api.subq.ai")) return chatOk({ candidates: [] });
-      return geminiOk({ candidates: [] });
+      return chatOk({ candidates: [] });
     });
-    const r = await router.generateReaderJson<{ candidates: unknown[] }>("p", {
+    const r = await router.writeJson<{ candidates: unknown[] }>("p", {
       label: "extract",
       task: "extract",
     });
@@ -199,29 +199,30 @@ describe("subq", () => {
     expect(calls.filter((c) => !c.url.includes("api.subq.ai"))).toHaveLength(0);
   });
 
-  it("mode=primary generateGateJson + writeNoteJson NEVER call api.subq.ai", async () => {
+  it("mode=primary checkGateJson NEVER calls subq; writeJson uses SubQ first", async () => {
     const db = new DelphiDb(":memory:");
     const { router, calls } = makeRouter(testCfg({ subqMode: "primary" }), db, (url) => {
       if (url.includes("api.subq.ai")) return chatOk({ note: "n" });
       if (url.includes("api.deepseek.com")) return chatOk({ note: "d" });
-      return geminiOk({ note: "g", exact_entity_match: true });
+      if (url.includes("generativelanguage")) return geminiOk({ note: "g", exact_entity_match: true });
+      return chatOk({ note: "d" });
     });
-    // Gate checks route strictly gemini_lite > groq > openrouter.
-    const g = await router.generateGateJson<{ exact_entity_match?: boolean }>("p", {
-      label: "exact_subject",
+    // Gate checks route strictly gemini_lite > deepseek — NEVER subq.
+    const g = await router.checkGateJson<{ exact_entity_match?: boolean }>("p", {
+      label: "consolidated_check",
     });
     expect(g.provider).toBe("gemini_lite");
-    // Non-reader task on generateReaderJson also skips SubQ in primary.
-    const fc = await router.generateReaderJson<{ matches_resolution_criteria?: number }>("p", {
-      label: "fact_check_criteria",
-      task: "fact_check_criteria",
+    // writeJson (extract / note-writer) leads with SubQ in primary mode.
+    const fc = await router.writeJson<{ matches_resolution_criteria?: number }>("p", {
+      label: "extract",
+      task: "extract",
     });
-    expect(fc.provider).not.toBe("subq");
-    // Note writer returns to the deepseek-first chain.
-    const w = await router.writeNoteJson<{ note: string }>("p", "note-writer");
-    expect(w.provider).toBe("deepseek");
-    // Zero SubQ calls happened anywhere.
-    expect(subqCalls(calls)).toHaveLength(0);
+    expect(fc.provider).toBe("subq");
+    const w = await router.writeJson<{ note: string }>("p", { label: "note-writer" });
+    expect(w.provider).toBe("subq");
+    // SubQ served both writes; the gate used Gemini only.
+    expect(subqCalls(calls)).toHaveLength(2);
+    expect(calls.filter((c) => c.url.includes("api.groq.com"))).toHaveLength(0);
   });
 
   it("search order: SearXNG fail -> SubQ web_search_preview -> never reaches Serper", async () => {
@@ -305,10 +306,10 @@ describe("subq", () => {
             return chatOk(EXTRACT_JSON); // success resets the failure counter
         }
       }
-      return geminiOk(EXTRACT_JSON);
+      return chatOk(EXTRACT_JSON);
     });
     const read = () =>
-      router.generateReaderJson<typeof EXTRACT_JSON>("p", { label: "extract", task: "extract" });
+      router.writeJson<typeof EXTRACT_JSON>("p", { label: "extract", task: "extract" });
     for (const m of ["timeout", "429", "500", "empty", "badjson", "length"]) {
       mode = "ok";
       const okR = await read(); // success keeps consecutiveFailures at 0
@@ -316,7 +317,7 @@ describe("subq", () => {
       mode = m;
       const before = subqCalls(calls).length;
       const r = await read();
-      expect(r.provider).toBe("gemini_lite"); // instant fallback
+      expect(r.provider).toBe("groq"); // instant fallback
       expect(r.data.candidates).toHaveLength(1);
       expect(subqCalls(calls).length).toBe(before + 1); // SubQ was tried first
     }
@@ -326,18 +327,18 @@ describe("subq", () => {
     const db = new DelphiDb(":memory:");
     const { router, calls } = makeRouter(testCfg({ subqMode: "primary" }), db, (url) => {
       if (url.includes("api.subq.ai")) return res({ error: { message: "down" } }, 500);
-      return geminiOk(EXTRACT_JSON);
+      return chatOk(EXTRACT_JSON);
     });
     const read = () =>
-      router.generateReaderJson<typeof EXTRACT_JSON>("p", { label: "extract", task: "extract" });
+      router.writeJson<typeof EXTRACT_JSON>("p", { label: "extract", task: "extract" });
     for (let i = 0; i < 3; i++) {
       const r = await read();
-      expect(r.provider).toBe("gemini_lite");
+      expect(r.provider).toBe("groq");
     }
     expect(subqCalls(calls)).toHaveLength(3);
     expect(db.getState("subq_paused_since")).toBeTruthy();
     const r4 = await read();
-    expect(r4.provider).toBe("gemini_lite");
+    expect(r4.provider).toBe("groq");
     expect(subqCalls(calls)).toHaveLength(3); // skipped SubQ entirely
   });
 
@@ -372,18 +373,18 @@ describe("subq", () => {
       db,
       (url) => {
         if (url.includes("api.subq.ai")) return res({ error: { message: "pay up" } }, 402);
-        return geminiOk(EXTRACT_JSON);
+        return chatOk(EXTRACT_JSON);
       },
       { onTelegramAlert: (m) => alerts.push(m) },
     );
     const read = () =>
-      router.generateReaderJson<typeof EXTRACT_JSON>("p", { label: "extract", task: "extract" });
+      router.writeJson<typeof EXTRACT_JSON>("p", { label: "extract", task: "extract" });
     const r1 = await read();
-    expect(r1.provider).toBe("gemini_lite");
+    expect(r1.provider).toBe("groq");
     expect(db.getState("subq_billing_disabled")).toBe("1");
     expect(alerts.filter((a) => a.includes("billing guard"))).toHaveLength(1);
     const r2 = await read();
-    expect(r2.provider).toBe("gemini_lite");
+    expect(r2.provider).toBe("groq");
     expect(subqCalls(calls)).toHaveLength(1); // no second SubQ attempt
     expect(alerts).toHaveLength(1);
   });
@@ -414,21 +415,21 @@ describe("subq", () => {
     expect(full.startsWith(normal.slice(0, 400))).toBe(true); // schema+rules at top
     const { router, calls } = makeRouter(testCfg({ subqMode: "primary" }), db, (url) => {
       if (url.includes("api.subq.ai")) return res({ error: { message: "down" } }, 500);
-      return geminiOk(EXTRACT_JSON);
+      return chatOk(EXTRACT_JSON);
     });
-    const r = await router.generateReaderJson<typeof EXTRACT_JSON>(normal, {
+    const r = await router.writeJson<typeof EXTRACT_JSON>(normal, {
       label: "extract",
       task: "extract",
       fullPrompt: full,
     });
-    expect(r.provider).toBe("gemini_lite");
+    expect(r.provider).toBe("groq");
     const subqBody = subqCalls(calls)[0].body;
     const subqPrompt = (subqBody.messages as { content: string }[])[0].content;
     expect(subqPrompt.length).toBeGreaterThan(8_000); // big-context fullPrompt
-    const gemBody = calls.find((c) => c.url.includes("generativelanguage"))!.body;
-    const gemPrompt = (
-      gemBody.contents as { parts: { text: string }[] }[]
-    )[0].parts[0].text;
-    expect(gemPrompt.length).toBeLessThanOrEqual(MAX_PROMPT_CHARS);
+    const groqBody = calls.find((c) => c.url.includes("api.groq.com"))!.body;
+    const groqPrompt = (
+      groqBody.messages as { content: string }[]
+    )[0].content;
+    expect(groqPrompt.length).toBeLessThanOrEqual(MAX_PROMPT_CHARS);
   });
 });

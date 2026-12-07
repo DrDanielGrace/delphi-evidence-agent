@@ -1,7 +1,6 @@
 import type { CompetitionMarket, Direction, ScoreCandidate } from "../types.js";
 import type { DelphiDb } from "../db/sqlite.js";
 import type { ProviderRouter } from "../llm/providerRouter.js";
-import type { GeminiClient } from "../llm/gemini.js";
 import type { DeepSeekClient } from "../llm/deepseek.js";
 import {
   buildExtractAndNoveltyPrompt,
@@ -40,7 +39,6 @@ import { isRiverGaugeMarket } from "../config/scoring.js";
 export interface ReplayDeps {
   db: DelphiDb;
   router?: ProviderRouter;
-  gemini?: GeminiClient;
   deepseek?: DeepSeekClient;
 }
 
@@ -175,34 +173,23 @@ async function readerJson<T>(
   prompt: string,
   label: string,
 ): Promise<T | null> {
-  if (deps.router) {
-    try {
-      const r = await deps.router.generateReaderJson<T>(prompt, {
-        label,
-        mode: "background",
-      });
-      return r.data;
-    } catch {
-      return null;
-    }
-  }
-  if (!deps.gemini) return null;
-  try {
-    return await deps.gemini.generateJson<T>(prompt, label);
-  } catch {
-    return null;
-  }
+  const r = await writerJson<T>(deps, prompt, label);
+  return r?.data ?? null;
 }
 
 async function writerJson<T>(
   deps: ReplayDeps,
   prompt: string,
   label: string,
-): Promise<T | null> {
+): Promise<{ data: T; provider: string } | null> {
   if (deps.router) {
     try {
-      const r = await deps.router.writeNoteJson<T>(prompt, label);
-      return r.data;
+      const r = await deps.router.writeJson<T>(prompt, {
+        label,
+        mode: "background",
+        task: "extract",
+      });
+      return { data: r.data, provider: r.provider };
     } catch {
       return null;
     }
@@ -214,7 +201,7 @@ async function writerJson<T>(
       thinking: "disabled",
       label,
     });
-    return r.data;
+    return { data: r.data, provider: "deepseek" };
   } catch {
     return null;
   }
@@ -361,11 +348,11 @@ export async function replayUrlCache(
         ),
         "replay-note",
       );
-      if (!noteRes?.note) {
+      if (!noteRes?.data.note) {
         bump("note_writer_failed");
         continue;
       }
-      const noteText = trimNoteToSentence(noteRes.note, 1500);
+      const noteText = trimNoteToSentence(noteRes.data.note, 1500);
       const neutral = checkNeutralWording(noteText);
       if (!neutral.safe) {
         neutral.issues.forEach(bump);
@@ -379,6 +366,7 @@ export async function replayUrlCache(
           mainstreamHeadlines: async () => headlineList,
           mode: "background",
           knownMarketNotes: ownTexts,
+          writerProvider: noteRes.provider,
         },
         market,
         {

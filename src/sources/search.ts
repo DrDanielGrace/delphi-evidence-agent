@@ -471,6 +471,12 @@ export async function searchWeb(
     tbs?: string;
     router?: ProviderRouter;
     mode?: QuotaMode;
+    /**
+     * Paid-search gate (Serper/Tavily/Grounding). Default: only sniper-mode
+     * callers may spend paid quota — background sweeps run FREE providers
+     * (SearXNG + SubQ Responses) only.
+     */
+    allowPaidSearch?: boolean;
   } = {},
 ): Promise<SearchResult[]> {
   const ttl = opts.ttlMs ?? CACHE_TTL_MS;
@@ -478,6 +484,9 @@ export async function searchWeb(
   if (cached) return cached as SearchResult[];
 
   const mode = opts.mode ?? "background";
+  // Paid-search gate: only sniper/burst work may burn Serper/Tavily/
+  // Grounding — background sweeps are free-provider only.
+  const allowPaidSearch = opts.allowPaidSearch ?? mode === "sniper";
   let results: SearchResult[] = [];
 
   // 1. FREE FIRST — self-hosted SearXNG. Every attempt is logged to
@@ -518,7 +527,7 @@ export async function searchWeb(
 
   // 2. Serper — ONLY when SearXNG errored or returned zero usable URLs.
   //    Atomic quota reserve BEFORE the HTTP call: no check-then-call race.
-  if (results.length === 0 && cfg.serperApiKey) {
+  if (results.length === 0 && cfg.serperApiKey && allowPaidSearch) {
     const res = db.tryReserveQuota("serper", {
       mode,
       meta: query.slice(0, 120),
@@ -537,7 +546,7 @@ export async function searchWeb(
   }
 
   // 3. Tavily basic — ONLY if Serper also failed (never advanced/extract).
-  if (results.length === 0 && cfg.tavilyApiKey) {
+  if (results.length === 0 && cfg.tavilyApiKey && allowPaidSearch) {
     const res = db.tryReserveQuota("tavily", {
       mode,
       meta: query.slice(0, 120),
@@ -551,8 +560,9 @@ export async function searchWeb(
     }
   }
 
-  // 4. Gemini Grounding (free-tier quota; falls through when rate-limited).
-  if (results.length === 0 && opts.router) {
+  // 4. Gemini Grounding — a Gemini-quota call, gated with paid providers so
+  //    background sweeps stay strictly SearXNG + SubQ.
+  if (results.length === 0 && opts.router && allowPaidSearch) {
     try {
       results = await groundingSearch(query, opts.router, mode);
     } catch {
@@ -597,7 +607,12 @@ export async function searchWeb(
 export async function fetchSanitizedPage(
   url: string,
   db: DelphiDb | undefined,
-  opts: { artifactsDir: string; ttlMs?: number; captureScreenshot?: boolean },
+  opts: {
+    artifactsDir: string;
+    ttlMs?: number;
+    captureScreenshot?: boolean;
+    fetchFn?: typeof fetch;
+  },
 ): Promise<string> {
   const ttl = opts.ttlMs ?? CACHE_TTL_MS;
   const cached = db?.getUrlCache(url, ttl);
@@ -605,6 +620,7 @@ export async function fetchSanitizedPage(
   const page = await fetchPageContent(url, {
     artifactsDir: opts.artifactsDir,
     captureScreenshot: opts.captureScreenshot,
+    fetchFn: opts.fetchFn,
   });
   const text = sanitizeScrapedText(page.text);
   db?.putUrlCache(url, text);

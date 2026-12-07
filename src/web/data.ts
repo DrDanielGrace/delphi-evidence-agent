@@ -21,6 +21,7 @@ import {
   QUALIFY_BUFFER_TARGET,
   QUALIFY_DAILY_CAP,
 } from "../pipeline/qualifyMode.js";
+import { isInBurstWindow } from "../pipeline/sourceWatcher.js";
 import { formatHumanWatSmart } from "../utils/wat.js";
 
 function rawDb(db: DelphiDb): import("better-sqlite3").Database {
@@ -330,6 +331,43 @@ export function getDelphiPrivateDashboard(db: DelphiDb) {
     lastError: db.getState("last_scheduler_error") || null,
   };
 
+  // Watcher telemetry — PRIVATE admin panel only. Never add to the
+  // public showcase (STRICT NEVER-PUBLIC rule above).
+  const wstats = (() => {
+    try {
+      return JSON.parse(db.getState("watcher_stats_json") ?? "{}") as {
+        blockedHosts?: string[];
+        disabledFeatures?: string[];
+      };
+    } catch {
+      return {} as { blockedHosts?: string[]; disabledFeatures?: string[] };
+    }
+  })();
+  const wLive = db.watchedSourcesStats(
+    new Date(nowMs - 24 * 3600e3).toISOString(),
+  );
+  const watcher = {
+    watchedSourcesCount: wLive.watchedSourcesCount,
+    changesDetected24h: wLive.changesDetected,
+    activeBurstWindows: calendarRows.filter((r) =>
+      r.cutoffUtc
+        ? isInBurstWindow(r, Date.parse(r.cutoffUtc), nowMs)
+        : false,
+    ).length,
+    blockedHostsCount: (wstats.blockedHosts ?? []).length,
+    blockedHosts: wstats.blockedHosts ?? [],
+    lastSubmitLatencyMs:
+      lastLatencyRaw != null && lastLatencyRaw !== ""
+        ? Number(lastLatencyRaw)
+        : null,
+    avgChangeToSubmitMs:
+      db.getState("avg_change_to_submit_ms") != null
+        ? Number(db.getState("avg_change_to_submit_ms"))
+        : null,
+    strikes24h: db.strikesInLast24h(),
+    disabledFeatures: wstats.disabledFeatures ?? [],
+  };
+
   return {
     standing: {
       tier: db.getState("standing_tier") ?? "standard",
@@ -398,6 +436,7 @@ export function getDelphiPrivateDashboard(db: DelphiDb) {
     qualify,
     nextCutoffs,
     ops,
+    watcher,
     deadlineMsLeft: Math.max(0, COMPETITION_DEADLINE_MS - Date.now()),
   };
 }

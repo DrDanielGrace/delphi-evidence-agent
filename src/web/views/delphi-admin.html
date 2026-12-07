@@ -81,6 +81,15 @@
     <button class="btn" id="refreshBtn" style="margin-left:auto">⟳ Auto 30s: ON</button>
   </div>
 
+  <div class="strip" id="watchStrip">
+    <span class="chip" id="wSrc">…</span>
+    <span class="chip" id="wChg">…</span>
+    <span class="chip" id="wBurst">…</span>
+    <span class="chip" id="wBlocked">…</span>
+    <span class="chip" id="wLat">…</span>
+    <span class="chip" id="wStrikes">…</span>
+  </div>
+
   <div class="grid">
     <div class="card full"><h3>Learn table — every submission outcome</h3>
       <table><thead><tr><th>Market</th><th>Source</th><th>Lang</th><th>vsOdds</th><th>Dir</th><th>Verdict</th><th class="num">Payout</th></tr></thead>
@@ -152,6 +161,19 @@ function load(){fetch("/api/delphi/private").then(r=>r.json()).then(d=>{
   document.getElementById("errChip").innerHTML=o.lastError
     ?`${dot("var(--cr)")}${esc(o.lastError)}`
     :`${dot("var(--em)")}No errors`;
+
+  const w=d.watcher||{};
+  const wBad=(w.disabledFeatures||[]).length>0;
+  document.getElementById("wSrc").innerHTML=`${dot("var(--em)")}Watched ${w.watchedSourcesCount??0} sources${wBad?` · <span style="color:var(--cr)">${esc((w.disabledFeatures||[]).join(", "))} disabled</span>`:""}`;
+  document.getElementById("wChg").innerHTML=`${dot("var(--in)")}Changes 24h: ${w.changesDetected24h??0}`;
+  document.getElementById("wBurst").innerHTML=`${dot(w.activeBurstWindows>0?"var(--em)":"var(--mu)")}Burst windows: ${w.activeBurstWindows??0}`;
+  document.getElementById("wBlocked").innerHTML=(w.blockedHostsCount??0)>0
+    ?`${dot("var(--cr)")}Blocked hosts: ${w.blockedHostsCount} (${esc((w.blockedHosts||[]).slice(0,3).join(", "))})`
+    :`${dot("var(--em)")}Blocked hosts: 0`;
+  document.getElementById("wLat").innerHTML=`${dot("var(--in)")}Submit latency ${w.lastSubmitLatencyMs!=null?(w.lastSubmitLatencyMs/1000).toFixed(1)+"s":"—"}${w.avgChangeToSubmitMs!=null?` · avg chg→sub ${(w.avgChangeToSubmitMs/1000).toFixed(1)}s`:""}`;
+  document.getElementById("wStrikes").innerHTML=(w.strikes24h??0)>=3
+    ?`${dot("var(--cr)")}Strikes 24h: ${w.strikes24h}/3`
+    :`${dot(w.strikes24h>0?"var(--am)":"var(--em)")}Strikes 24h: ${w.strikes24h??0}`;
 
   document.getElementById("gen").textContent=d.generatedWat;
   document.getElementById("hour").textContent=`${d.standing.submitsThisHour}/${d.standing.submitsPerHour}`;

@@ -325,7 +325,7 @@ describe("sniper date parser", () => {
 describe("cost guards", () => {
   const cfg = {
     deepseekApiKey: "test-key",
-    deepseekModel: "deepseek-chat",
+    deepseekModel: "deepseek-flash",
   } as never;
 
   it("throws on deepseek-reasoner and thinking:enabled", async () => {
@@ -355,7 +355,7 @@ describe("cost guards", () => {
     }) as never;
     const c = new DeepSeekClient(cfg, undefined, { fetchFn });
     await c.generateJson({ prompt: "x".repeat(10_000), thinking: "disabled" });
-    expect(body!.model).toBe("deepseek-chat");
+    expect(body!.model).toBe("deepseek-flash");
     expect(body!.thinking.type).toBe("disabled");
     expect(body!.messages[0]!.content.length).toBe(8000);
   });
@@ -425,7 +425,7 @@ describe("searchWeb: never cache empty + real free-tier ceilings", () => {
         serperApiKey: "k",
         tavilyApiKey: "k",
       } as never;
-      const r1 = await searchWeb("q-serper-1", db, cfg);
+      const r1 = await searchWeb("q-serper-1", db, cfg, { allowPaidSearch: true });
       expect(r1.length).toBeGreaterThan(0);
       expect(r1[0]!.source).toBe("serper");
       expect(calls.some((u) => u.includes("serper.dev"))).toBe(true);
@@ -434,14 +434,14 @@ describe("searchWeb: never cache empty + real free-tier ceilings", () => {
       const orig = db.serviceCountSince.bind(db);
       db.serviceCountSince = ((s: string, iso: string) =>
         s === "serper" ? 2020 : orig(s, iso)) as never;
-      const r2 = await searchWeb("q-serper-2", db, cfg);
+      const r2 = await searchWeb("q-serper-2", db, cfg, { allowPaidSearch: true });
       expect(calls.filter((u) => u.includes("serper.dev"))).toHaveLength(1);
       expect(r2[0]?.source).toBe("tavily");
 
       // Both at lifetime ceilings -> skipped entirely; empty NOT cached.
       db.serviceCountSince = ((s: string) =>
         s === "serper" ? 2020 : 750) as never;
-      const r3 = await searchWeb("q-serper-3", db, cfg);
+      const r3 = await searchWeb("q-serper-3", db, cfg, { allowPaidSearch: true });
       expect(calls.filter((u) => u.includes("serper.dev"))).toHaveLength(1);
       expect(calls.filter((u) => u.includes("tavily.com"))).toHaveLength(1);
       expect(r3).toEqual([]);

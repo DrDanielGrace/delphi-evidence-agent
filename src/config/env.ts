@@ -15,7 +15,6 @@ export interface Config {
   competitionSiteUrl: string;
   geminiApiKey?: string;
   geminiModel: string;
-  geminiHardModel: string;
   groqApiKey?: string;
   groqModel: string;
   openrouterApiKey?: string;
@@ -40,6 +39,15 @@ export interface Config {
   dryRun: boolean;
   dataDir: string;
   artifactsDir: string;
+  /** Aggressive-engine feature flags — default ON unless env is "false"/"0". */
+  aggressiveSniperEnabled?: boolean;
+  sourceWatcherEnabled?: boolean;
+  burstModeEnabled?: boolean;
+  inBetweenFactsEnabled?: boolean;
+  potPriorityEnabled?: boolean;
+  multiNoteEnabled?: boolean;
+  prewrittenNotesEnabled?: boolean;
+  hostLimiterEnabled?: boolean;
   concordiumNetwork: "testnet" | "mainnet" | "devnet";
   concordiumMcpUrl: string;
   concordiumOwnerAccount?: string;
@@ -128,6 +136,11 @@ function parseRtfKeys(): Record<string, string> {
   return out;
 }
 
+/** Aggressive-engine flags default ON — only "false"/"0" switches off. */
+function flagOn(v: string | undefined): boolean {
+  return v !== "false" && v !== "0";
+}
+
 let cached: Config | undefined;
 
 export function getConfig(): Config {
@@ -165,14 +178,13 @@ export function getConfig(): Config {
       merged.COMPETITION_SITE_URL ?? "https://competition.delphi.fyi",
     geminiApiKey: merged.GEMINI_API_KEY,
     geminiModel: merged.GEMINI_MODEL ?? "gemini-3.5-flash-lite",
-    geminiHardModel: merged.GEMINI_HARD_MODEL ?? "gemini-3.8-flash",
     groqApiKey: merged.GROQ_API_KEY,
     groqModel: merged.GROQ_MODEL ?? "qwen/qwen3.8-27b",
     openrouterApiKey: merged.OPENROUTER_API_KEY,
     serperApiKey: merged.SERPER_API_KEY,
     searxngUrl: merged.SEARXNG_URL,
     deepseekApiKey: merged.DEEPSEEK_API_KEY,
-    deepseekModel: merged.DEEPSEEK_MODEL ?? "deepseek-chat",
+    deepseekModel: merged.DEEPSEEK_MODEL ?? "deepseek-flash",
     tavilyApiKey: merged.TAVILY_API_KEY,
     discordWebhookUrl: merged.DISCORD_WEBHOOK_URL,
     telegramBotToken: merged.TELEGRAM_BOT_TOKEN,
@@ -189,12 +201,20 @@ export function getConfig(): Config {
     agentId: merged.AGENT_ID ?? "cg-research-miner",
     agentDisplayName: merged.AGENT_DISPLAY_NAME ?? "CG Research",
     agentHarness: merged.AGENT_HARNESS ?? "cg-delphi-agent/1.0",
-    agentModel: merged.AGENT_MODEL ?? "gemini-3.5-flash-lite+deepseek-flash",
+    agentModel: merged.AGENT_MODEL ?? "subq+gemini-3.5-flash-lite+deepseek-flash",
     // Local safety: runs are ALWAYS dry-run unless explicitly opted into
     // live mode (LIVE_MODE_ENABLED=true on the VPS) AND DRY_RUN isn't set.
     dryRun: !(merged.LIVE_MODE_ENABLED === "true" && merged.DRY_RUN !== "true"),
     dataDir: merged.DATA_DIR ?? "./data",
     artifactsDir: merged.ARTIFACTS_DIR ?? "./artifacts",
+    aggressiveSniperEnabled: flagOn(merged.AGGRESSIVE_SNIPER_ENABLED),
+    sourceWatcherEnabled: flagOn(merged.SOURCE_WATCHER_ENABLED),
+    burstModeEnabled: flagOn(merged.BURST_MODE_ENABLED),
+    inBetweenFactsEnabled: flagOn(merged.IN_BETWEEN_FACTS_ENABLED),
+    potPriorityEnabled: flagOn(merged.POT_PRIORITY_ENABLED),
+    multiNoteEnabled: flagOn(merged.MULTI_NOTE_ENABLED),
+    prewrittenNotesEnabled: flagOn(merged.PREWRITTEN_NOTES_ENABLED),
+    hostLimiterEnabled: flagOn(merged.HOST_LIMITER_ENABLED),
     concordiumNetwork: (() => {
       const n = merged.CONCORDIUM_NETWORK;
       return n === "mainnet" || n === "devnet" ? n : "testnet";

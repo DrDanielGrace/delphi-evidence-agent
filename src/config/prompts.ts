@@ -67,9 +67,17 @@ export function condensePrimaryContent(raw: string, budget: number): string {
 const POT_DROPPING_NOTE =
   "NOTE: This market's judgment pot has already dropped, meaning another entrant earned a payout here. You MUST find a DIFFERENT official document, sub-component, or analytical angle so we do NOT duplicate them.";
 
+const IN_BETWEEN_FACTS_NOTE =
+  `- Hunt IN-BETWEEN FACTS: pre-cutoff developments that move the outcome ` +
+  `BEFORE the evidence cutoff — meeting agendas, committee votes, preliminary/` +
+  `flash data releases, schedule changes, draft texts, official statements, ` +
+  `partial counts, caucus tallies, regulatory notices. A final result ` +
+  `published AFTER the evidence cutoff is useless — only pre-cutoff moves pay.\n`;
+
 export function buildQueryPlanPrompt(
   market: CompetitionMarket,
   potDropping = false,
+  inBetweenFacts = true,
 ): string {
   // Schema + rules FIRST — truncation can only ever eat market details, and
   // the whole prompt is capped under the 8k transport slice anyway.
@@ -82,7 +90,9 @@ export function buildQueryPlanPrompt(
     `- NEVER aim queries at generic news summaries or the market's already-listed dataSources, and NEVER settle for a public agency forecast restatement or a projection/extrapolation from already-public time-series data — both earn $0. Our own projections, trend extrapolations, or arithmetic built solely from already-public gauge, weather, or historical data are NOT new facts. ONLY newly published primary facts count: fresh official filings, parliamentary dockets/votes/caucus statements, court orders/hearings, council officer reports, regulator decisions, or newly released official statistics.\n` +
     `- keyEntity: the precise thing being measured (team, gauge, bill, release, statistic).\n` +
     `- targetThreshold: the exact numeric/date threshold in the resolution criteria.\n` +
-    `- officialDataAngles: 2-4 concrete upstream/official angles a forecaster would likely miss.\n\n`;
+    `- officialDataAngles: 2-4 concrete upstream/official angles a forecaster would likely miss.\n` +
+    (inBetweenFacts ? IN_BETWEEN_FACTS_NOTE : "") +
+    `\n`;
   const tail =
     `Market question: ${clip(market.question, 500)}\n` +
     `Category: ${clip(market.category ?? "", 120)}\n` +

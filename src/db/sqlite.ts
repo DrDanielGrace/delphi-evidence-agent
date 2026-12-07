@@ -136,6 +136,34 @@ CREATE TABLE IF NOT EXISTS bot_state (
   updated_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS watched_sources (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  market_address TEXT NOT NULL,
+  url TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'page',
+  alternate_urls_json TEXT,
+  etag TEXT,
+  last_modified TEXT,
+  last_hash TEXT,
+  last_checked_at TEXT,
+  last_changed_at TEXT,
+  change_count INTEGER DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  UNIQUE(market_address, url)
+);
+CREATE TABLE IF NOT EXISTS prewritten_drafts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  market_address TEXT NOT NULL,
+  direction TEXT NOT NULL,
+  draft_text TEXT NOT NULL,
+  source_url TEXT,
+  status TEXT NOT NULL DEFAULT 'prepared',
+  scheduled_utc TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(market_address, direction)
+);
 CREATE TABLE IF NOT EXISTS url_cache (
   url TEXT PRIMARY KEY,
   text TEXT NOT NULL,
@@ -256,6 +284,34 @@ export interface LeaderboardEntry {
   confirmedValue: string; // base units
   judgementBounties?: string; // base units
   settlementBountiesPaid?: string; // base units
+}
+
+export interface WatchedSourceRow {
+  id: number;
+  market_address: string;
+  url: string;
+  kind: string;
+  alternate_urls_json: string | null;
+  etag: string | null;
+  last_modified: string | null;
+  last_hash: string | null;
+  last_checked_at: string | null;
+  last_changed_at: string | null;
+  change_count: number;
+  active: number;
+  created_at: string;
+}
+
+export interface PrewrittenDraftRow {
+  id: number;
+  market_address: string;
+  direction: Direction;
+  draft_text: string;
+  source_url: string | null;
+  status: string;
+  scheduled_utc: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface PendingApprovalRow {
@@ -610,13 +666,6 @@ export class DelphiDb {
     this.db
       .prepare("UPDATE markets SET last_no_new_at = NULL WHERE address = ?")
       .run(address);
-  }
-
-  lastNoNewEvidenceAt(address: string): string | null {
-    const row = this.db
-      .prepare("SELECT last_no_new_at AS t FROM markets WHERE address = ?")
-      .get(address) as { t: string | null } | undefined;
-    return row?.t ?? null;
   }
 
   // ---------- search_cache ----------
@@ -1353,26 +1402,6 @@ export class DelphiDb {
     return drop > 0 ? drop : 0;
   }
 
-  /**
-   * Pot drop (USD) between the max judgement_remaining snapshot captured at
-   * or after `sinceIso` and the latest snapshot — used to detect a NEW drain
-   * since a market was last researched (vs the permanently-true 24h drop).
-   */
-  potDropSince(marketAddress: string, sinceIso: string): number {
-    const rows = this.db
-      .prepare(
-        `SELECT judgement_remaining FROM market_snapshots
-         WHERE market_address = ? AND captured_at >= ?
-         ORDER BY captured_at ASC`,
-      )
-      .all(marketAddress, sinceIso) as { judgement_remaining: string | null }[];
-    if (rows.length < 2) return 0;
-    const rems = rows.map((r) => Number(r.judgement_remaining ?? 0));
-    const peak = Math.max(...rems);
-    const latest = rems[rems.length - 1];
-    return Math.max(0, (peak - latest) / 1e6);
-  }
-
   /** Sweep-summary counts of candidates created since `sinceIso`. */
   candidateStatusCounts(sinceIso: string): {
     ready: number;
@@ -1514,6 +1543,45 @@ export class DelphiDb {
     this.db
       .prepare("UPDATE candidates SET idempotency_key = ? WHERE id = ?")
       .run(key, id);
+  }
+
+  /** Recheck payload (writerProvider + fact date) for awaiting_checker rows. */
+  setCandidateRationale(id: number, rationale: string): void {
+    this.db
+      .prepare("UPDATE candidates SET rationale = ? WHERE id = ?")
+      .run(rationale, id);
+  }
+
+  listAwaitingCheckerCandidates(limit = 20): {
+    id: number;
+    marketAddress: string;
+    claim: string | null;
+    direction: Direction | null;
+    sourceUrl: string | null;
+    sourceType: string | null;
+    note: string | null;
+    blockReason: string | null;
+    rationale: string | null;
+  }[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, market_address, claim, direction, source_url, source_type,
+                note, block_reason, rationale
+           FROM candidates WHERE status = 'awaiting_checker'
+           ORDER BY id LIMIT ?`,
+      )
+      .all(limit) as Record<string, unknown>[];
+    return rows.map((r) => ({
+      id: r.id as number,
+      marketAddress: r.market_address as string,
+      claim: (r.claim as string) ?? null,
+      direction: (r.direction as Direction) ?? null,
+      sourceUrl: (r.source_url as string) ?? null,
+      sourceType: (r.source_type as string) ?? null,
+      note: (r.note as string) ?? null,
+      blockReason: (r.block_reason as string) ?? null,
+      rationale: (r.rationale as string) ?? null,
+    }));
   }
 
   updateCandidateStatus(id: number, status: string, blockReason?: string): void {
@@ -2548,10 +2616,13 @@ export class DelphiDb {
     windowBeforeMin: number;
     windowStartUtc: string | null;
     snipeMode: string;
+    resultsOnly: boolean;
+    cutoffUtc: string | null;
+    officialUrl: string | null;
   } | null {
     const r = this.db
       .prepare(
-        `SELECT scheduled_utc, window_before_min, window_start_utc, snipe_mode
+        `SELECT scheduled_utc, window_before_min, window_start_utc, snipe_mode, results_only, cutoff_utc, official_url
          FROM release_calendar WHERE market_address = ?`,
       )
       .get(marketAddress) as
@@ -2560,6 +2631,9 @@ export class DelphiDb {
           window_before_min: number | null;
           window_start_utc: string | null;
           snipe_mode: string | null;
+          results_only: number | null;
+          cutoff_utc: string | null;
+          official_url: string | null;
         }
       | undefined;
     if (!r) return null;
@@ -2568,6 +2642,9 @@ export class DelphiDb {
       windowBeforeMin: r.window_before_min ?? 15,
       windowStartUtc: r.window_start_utc ?? null,
       snipeMode: r.snipe_mode ?? "release",
+      resultsOnly: r.results_only === 1,
+      cutoffUtc: r.cutoff_utc ?? null,
+      officialUrl: r.official_url ?? null,
     };
   }
 
@@ -2752,6 +2829,192 @@ export class DelphiDb {
       .prepare("SELECT MAX(created_at) AS t FROM submissions")
       .get() as { t: string | null };
     return row.t;
+  }
+
+  // ---------- watched_sources (aggressive engine) ----------
+
+  upsertWatchedSource(s: {
+    marketAddress: string;
+    url: string;
+    kind?: string;
+    alternateUrls?: string[];
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO watched_sources
+           (market_address, url, kind, alternate_urls_json, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(market_address, url) DO UPDATE SET
+           kind = excluded.kind,
+           alternate_urls_json = COALESCE(excluded.alternate_urls_json, watched_sources.alternate_urls_json),
+           active = 1`,
+      )
+      .run(
+        s.marketAddress,
+        s.url,
+        s.kind ?? "page",
+        s.alternateUrls?.length ? JSON.stringify(s.alternateUrls) : null,
+        nowIso(),
+      );
+  }
+
+  listWatchedSourcesForMarket(marketAddress: string): WatchedSourceRow[] {
+    return this.db
+      .prepare(
+        `SELECT * FROM watched_sources
+         WHERE market_address = ? AND active = 1 ORDER BY id`,
+      )
+      .all(marketAddress) as WatchedSourceRow[];
+  }
+
+  listActiveWatchedSources(): WatchedSourceRow[] {
+    return this.db
+      .prepare(`SELECT * FROM watched_sources WHERE active = 1 ORDER BY id`)
+      .all() as WatchedSourceRow[];
+  }
+
+  /** Record one poll pass — stamps last_checked_at and, on real change,
+   *  bumps change_count + last_changed_at + the conditional headers. */
+  updateWatchedSourceCheck(
+    id: number,
+    u: {
+      etag?: string | null;
+      lastModified?: string | null;
+      hash?: string | null;
+      changed?: boolean;
+      active?: boolean;
+    },
+  ): void {
+    this.db
+      .prepare(
+        `UPDATE watched_sources SET
+           etag = COALESCE(?, etag),
+           last_modified = COALESCE(?, last_modified),
+           last_hash = COALESCE(?, last_hash),
+           last_checked_at = ?,
+           last_changed_at = CASE WHEN ? THEN ? ELSE last_changed_at END,
+           change_count = change_count + (CASE WHEN ? THEN 1 ELSE 0 END),
+           active = COALESCE(?, active)
+         WHERE id = ?`,
+      )
+      .run(
+        u.etag ?? null,
+        u.lastModified ?? null,
+        u.hash ?? null,
+        nowIso(),
+        u.changed ? 1 : 0,
+        u.changed ? nowIso() : null,
+        u.changed ? 1 : 0,
+        u.active === undefined ? null : u.active ? 1 : 0,
+        id,
+      );
+  }
+
+  /** Deactivate watchers whose market is no longer supplied. */
+  pruneWatchedSources(activeMarketAddresses: ReadonlySet<string>): number {
+    const rows = this.listActiveWatchedSources();
+    let n = 0;
+    const stmt = this.db.prepare(
+      "UPDATE watched_sources SET active = 0 WHERE id = ?",
+    );
+    for (const r of rows) {
+      if (!activeMarketAddresses.has(r.market_address)) {
+        stmt.run(r.id);
+        n++;
+      }
+    }
+    return n;
+  }
+
+  watchedSourcesStats(sinceIso: string): {
+    watchedSourcesCount: number;
+    activeSources: number;
+    changesDetected: number;
+  } {
+    const a = this.db
+      .prepare(
+        "SELECT COUNT(*) AS n, SUM(active) AS act FROM watched_sources",
+      )
+      .get() as { n: number; act: number | null };
+    const c = this.db
+      .prepare(
+        "SELECT COALESCE(SUM(change_count),0) AS n FROM watched_sources WHERE last_changed_at >= ?",
+      )
+      .get(sinceIso) as { n: number };
+    return {
+      watchedSourcesCount: a.n,
+      activeSources: a.act ?? 0,
+      changesDetected: c.n,
+    };
+  }
+
+  // ---------- prewritten_drafts (aggressive engine) ----------
+
+  upsertPrewrittenDraft(d: {
+    marketAddress: string;
+    direction: Direction;
+    draftText: string;
+    sourceUrl?: string | null;
+    scheduledUtc?: string | null;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO prewritten_drafts
+           (market_address, direction, draft_text, source_url, scheduled_utc, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(market_address, direction) DO UPDATE SET
+           draft_text = excluded.draft_text,
+           source_url = excluded.source_url,
+           scheduled_utc = excluded.scheduled_utc,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        d.marketAddress,
+        d.direction,
+        d.draftText,
+        d.sourceUrl ?? null,
+        d.scheduledUtc ?? null,
+        nowIso(),
+        nowIso(),
+      );
+  }
+
+  getPrewrittenDraftsForMarket(marketAddress: string): PrewrittenDraftRow[] {
+    return this.db
+      .prepare(
+        "SELECT * FROM prewritten_drafts WHERE market_address = ? ORDER BY id",
+      )
+      .all(marketAddress) as PrewrittenDraftRow[];
+  }
+
+  markPrewrittenDraftStatus(id: number, status: string): void {
+    this.db
+      .prepare("UPDATE prewritten_drafts SET status = ?, updated_at = ? WHERE id = ?")
+      .run(status, nowIso(), id);
+  }
+
+  /** Drop prepared/filled drafts whose scheduled window has passed. */
+  prunePrewrittenDrafts(nowIsoStr: string): number {
+    const r = this.db
+      .prepare(
+        `DELETE FROM prewritten_drafts
+         WHERE scheduled_utc IS NOT NULL AND scheduled_utc < ?`,
+      )
+      .run(nowIsoStr);
+    return r.changes;
+  }
+
+  /** Rejected/manipulation submissions in the trailing 24h — strike math. */
+  strikesInLast24h(nowMs = Date.now()): number {
+    const since = new Date(nowMs - 24 * 3600e3).toISOString();
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM submissions
+         WHERE created_at >= ?
+           AND (status = 'rejected' OR verdict IN ('rejected','manipulation'))`,
+      )
+      .get(since) as { n: number };
+    return row.n;
   }
 
   /** url_cache pages fetched at/after `sinceIso` — 24h replay recovery. */

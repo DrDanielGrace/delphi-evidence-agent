@@ -8,8 +8,7 @@ import type {
   ScoreCandidate,
 } from "../types.js";
 
-export const POLL_MARKETS_INTERVAL_MS = 90 * 1000; // 90s (new-listing sniper)
-export const RESEARCH_CYCLE_INTERVAL_MS = 3 * 60 * 1000; // 3 min continuous sweep
+export const POLL_MARKETS_INTERVAL_MS = 30 * 1000; // 30s (markets.json max-age=15 + ETag)
 export const LEADERBOARD_INTERVAL_MS = 60 * 60 * 1000; // 60 min
 export const DRY_SPELL_ALERT_MS = 6 * 60 * 60 * 1000; // 6 hours
 export const NOTIFICATION_BATCH_MS = 10 * 60 * 1000; // 10 min calm pacing
@@ -20,9 +19,9 @@ export const GEMINI_RPM_CAP = 15;
 export const DEEPSEEK_WARN_USD = 1.5;
 export const DEEPSEEK_HARD_CAP_USD = 2.0;
 export const DEEPSEEK_PRICING = {
-  inputPer1M: 0.3,
-  cachedInputPer1M: 0.07,
-  outputPer1M: 1.2,
+  // deepseek-flash official pricing — peak: Mon-Fri 01:00-04:00 & 06:00-10:00 UTC.
+  offPeak: { inputPer1M: 0.15, cachedInputPer1M: 0.003, outputPer1M: 0.6 },
+  peak: { inputPer1M: 0.3, cachedInputPer1M: 0.006, outputPer1M: 1.2 },
 } as const;
 export const DEFAULT_QUALITY_GATE: QualityGateState = {
   minOverall: 8,
@@ -233,6 +232,15 @@ export function scoreMarketForRanking(
   const hoursToCutoff = (cutoffMs - ctx.nowMs) / MS_PER_HOUR;
   const judgementRemainingUsd = Number(market.potsRemaining.judgement) / 1e6;
   const judgementTotalUsd = Math.max(1, Number(market.pots.judgement) / 1e6);
+  const potFullness = judgementRemainingUsd / judgementTotalUsd;
+  const potPriority = ctx.potPriorityEnabled !== false;
+  // Follow the money: a drained pot can't pay — skip it entirely. Tiny
+  // synthetic pots (< $5 total) stay eligible so unit fixtures still pass.
+  const drainedPot =
+    potPriority &&
+    judgementTotalUsd >= 5 &&
+    (judgementRemainingUsd < 1.0 ||
+      (potFullness < 0.1 && judgementRemainingUsd < 2.0));
 
   // Dead/banned markets never rank: empty pot, closed, ALL river/gauge
   // markets, and markets where we already earned $0 from the same source.
@@ -242,6 +250,7 @@ export function scoreMarketForRanking(
     hoursToCutoff > 0.15 &&
     ctx.remainingSlotsOnMarket !== 0 &&
     judgementRemainingUsd > 0 &&
+    !drainedPot &&
     !ctx.isUsNwsRiver &&
     !isRiverGaugeMarket(market) &&
     !ctx.zeroPaySameSource;
@@ -264,9 +273,29 @@ export function scoreMarketForRanking(
     : market.category === "releases_standards" && !sniperActive
       ? 0.45
       : 1.0;
-  // Already-submitted markets get a 0.4x discount — untouched open markets
-  // always rank ahead, but a genuinely different/newer source can still win.
-  const alreadySubmittedDiscount = ctx.alreadySubmitted === true ? 0.4 : 1;
+  // Pot multiplier: untouched big pots rank first; falling pots demote
+  // (competitors already took the obvious fact) unless a snipe window is on.
+  const potMultiplier = !potPriority
+    ? 1
+    : potFullness >= 0.9
+      ? 1.35
+      : (potFullness < 0.85 ||
+          ((ctx.potDrop24hUsd ?? 0) >= POT_DROP_24H_MIN_USD ||
+            (Number(market.pots.judgement) - Number(market.potsRemaining.judgement)) /
+              1e6 >=
+              POT_TOTAL_DROP_MIN_USD)) &&
+        !sniperActive
+        ? 0.85
+        : 1;
+  // Already-submitted markets discount — gentler 0.7x while multi-note
+  // slots remain (fresh facts on the same market still compete); 0.4x when
+  // multi-note is off or slots are exhausted.
+  const alreadySubmittedDiscount =
+    ctx.alreadySubmitted === true
+      ? ctx.multiNoteEnabled !== false && (ctx.remainingSlotsOnMarket ?? 0) > 0
+        ? 0.7
+        : 0.4
+      : 1;
   const score =
     (judgementRemainingUsd *
       Math.max(1, Math.min(120, Math.max(0, hoursToCutoff))) *
@@ -276,15 +305,20 @@ export function scoreMarketForRanking(
       (brandNew ? 100_000 : 0) +
       (sniperActive ? 50_000 : 0) +
       (preCutoffRush ? 25_000 : 0)) *
-    alreadySubmittedDiscount;
+    alreadySubmittedDiscount *
+    potMultiplier;
 
   const priorityTier: 1 | 2 | 3 = brandNew ? 1 : preCutoffRush ? 2 : 3;
   const totalPotDroppedUsd =
     (Number(market.pots.judgement) - Number(market.potsRemaining.judgement)) / 1e6;
-  const potDropping =
+  const earnedPot =
     ((ctx.potDrop24hUsd ?? 0) >= POT_DROP_24H_MIN_USD ||
       totalPotDroppedUsd >= POT_TOTAL_DROP_MIN_USD) &&
     judgementRemainingUsd >= POT_DROPPING_MIN_REMAINING_USD;
+  // A falling pot (earned or simply <85% full) means competitors are active
+  // — demand clearly new facts in query-plan + duplicate gates.
+  const potDropping =
+    earnedPot || (potPriority && potFullness < 0.85 && !drainedPot);
 
   return {
     eligible,

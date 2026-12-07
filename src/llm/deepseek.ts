@@ -24,19 +24,32 @@ export interface DeepSeekUsage {
   costUsd: number;
 }
 
-export function computeDeepSeekCost(usage: {
-  prompt_tokens?: number;
-  completion_tokens?: number;
-  prompt_cache_hit_tokens?: number;
-}): number {
+/** deepseek-flash peak window: Mon-Fri 01:00-04:00 & 06:00-10:00 UTC. */
+export function isDeepSeekPeakUtc(nowMs = Date.now()): boolean {
+  const d = new Date(nowMs);
+  const day = d.getUTCDay();
+  const hour = d.getUTCHours();
+  if (day === 0 || day === 6) return false;
+  return (hour >= 1 && hour < 4) || (hour >= 6 && hour < 10);
+}
+
+export function computeDeepSeekCost(
+  usage: {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    prompt_cache_hit_tokens?: number;
+  },
+  nowMs = Date.now(),
+): number {
   const input = usage.prompt_tokens ?? 0;
   const cached = usage.prompt_cache_hit_tokens ?? 0;
   const output = usage.completion_tokens ?? 0;
   const fresh = Math.max(0, input - cached);
+  const p = isDeepSeekPeakUtc(nowMs) ? DEEPSEEK_PRICING.peak : DEEPSEEK_PRICING.offPeak;
   return (
-    (fresh / 1e6) * DEEPSEEK_PRICING.inputPer1M +
-    (cached / 1e6) * DEEPSEEK_PRICING.cachedInputPer1M +
-    (output / 1e6) * DEEPSEEK_PRICING.outputPer1M
+    (fresh / 1e6) * p.inputPer1M +
+    (cached / 1e6) * p.cachedInputPer1M +
+    (output / 1e6) * p.outputPer1M
   );
 }
 
@@ -81,7 +94,7 @@ export class DeepSeekClient {
     //   - deepseek-reasoner is never allowed (thinking models burn $)
     //   - thinking mode is always disabled
     //   - prompt input is capped at 8,000 chars (~2k tokens)
-    const model = (this.cfg.deepseekModel || "deepseek-chat").trim();
+    const model = (this.cfg.deepseekModel || "deepseek-flash").trim();
     if (/reasoner/i.test(model)) {
       throw new Error(`COST GUARD: deepseek model '${model}' contains 'reasoner' — refused`);
     }

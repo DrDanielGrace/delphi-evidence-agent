@@ -80,7 +80,7 @@ export function renderDashboardHtml(
         : "no leaderboard snapshot yet") +
       `\n\n<b>Spend</b>\nDeepSeek ${bar(ds / 2, 8)} $${ds.toFixed(2)}/2.00\n` +
       `Tavily ${bar(db.tavilyCountToday() / 150, 8)} ${db.tavilyCountToday()}/150\n` +
-      `serper ${u.serper ?? 0} · lite ${u.gemini_lite ?? 0} · dec ${u.gemini_decisions ?? 0}`;
+      `serper ${u.serper ?? 0} · lite ${u.gemini_lite ?? 0} · gnd ${u.gemini_grounding ?? 0}`;
   } else if (tab === "queue") {
     const approvals = db.getActiveApprovals();
     const queued = db.getQueuedReserveCandidates(5);

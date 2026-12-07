@@ -18,6 +18,8 @@ export interface FetchPageOpts {
   artifactsDir?: string;
   captureScreenshot?: boolean;
   timeoutMs?: number;
+  /** HostGuard-wrapped fetch (rate spacing + block detection). */
+  fetchFn?: typeof fetch;
 }
 
 function isProbablyJsRendered(url: string, html: string): boolean {
@@ -205,7 +207,7 @@ export async function fetchPageContent(
 ): Promise<PageContent> {
   if (!opts.captureScreenshot) {
     try {
-      const res = await fetch(url, {
+      const res = await (opts.fetchFn ?? fetch)(url, {
         headers: { "User-Agent": UA, Accept: "text/html,application/json,text/plain,*/*" },
         redirect: "follow",
         signal: AbortSignal.timeout(opts.timeoutMs ?? 15_000),

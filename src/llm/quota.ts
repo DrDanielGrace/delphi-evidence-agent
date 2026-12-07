@@ -32,20 +32,10 @@ export const QUOTA_SPECS: Record<QuotaProvider, QuotaSpec> = {
     resetTz: "America/Los_Angeles",
     reserveFraction: 0.5,
   },
-  gemini_hard: {
-    maxDailyCap: 18,
-    resetTz: "America/Los_Angeles",
-    reserveFraction: 0,
-  },
   gemini_grounding: {
     maxDailyCap: 490,
     resetTz: "America/Los_Angeles",
     reserveFraction: 0.5,
-  },
-  gemini_decisions: {
-    maxDailyCap: 490,
-    resetTz: "America/Los_Angeles",
-    reserveFraction: 0,
   },
   groq: { maxDailyCap: 980, resetTz: "UTC", reserveFraction: 0 },
   openrouter: { maxDailyCap: 48, resetTz: "UTC", reserveFraction: 0 },

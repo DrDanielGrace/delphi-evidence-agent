@@ -1,7 +1,6 @@
 import { getConfig } from "./config/env.js";
 import { getDb } from "./db/sqlite.js";
 import { DelphiEvidenceClient } from "./delphi/client.js";
-import { GeminiClient } from "./llm/gemini.js";
 import { DeepSeekClient } from "./llm/deepseek.js";
 import { ProviderRouter } from "./llm/providerRouter.js";
 import { acquireLiveLock } from "./utils/lockfile.js";
@@ -34,7 +33,6 @@ function main(): void {
   }
 
   const delphi = new DelphiEvidenceClient(cfg);
-  const gemini = new GeminiClient(cfg, db);
   const discord = new DiscordNotifier({
     webhookUrl: cfg.discordWebhookUrl,
     onMessageId: (rowId, messageId) => db.setDiscordMessageId(rowId, messageId),
@@ -128,7 +126,6 @@ function main(): void {
     cfg,
     db,
     delphi,
-    gemini,
     deepseek,
     router,
     discord,

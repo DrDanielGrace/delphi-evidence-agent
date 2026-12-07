@@ -15,7 +15,6 @@ function testConfig(overrides: Partial<Config> = {}): Config {
     delphiWallet: "0x3513f3f1fcf09120525c1339ef0a8346f4210579",
     competitionSiteUrl: "https://competition.delphi.fyi",
     geminiModel: "gemini-3.5-flash-lite",
-    geminiHardModel: "gemini-3.8-flash",
     groqModel: "qwen/qwen3.8-27b",
     deepseekModel: "deepseek-flash",
     subqMode: "off",

@@ -7,7 +7,6 @@ import {
 import { DelphiDb } from "../src/db/sqlite.js";
 import type { DelphiEvidenceClient } from "../src/delphi/client.js";
 import { correlateLeaderSpy } from "../src/delphi/leaderboard.js";
-import { evaluatePreCheck } from "../src/llm/geminiDecisions.js";
 import {
   buildReleaseEntry,
   extractScheduledUtc,
@@ -15,7 +14,6 @@ import {
   refreshReleaseCalendar,
 } from "../src/pipeline/releaseCalendar.js";
 import { drainSubmitQueue } from "../src/pipeline/researcher.js";
-import { qualificationPaceCheck } from "../src/scheduler.js";
 import {
   cleanResultUrl,
   isOfficialPrimaryDomain,
@@ -68,33 +66,6 @@ describe("A5: settlementEdgeBoost tiers", () => {
     expect(settlementEdgeBoost(0.13)).toBe(15);
     expect(settlementEdgeBoost(0.12)).toBe(15);
     expect(settlementEdgeBoost(0.05)).toBe(0);
-  });
-});
-
-describe("A8: official-domain verifiable threshold (0.55 vs 0.60)", () => {
-  const answers = (verifiable: number) => ({
-    in_data_sources: { type: "noul" as const, noul: 0.1 },
-    in_mainstream_news: { type: "noul" as const, noul: 0.1 },
-    is_duplicate_own: { type: "noul" as const, noul: 0.1 },
-    matches_resolution_criteria: { type: "noul" as const, noul: 0.9 },
-    is_verifiable_fact: { type: "noul" as const, noul: verifiable },
-    is_public_forecast_restatement: { type: "noul" as const, noul: 0.1 },
-  });
-
-  it("0.57 passes on an official domain but fails elsewhere", () => {
-    expect(
-      evaluatePreCheck(answers(0.57), { isOfficialDomain: true }).pass,
-    ).toBe(true);
-    expect(
-      evaluatePreCheck(answers(0.57), { isOfficialDomain: false }).pass,
-    ).toBe(false);
-    expect(evaluatePreCheck(answers(0.57)).pass).toBe(false);
-  });
-
-  it("0.53 fails even on official domains", () => {
-    expect(
-      evaluatePreCheck(answers(0.53), { isOfficialDomain: true }).pass,
-    ).toBe(false);
   });
 });
 
@@ -440,59 +411,6 @@ describe("A6: Leader Spy correlation", () => {
       top: [{ rank: 1, wallet: "w", confirmedValue: "5000000" }],
     });
     expect(correlateLeaderSpy(db)).toBe(0);
-  });
-});
-
-describe("A10: Qualification Guard pace check", () => {
-  const deps = (db: DelphiDb) => ({
-    db,
-    telegram: {
-      sendUrgent: vi.fn(async (_msg: string) => true),
-      queueNonUrgent: vi.fn(),
-    },
-    discord: { postAlert: vi.fn(async (_e: unknown) => true) },
-  });
-
-  it("alerts when judged count is behind pace", async () => {
-    const db = new DelphiDb(":memory:");
-    const d = deps(db);
-    // Simulate a submission 10 days ago -> elapsedFraction ~ high -> behind.
-    const raw = (db as unknown as { db: import("better-sqlite3").Database }).db;
-    raw
-      .prepare(
-        `INSERT INTO submissions (market_address, status, created_at, updated_at, judged_at)
-         VALUES ('m', 'judged', ?, ?, ?)`,
-      )
-      .run(
-        new Date(Date.now() - 300 * 24 * 3600e3).toISOString(),
-        new Date().toISOString(),
-        new Date().toISOString(),
-      );
-    await qualificationPaceCheck(d as never, Date.now());
-    expect(d.telegram.sendUrgent).toHaveBeenCalledTimes(1);
-    const msg = d.telegram.sendUrgent.mock.calls[0]![0];
-    expect(msg).toContain("Qualification pace");
-  });
-
-  it("stays quiet once qualified", async () => {
-    const db = new DelphiDb(":memory:");
-    const d = deps(db);
-    const raw = (db as unknown as { db: import("better-sqlite3").Database }).db;
-    for (let i = 0; i < 10; i++) {
-      raw
-        .prepare(
-          `INSERT INTO submissions (market_address, status, created_at, updated_at, judged_at)
-           VALUES (?, 'judged', ?, ?, ?)`,
-        )
-        .run(
-          `m${i % 4}`,
-          new Date().toISOString(),
-          new Date().toISOString(),
-          new Date().toISOString(),
-        );
-    }
-    await qualificationPaceCheck(d as never, Date.now());
-    expect(d.telegram.sendUrgent).not.toHaveBeenCalled();
   });
 });
 

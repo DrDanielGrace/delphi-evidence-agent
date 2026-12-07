@@ -7,7 +7,6 @@ import { fetchOfficialEvidence } from "../sources/officialApis.js";
 import { matchLocalPrimary } from "../sources/recipes/localPrimary.js";
 import { buildExtractAndNoveltyPrompt } from "../config/prompts.js";
 import { DeepSeekClient } from "../llm/deepseek.js";
-import { GeminiClient } from "../llm/gemini.js";
 import { ProviderRouter } from "../llm/providerRouter.js";
 import { gatherPrimaryContent } from "../pipeline/researcher.js";
 
@@ -16,7 +15,6 @@ async function main(): Promise<void> {
   const cfg = getConfig();
   const db = getDb(`${cfg.dataDir}/dry-run-reboot.sqlite`);
   const delphi = new DelphiEvidenceClient(cfg);
-  const gemini = new GeminiClient(cfg, db);
   const deepseek = new DeepSeekClient(cfg, db);
   const router = new ProviderRouter(cfg, db, { deepseek });
 
@@ -29,7 +27,7 @@ async function main(): Promise<void> {
     process.exit(1);
   }
   const market = entry.market;
-  const deps = { db, cfg, delphi, gemini, deepseek, router };
+  const deps = { db, cfg, delphi, deepseek, router };
 
   const official = await fetchOfficialEvidence(market, cfg.artifactsDir, {
     db,
@@ -44,9 +42,9 @@ async function main(): Promise<void> {
 
   const prompt = buildExtractAndNoveltyPrompt(market, content, "", "", "");
   try {
-    const r = await router.generateReaderJson<{ candidates?: unknown[] }>(
+    const r = await router.writeJson<{ candidates?: unknown[] }>(
       prompt,
-      { label: "probe-extract", hardNonEnglish: true },
+      { label: "probe-extract", task: "extract" },
     );
     console.log("=== EXTRACTION RESULT ===");
     console.log(JSON.stringify(r.data, null, 2).slice(0, 4000));

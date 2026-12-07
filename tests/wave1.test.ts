@@ -178,25 +178,27 @@ describe("C2 DeepSeek protection", () => {
     })),
   });
 
-  it("background generateReaderJson NEVER calls DeepSeek even when all free providers fail", async () => {
+  it("writeJson reaches DeepSeek as last resort when subq/groq/openrouter all fail", async () => {
     const ds = dsStub();
     const router = new ProviderRouter({} as Config, undefined, {
       deepseek: ds as unknown as DeepSeekClient,
       sleep: async () => {},
     });
-    await expect(
-      router.generateReaderJson("prompt", { mode: "background" }),
-    ).rejects.toThrow();
-    expect(ds.generateJson).not.toHaveBeenCalled();
+    const r = await router.writeJson<{ ok: boolean }>("prompt", {
+      mode: "background",
+    });
+    expect(r.data.ok).toBe(true);
+    expect(r.provider).toBe("deepseek");
+    expect(ds.generateJson).toHaveBeenCalledTimes(1);
   });
 
-  it("sniper generateReaderJson CAN fall back to DeepSeek under $2.00", async () => {
+  it("sniper writeJson CAN fall back to DeepSeek under $2.00", async () => {
     const ds = dsStub();
     const router = new ProviderRouter({} as Config, undefined, {
       deepseek: ds as unknown as DeepSeekClient,
       sleep: async () => {},
     });
-    const r = await router.generateReaderJson<{ ok: boolean }>("prompt", {
+    const r = await router.writeJson<{ ok: boolean }>("prompt", {
       mode: "sniper",
     });
     expect(r.data.ok).toBe(true);
@@ -204,13 +206,13 @@ describe("C2 DeepSeek protection", () => {
     expect(ds.generateJson).toHaveBeenCalledTimes(1);
   });
 
-  it("at $2.00 spend DeepSeek throws DeepSeekBudgetError and writeNoteJson falls back to free chain", async () => {
+  it("at $2.00 spend DeepSeek throws DeepSeekBudgetError and writeJson falls back to free chain", async () => {
     const db = new DelphiDb(":memory:");
     db.recordApiUsage("deepseek", { costUsd: 2.5 });
     expect(db.deepseekSpendUsd()).toBeGreaterThanOrEqual(2.0);
     const cfg = {
       deepseekApiKey: "k",
-      deepseekModel: "deepseek-chat",
+      deepseekModel: "deepseek-flash",
       groqApiKey: "gk",
       groqModel: "groq-model",
     } as unknown as Config;
@@ -237,7 +239,7 @@ describe("C2 DeepSeek protection", () => {
     expect(fetchFn).not.toHaveBeenCalled();
     // Note writing still works — free chain picks it up.
     const router = new ProviderRouter(cfg, db, { fetchFn, sleep: async () => {} });
-    const w = await router.writeNoteJson<{ note: string }>("prompt", "t");
+    const w = await router.writeJson<{ note: string }>("prompt", { label: "t" });
     expect(w.provider).toBe("groq");
     expect(w.data.note).toBe("fallback note");
     db.close();
@@ -622,21 +624,32 @@ describe("3-market-type dry-run pipeline proof", () => {
       `This directly addresses the resolution criteria named in the market question.`;
 
     const router = {
-      generateGateJson: vi.fn(async (_p: string, o?: { label?: string }) => {
-        if (o?.label === "fact_check_criteria") {
-          return { data: { matches_resolution_criteria: 0.9 }, provider: "gemini_lite" };
-        }
-        if (o?.label === "exact_subject") {
-          return { data: { exact_entity_match: true, exact_event_match: true, confidence: 0.95 }, provider: "gemini_lite" };
-        }
-        if (o?.label === "minimum_value") {
-          return { data: { adds_material_value: true, expected_verdict: "paid", confidence: 0.95 }, provider: "gemini_lite" };
-        }
-        return { data: { adds_new_fact: true, likely_duplicate: false, confidence: 0.95 }, provider: "gemini_lite" };
-      }),
-      generateReaderJson: vi.fn(async (prompt: string, o?: { label?: string }) => {
-        if (o?.label === "fact_check_criteria") {
-          return { data: { matches_resolution_criteria: 0.9 }, provider: "gemini_lite" };
+      checkGateJson: vi.fn(async () => ({
+        data: {
+          exact_entity_match: true,
+          exact_event_match: true,
+          matches_resolution_criteria: 0.9,
+          adds_new_fact: true,
+          likely_duplicate: false,
+          adds_material_value: true,
+          expected_verdict: "paid",
+          confidence: 0.95,
+          reason: "ok",
+        },
+        provider: "gemini_lite",
+      })),
+      writeJson: vi.fn(async (prompt: string, o?: { label?: string }) => {
+        if (o?.label === "replay-note" || o?.label === "note-writer" || o?.label === "rebuild-note") {
+          const c = Object.values(candByAddr).find((x) =>
+            prompt.includes((x as { claim: string }).claim.slice(0, 40)),
+          ) as { claim: string; sourceUrl: string } | undefined;
+          return {
+            data: {
+              note: c ? noteFor(c.claim, c.sourceUrl) : "no note",
+              summaryOneLine: "s",
+            },
+            provider: "gemini_lite",
+          };
         }
         const addr =
           Object.keys(candByAddr).find((a) =>
@@ -648,18 +661,6 @@ describe("3-market-type dry-run pipeline proof", () => {
             candidates: cand
               ? [{ ...cand, passesPreFilter: true }]
               : [],
-          },
-          provider: "gemini_lite",
-        };
-      }),
-      writeNoteJson: vi.fn(async (prompt: string) => {
-        const c = Object.values(candByAddr).find((x) =>
-          prompt.includes((x as { claim: string }).claim.slice(0, 40)),
-        ) as { claim: string; sourceUrl: string } | undefined;
-        return {
-          data: {
-            note: c ? noteFor(c.claim, c.sourceUrl) : "no note",
-            summaryOneLine: "s",
           },
           provider: "gemini_lite",
         };

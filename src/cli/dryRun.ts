@@ -5,7 +5,6 @@ import { getDb } from "../db/sqlite.js";
 import { DelphiEvidenceClient } from "../delphi/client.js";
 import { fetchAndStoreMarkets } from "../delphi/markets.js";
 import { fetchLeaderboard } from "../delphi/leaderboard.js";
-import { GeminiClient } from "../llm/gemini.js";
 import { DeepSeekClient } from "../llm/deepseek.js";
 import { ProviderRouter } from "../llm/providerRouter.js";
 import { runResearchCycle, type SampleNote } from "../pipeline/researcher.js";
@@ -68,14 +67,6 @@ function sampleSection(i: number, s: SampleNote): string {
         `· direction=${s.secondOpinion.direction} · safetyPassed=${s.secondOpinion.safetyPassed} ` +
         `· dual-gate ${s.secondOpinionPassed ? "PASSED" : "FAILED"}`
       : `**Second opinion:** ${secondOpinionLabel(s)}`,
-    s.precheck
-      ? `**Decisions pre-check:** in_data_sources=${s.precheck.inDataSources.toFixed(2)} ` +
-        `in_mainstream_news=${s.precheck.inMainstreamNews.toFixed(2)} ` +
-        `is_duplicate_own=${s.precheck.isDuplicateOwn.toFixed(2)} ` +
-        `matches_resolution_criteria=${s.precheck.matchesResolutionCriteria.toFixed(2)} ` +
-        `is_verifiable_fact=${s.precheck.isVerifiableFact.toFixed(2)} ` +
-        `-> ${s.precheck.pass ? "pass" : "DROP (" + s.precheck.reasons.join("; ") + ")"}`
-      : null,
     "",
     `**Rationale:** ${sc.rationale ?? "—"}`,
     s.csvPreview
@@ -103,7 +94,6 @@ async function main(): Promise<void> {
     `${cfg.dataDir}/${REBOOT ? "dry-run-reboot.sqlite" : "dry-run.sqlite"}`,
   );
   const delphi = new DelphiEvidenceClient(cfg);
-  const gemini = new GeminiClient(cfg, db);
   const deepseek = new DeepSeekClient(cfg, db);
   const router = new ProviderRouter(cfg, db, { deepseek });
 
@@ -208,7 +198,6 @@ async function main(): Promise<void> {
     db,
     cfg,
     delphi,
-    gemini,
     deepseek,
     router,
   }, {

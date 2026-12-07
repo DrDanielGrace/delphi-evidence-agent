@@ -88,6 +88,12 @@ export interface MarketScoreCtx {
    * genuinely different/newer official source through).
    */
   alreadySubmitted?: boolean;
+  /** Follow-the-money scoring (default true): drained pots ineligible,
+   *  full pots 1.35x, falling pots 0.85x + potDropping flag. */
+  potPriorityEnabled?: boolean;
+  /** Multi-note mode (default true): gentler 0.7x already-submitted
+   *  discount while submission slots remain. */
+  multiNoteEnabled?: boolean;
 }
 
 export interface MarketRanking {

@@ -25,7 +25,6 @@ export interface ApprovalDeps {
   delphi?: DelphiEvidenceClient;
   discord?: DiscordNotifier;
   telegram?: TelegramNotifier;
-  gemini?: import("../llm/gemini.js").GeminiClient;
   deepseek?: import("../llm/deepseek.js").DeepSeekClient;
   router?: import("../llm/providerRouter.js").ProviderRouter;
 }

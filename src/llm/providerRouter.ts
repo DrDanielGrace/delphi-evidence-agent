@@ -6,19 +6,6 @@ import { DeepSeekClient, DeepSeekBudgetError } from "./deepseek.js";
 import { SubQClient, type SubQMode, type SubQTask } from "./subq.js";
 import type { SearchResult } from "../sources/search.js";
 import {
-  answersToScoreCandidate,
-  buildPreCheckQuestions,
-  buildSecondOpinionQuestions,
-  evaluatePreCheck,
-  GeminiDecisionsClient,
-  GeminiDecisionsError,
-  type DecideQuestionsResult,
-  type DecisionQuestion,
-  type PreCheckAnswer,
-  DECISIONS_MODEL,
-} from "./geminiDecisions.js";
-import type { ScoreCandidate } from "../types.js";
-import {
   computeDailyBudget,
   QUOTA_SPECS,
   providerDayStartMs,
@@ -33,9 +20,7 @@ const UA = "cg-research-miner/1.0";
 
 export type ProviderName =
   | "gemini_lite"
-  | "gemini_hard"
   | "gemini_grounding"
-  | "gemini_decisions"
   | "groq"
   | "openrouter"
   | "deepseek"
@@ -70,6 +55,57 @@ export class ProviderCooldownError extends ProviderError {
   }
 }
 
+/**
+ * Thrown by checkGateJson when BOTH checkers (gemini_lite and deepseek)
+ * are unavailable — capped, cooling down, or unconfigured. Callers must
+ * never submit on this; queue the note until the next Gemini reset.
+ */
+export class CheckerUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CheckerUnavailableError";
+  }
+}
+
+/**
+ * Next Gemini daily-quota reset: 00:00 America/Los_Angeles (= 09:00 WAT
+ * in PST). Iterates a few times so DST transitions still land on a true
+ * local midnight.
+ */
+export function nextGeminiResetMs(nowMs = Date.now()): number {
+  const TZ = "America/Los_Angeles";
+  const fmt = new Intl.DateTimeFormat("en-US", {
+    timeZone: TZ,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  });
+  const wallMs = (ms: number): number => {
+    const p = Object.fromEntries(
+      fmt.formatToParts(new Date(ms)).map((x) => [x.type, x.value]),
+    );
+    return Date.UTC(
+      Number(p.year),
+      Number(p.month) - 1,
+      Number(p.day),
+      Number(p.hour),
+      Number(p.minute),
+      Number(p.second),
+    );
+  };
+  const DAY = 86_400_000;
+  const nextMidnight = Math.floor(wallMs(nowMs) / DAY) * DAY + DAY;
+  let candidate = nowMs + (nextMidnight - wallMs(nowMs));
+  for (let i = 0; i < 4; i++) {
+    candidate += nextMidnight - wallMs(candidate);
+  }
+  return candidate;
+}
+
 export class ProviderDailyCapError extends ProviderError {
   constructor(provider: string, cap: number, reason?: string | null) {
     super(provider, `daily cap reached (${cap} calls)${reason ? ` — ${reason.replaceAll("_", " ")}` : ""}`);
@@ -89,11 +125,7 @@ const SPECS: ProviderSpec[] = (
   [
     // gemini-3.5-flash-lite: free 15 RPM / 500 RPD Pacific -> throttle 12 RPM, 490 RPD.
     { name: "gemini_lite", spacingMs: 5100 },
-    // gemini-3.8-flash: free 5 RPM / 20 RPD Pacific -> throttle 4 RPM, 18 RPD (hard pages only).
-    { name: "gemini_hard", spacingMs: 15_500 },
     { name: "gemini_grounding", spacingMs: 5100 },
-    // gemini-decision-1: free on AI Studio -> throttle 12 RPM, 490 RPD Pacific.
-    { name: "gemini_decisions", spacingMs: 5100 },
     // Groq: 1,000 RPD + 8,000 TPM verified -> 980 RPD cap; the 6,400 TPM is a
     // PER-MINUTE window paced by x-ratelimit-remaining/reset-tokens headers
     // (header-driven cooldown in openAiCompatCall), never a daily cap.
@@ -156,7 +188,6 @@ export class ProviderRouter {
   private fetchFn: typeof fetch;
   private deepseek: DeepSeekClient;
   private subq?: SubQClient;
-  private decisions?: GeminiDecisionsClient;
   private sleep: (ms: number) => Promise<void>;
   private specOverrides: Partial<Record<ProviderName, Partial<ProviderSpec>>>;
   private states = new Map<ProviderName, { queue: Promise<unknown>; lastCallAt: number; cooldownUntil: number }>();
@@ -170,7 +201,6 @@ export class ProviderRouter {
       fetchFn?: typeof fetch;
       deepseek?: DeepSeekClient;
       subq?: SubQClient;
-      decisions?: GeminiDecisionsClient;
       /** Billing-guard / >2h-pause alerts (wired to Telegram in production). */
       onTelegramAlert?: (msg: string) => void;
       /** Test seam: replace the real timer (default setTimeout). */
@@ -192,11 +222,6 @@ export class ProviderRouter {
             fetchFn: this.fetchFn,
             onAlert: opts.onTelegramAlert,
           })
-        : undefined);
-    this.decisions =
-      opts.decisions ??
-      (cfg.geminiApiKey
-        ? new GeminiDecisionsClient({ apiKey: cfg.geminiApiKey, fetchFn: this.fetchFn })
         : undefined);
   }
 
@@ -386,12 +411,12 @@ export class ProviderRouter {
   // -------------------------------------------------------------------
 
   private async geminiCall<T>(
-    specName: "gemini_lite" | "gemini_hard",
     model: string,
     prompt: string,
     meta?: string,
     mode: QuotaMode = "background",
   ): Promise<T> {
+    const specName = "gemini_lite";
     if (!this.cfg.geminiApiKey) throw new ProviderError(specName, "GEMINI_API_KEY not configured");
     const url =
       `https://generativelanguage.googleapis.com/v1beta/models/` +
@@ -651,101 +676,6 @@ export class ProviderRouter {
     throw lastErr instanceof Error ? lastErr : new Error("all providers failed");
   }
 
-  /**
-   * SubQ is a READER ONLY — page reading/extraction ("extract",
-   * "query-plan") and web_search_preview. It must never answer a yes/no
-   * gate (fact_check_criteria, exact_subject, minimum_value,
-   * duplicate_check, presubmit_check) nor write notes.
-   */
-  private subqReaderTask(task: SubQTask | undefined): task is SubQTask {
-    return task === "extract" || task === "query-plan";
-  }
-
-  /**
-   * Reader/extractor: subq(primary) -> (gemini_hard?) -> gemini_lite -> groq
-   * -> openrouter -> (sniper? deepseek). Shadow mode fires a detached SubQ
-   * comparison after the normal chain resolves.
-   */
-  async generateReaderJson<T>(
-    prompt: string,
-    opts: {
-      label?: string;
-      hardNonEnglish?: boolean;
-      mode?: QuotaMode;
-    } & SubQCallOpts = {},
-  ): Promise<{ data: T; provider: ProviderName; model?: string }> {
-    const mode = opts.mode ?? "background";
-    // Defensive: SubQ never runs for non-reader tasks, primary or shadow.
-    const subqMode = this.subqReaderTask(opts.task) ? this.effectiveSubqMode() : "off";
-    const steps: { provider: ProviderName; model?: string; fn: () => Promise<T> }[] = [];
-    if (subqMode === "primary" && this.subq) {
-      steps.push({
-        provider: "subq",
-        model: this.cfg.subqModel,
-        fn: () =>
-          this.subq!
-            .generateJson<T>({
-              prompt: opts.fullPrompt ?? prompt,
-              task: opts.task ?? "extract",
-              label: opts.label,
-            })
-            .then((r) => r.data),
-      });
-    }
-    if (opts.hardNonEnglish) {
-      steps.push({
-        provider: "gemini_hard",
-        model: this.cfg.geminiHardModel,
-        fn: () => this.geminiCall<T>("gemini_hard", this.cfg.geminiHardModel, prompt, opts.label, mode),
-      });
-    }
-    steps.push(
-      {
-        provider: "gemini_lite",
-        model: this.cfg.geminiModel,
-        fn: () => this.geminiCall<T>("gemini_lite", this.cfg.geminiModel, prompt, opts.label, mode),
-      },
-      {
-        provider: "groq",
-        model: this.cfg.groqModel,
-        fn: () =>
-          this.groqJson<T>(prompt, opts.label, mode),
-      },
-      {
-        provider: "openrouter",
-        model: OPENROUTER_FREE_MODELS[0],
-        fn: () =>
-          this.openAiCompatCall<T>(
-            "openrouter",
-            "https://openrouter.ai/api/v1/chat/completions",
-            this.cfg.openrouterApiKey,
-            OPENROUTER_FREE_MODELS[0],
-            prompt,
-            opts.label,
-            {},
-            mode,
-          ),
-      },
-    );
-    // DeepSeek is paid — NEVER a background reader. Only express sniper
-    // passes may dip into it as the last-resort step under the USD cap.
-    if (mode === "sniper") {
-      steps.push({
-        provider: "deepseek",
-        model: this.cfg.deepseekModel,
-        fn: () =>
-          this.deepseek
-            .generateJson<T>({ prompt, thinking: "disabled", label: opts.label })
-            .then((r) => r.data),
-      });
-    }
-    const result = await this.through(steps);
-    // Shadow: detached comparison call AFTER the primary chain resolved —
-    // never awaited, never blocks the sweep loop.
-    if (subqMode === "shadow") this.shadowCall(prompt, opts, result.data);
-    return result;
-  }
-
   /** Groq with model fallback qwen3.8-27b -> gpt-oss-20b on rate limit. */
   private async groqJson<T>(prompt: string, label?: string, mode: QuotaMode = "background"): Promise<T> {
     try {
@@ -777,27 +707,34 @@ export class ProviderRouter {
   }
 
   /**
-   * Note writer: DeepSeek first (thinking disabled); on a budget-cap
-   * DeepSeekBudgetError or any DeepSeek failure it falls back cleanly to
-   * the free reader chain so note writing NEVER stalls at the $2.00 cap.
+   * WRITING chain — used for query-plan / extract / note-writer /
+   * rebuild-note. Exact order:
+   *   subq (primary mode only) > groq > openrouter > deepseek (deepseek-flash).
+   * Gemini is NEVER a writer — 100% of its free quota is reserved for
+   * checking. Shadow mode still fires a detached SubQ comparison.
    */
-  /**
-   * Yes/no GATE checks (exact-subject, minimum-value, duplicate/novelty,
-   * criteria match) — STRICTLY gemini_lite -> groq -> openrouter.
-   * NEVER SubQ, NEVER DeepSeek: gates must stay deterministic-grade and
-   * free, independent of the reader/extractor chain.
-   */
-  async generateGateJson<T>(
+  async writeJson<T>(
     prompt: string,
-    opts: { label?: string; mode?: QuotaMode } = {},
+    opts: { label?: string; mode?: QuotaMode } & SubQCallOpts = {},
   ): Promise<{ data: T; provider: ProviderName; model?: string }> {
     const mode = opts.mode ?? "background";
-    const steps: { provider: ProviderName; model?: string; fn: () => Promise<T> }[] = [
-      {
-        provider: "gemini_lite",
-        model: this.cfg.geminiModel,
-        fn: () => this.geminiCall<T>("gemini_lite", this.cfg.geminiModel, prompt, opts.label, mode),
-      },
+    const subqMode = this.effectiveSubqMode();
+    const steps: { provider: ProviderName; model?: string; fn: () => Promise<T> }[] = [];
+    if (subqMode === "primary" && this.subq) {
+      steps.push({
+        provider: "subq",
+        model: this.cfg.subqModel,
+        fn: () =>
+          this.subq!
+            .generateJson<T>({
+              prompt: opts.fullPrompt ?? prompt,
+              task: opts.task ?? "extract",
+              label: opts.label,
+            })
+            .then((r) => r.data),
+      });
+    }
+    steps.push(
       {
         provider: "groq",
         model: this.cfg.groqModel,
@@ -818,180 +755,57 @@ export class ProviderRouter {
             mode,
           ),
       },
-    ];
-    return this.through(steps);
+      {
+        // Paid last resort — reached ONLY when subq/groq/openrouter all fail.
+        provider: "deepseek",
+        model: this.cfg.deepseekModel,
+        fn: () =>
+          this.deepseek
+            .generateJson<T>({ prompt, thinking: "disabled", label: opts.label })
+            .then((r) => r.data),
+      },
+    );
+    const result = await this.through(steps);
+    if (subqMode === "shadow") this.shadowCall(prompt, opts, result.data);
+    return result;
   }
 
-  async writeNoteJson<T>(
+  /**
+   * CHECKING chain — every gate/approval routes through here as ONE
+   * consolidated call per note (built in factChecks.ts).
+   * Exact order: gemini_lite (gemini-3.5-flash-lite) > deepseek
+   * (deepseek-flash). NEVER groq / openrouter / subq. When both are
+   * unavailable this throws CheckerUnavailableError so callers can defer
+   * to the next Gemini daily reset (00:00 America/Los_Angeles).
+   */
+  async checkGateJson<T>(
     prompt: string,
-    label?: string,
-    opts: { mode?: QuotaMode } & SubQCallOpts = {},
+    opts: { label?: string; mode?: QuotaMode } = {},
   ): Promise<{ data: T; provider: ProviderName; model?: string }> {
-    // SubQ is reader-only — note writing returns to the classic chain.
+    const mode = opts.mode ?? "background";
+    const steps: { provider: ProviderName; model?: string; fn: () => Promise<T> }[] = [
+      {
+        provider: "gemini_lite",
+        model: this.cfg.geminiModel,
+        fn: () =>
+          this.geminiCall<T>(this.cfg.geminiModel, prompt, opts.label, mode),
+      },
+      {
+        provider: "deepseek",
+        model: this.cfg.deepseekModel,
+        fn: () =>
+          this.deepseek
+            .generateJson<T>({ prompt, thinking: "disabled", label: opts.label })
+            .then((r) => r.data),
+      },
+    ];
     try {
-      const r = await this.deepseek.generateJson<T>({
-        prompt,
-        thinking: "disabled",
-        label,
-      });
-      return { data: r.data, provider: "deepseek" };
+      return await this.through(steps);
     } catch (e) {
-      if (!(e instanceof DeepSeekBudgetError)) {
-        // Non-budget DeepSeek failure (no key, HTTP error, bad JSON) — the
-        // free chain below still produces a note either way.
-      }
+      throw new CheckerUnavailableError(
+        e instanceof Error ? e.message : String(e),
+      );
     }
-    const mode = opts.mode ?? "background";
-    const steps: { provider: ProviderName; model?: string; fn: () => Promise<T> }[] = [
-      {
-        provider: "gemini_lite",
-        model: this.cfg.geminiModel,
-        fn: () => this.geminiCall<T>("gemini_lite", this.cfg.geminiModel, prompt, label, mode),
-      },
-      {
-        provider: "groq",
-        model: this.cfg.groqModel,
-        fn: () => this.groqJson<T>(prompt, label, mode),
-      },
-      {
-        provider: "openrouter",
-        model: OPENROUTER_FREE_MODELS[0],
-        fn: () =>
-          this.openAiCompatCall<T>(
-            "openrouter",
-            "https://openrouter.ai/api/v1/chat/completions",
-            this.cfg.openrouterApiKey,
-            OPENROUTER_FREE_MODELS[0],
-            prompt,
-            label,
-            {},
-            mode,
-          ),
-      },
-    ];
-    return this.through(steps);
-  }
-
-  /** Primary scorer: DeepSeek only (thinking enabled). */
-  async scorePrimaryJson<T>(prompt: string, label?: string): Promise<{ data: T; provider: "deepseek" }> {
-    const r = await this.deepseek.generateJson<T>({
-      prompt,
-      thinking: "enabled",
-      label,
-    });
-    return { data: r.data, provider: "deepseek" };
-  }
-
-  /**
-   * Gemini Decisions transport — one rate-limited batched call against
-   * the gemini-decision-1 endpoint. 429 -> RateLimitSignal -> cooldown.
-   */
-  private async decisionsCall(
-    input: string,
-    questions: Record<string, DecisionQuestion>,
-    mode: QuotaMode = "background",
-  ): Promise<DecideQuestionsResult> {
-    if (!this.decisions) {
-      throw new ProviderError("gemini_decisions", "GEMINI_API_KEY not configured");
-    }
-    return this.callProvider<DecideQuestionsResult>("gemini_decisions", async () => {
-      try {
-        const r = await this.decisions!.decideQuestions(input, questions);
-        return {
-          data: r,
-          tokensIn: r.usage?.total_input_tokens ?? 0,
-          tokensOut: r.usage?.total_output_tokens ?? 0,
-          meta: `decisions x${Object.keys(questions).length}`,
-        };
-      } catch (e) {
-        if (e instanceof GeminiDecisionsError && (e.status === 429 || e.status === 503)) {
-          throw new RateLimitSignal(e.retryAfterMs ?? 60_000);
-        }
-        throw e;
-      }
-    }, 0, mode);
-  }
-
-  /**
-   * Hard novelty pre-check + resolution-criteria relevance — ONE batched
-   * Decisions call (5 isolated noul questions) with the deterministic
-   * drop rule applied. Null when Decisions is unavailable.
-   */
-  async decisionsPreCheck(
-    input: string,
-    opts: { isOfficialDomain?: boolean; hasOwnSubmissions?: boolean; mode?: QuotaMode } = {},
-  ): Promise<PreCheckAnswer | null> {
-    try {
-      const { answers } = await this.decisionsCall(input, buildPreCheckQuestions(), opts.mode ?? "background");
-      // If the API degraded into non-noul shapes, treating them as 0.5s
-      // would silently drop every candidate — instead report unavailable
-      // (fail-open, non-blocking) below 4/5 valid answers.
-      const valid = Object.values(answers).filter(
-        (a) => a?.type === "noul" && typeof a.noul === "number",
-      ).length;
-      if (valid < 4) return null;
-      return evaluatePreCheck(answers, opts);
-    } catch {
-      return null;
-    }
-  }
-
-  /** Calibrated rubric second opinion via gemini-decision-1. */
-  private async decisionsSecondOpinion(
-    input: string,
-    oddsYes: number,
-    mode: QuotaMode = "background",
-  ): Promise<ScoreCandidate> {
-    const { answers } = await this.decisionsCall(input, buildSecondOpinionQuestions(), mode);
-    return answersToScoreCandidate(answers, oddsYes);
-  }
-
-  /**
-   * Second-opinion scorer — NEVER DeepSeek:
-   * gemini_decisions -> groq -> gemini_lite -> openrouter.
-   * Returns which provider/model produced the score.
-   */
-  async scoreSecondOpinionJson<T = ScoreCandidate>(
-    prompt: string,
-    label?: string,
-    opts: { oddsYes?: number; mode?: QuotaMode } = {},
-  ): Promise<{ data: T; provider: ProviderName; model: string }> {
-    const mode = opts.mode ?? "background";
-    const steps: { provider: ProviderName; model?: string; fn: () => Promise<T> }[] = [
-      {
-        provider: "gemini_decisions",
-        model: DECISIONS_MODEL,
-        fn: () =>
-          this.decisionsSecondOpinion(prompt, opts.oddsYes ?? 0.5, mode) as Promise<T>,
-      },
-      {
-        provider: "groq",
-        model: this.cfg.groqModel,
-        fn: () => this.groqJson<T>(prompt, label, mode),
-      },
-      {
-        provider: "gemini_lite",
-        model: this.cfg.geminiModel,
-        fn: () => this.geminiCall<T>("gemini_lite", this.cfg.geminiModel, prompt, label, mode),
-      },
-      {
-        provider: "openrouter",
-        model: OPENROUTER_FREE_MODELS[0],
-        fn: () =>
-          this.openAiCompatCall<T>(
-            "openrouter",
-            "https://openrouter.ai/api/v1/chat/completions",
-            this.cfg.openrouterApiKey,
-            OPENROUTER_FREE_MODELS[0],
-            prompt,
-            label,
-            {},
-            mode,
-          ),
-      },
-    ];
-    const r = await this.through<T>(steps);
-    return { data: r.data, provider: r.provider, model: r.model ?? "?" };
   }
 
   /**

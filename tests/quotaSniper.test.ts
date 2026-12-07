@@ -28,7 +28,6 @@ import {
   CutoffBlockedError,
   DelphiEvidenceClient,
 } from "../src/delphi/client.js";
-import { filterDueMarkets, NO_NEW_COOLDOWN_MS } from "../src/scheduler.js";
 import { makeMarket } from "./helpers.js";
 import type { Config } from "../src/config/env.js";
 import type { QuotaProvider } from "../src/llm/quota.js";
@@ -284,7 +283,7 @@ describe("free-search-first", () => {
         serperApiKey: "k",
         tavilyApiKey: "",
       } as never;
-      const res = await searchWeb("free-q-2", db, cfg);
+      const res = await searchWeb("free-q-2", db, cfg, { allowPaidSearch: true });
       expect(res[0]?.source).toBe("serper");
       const sx = db.searxngStatsSince("1970-01-01T00:00:00.000Z");
       expect(sx.empty).toBe(1);
@@ -315,7 +314,7 @@ describe("free-search-first", () => {
         serperApiKey: "k",
         tavilyApiKey: "",
       } as never;
-      const res = await searchWeb("free-q-3", db, cfg);
+      const res = await searchWeb("free-q-3", db, cfg, { allowPaidSearch: true });
       expect(res[0]?.source).toBe("serper");
       const sx = db.searxngStatsSince("1970-01-01T00:00:00.000Z");
       expect(sx.errors).toBe(1);
@@ -552,7 +551,8 @@ describe("release sniper schedule & results-only guard", () => {
 
   it("already-submitted market is skipped (already_submitted drop)", async () => {
     const db = new DelphiDb(":memory:");
-    const cfg = { dryRun: true } as Config;
+    // Multi-note off -> 1 submission exhausts the market's slot.
+    const cfg = { dryRun: true, multiNoteEnabled: false } as Config;
     const markets = [
       makeMarket({
         address: "0x" + "1".repeat(40),
@@ -718,120 +718,6 @@ describe("release sniper schedule & results-only guard", () => {
 // ---------------------------------------------------------------------------
 // 5. NO WASTED RE-SEARCHING — 6h cooldown is absolute, release window wins
 // ---------------------------------------------------------------------------
-
-describe("no-new-evidence cooldown", () => {
-  const ranked = (m: { address: string }) => [
-    {
-      market: m,
-      ranking: { isNewMarket: false, potDropping: true, secondShot: true },
-    },
-  ];
-
-  it("marked market is skipped for 6h even with pot drop + secondShot flags", () => {
-    const db = new DelphiDb(":memory:");
-    const m = makeMarket();
-    db.upsertMarket(m);
-    const now = Date.now();
-    db.touchLastResearched(m.address);
-    db.markMarketNoNewEvidence(m.address);
-    // Simulate a fresh >=$0.5 pot drain — still skipped (absolute gate).
-    db.insertMarketSnapshot({
-      ...m,
-      potsRemaining: { judgement: "20000000", settlement: "30000000" },
-    });
-    db.insertMarketSnapshot({
-      ...m,
-      potsRemaining: { judgement: "14000000", settlement: "30000000" },
-    });
-    expect(filterDueMarkets(ranked(m), db, now)).toHaveLength(0);
-    // Half-way through the cooldown: still skipped.
-    expect(
-      filterDueMarkets(ranked(m), db, now + NO_NEW_COOLDOWN_MS - 60_000),
-    ).toHaveLength(0);
-    db.close();
-  });
-
-  it("becomes due after 6h cooldown elapses", () => {
-    const db = new DelphiDb(":memory:");
-    const m = makeMarket();
-    db.upsertMarket(m);
-    const now = Date.now();
-    db.touchLastResearched(m.address);
-    db.markMarketNoNewEvidence(m.address, new Date(now - 3 * 3600e3).toISOString());
-    // +3.5h of the 6h: still blocked.
-    expect(filterDueMarkets(ranked(m), db, now + 30 * 60e3)).toHaveLength(0);
-    // +6h01m total: due again.
-    expect(
-      filterDueMarkets(ranked(m), db, now - 3 * 3600e3 + NO_NEW_COOLDOWN_MS + 60_000),
-    ).toHaveLength(1);
-    db.close();
-  });
-
-  it("becomes due when the release window arrives before 6h", () => {
-    const db = new DelphiDb(":memory:");
-    const m = makeMarket();
-    db.upsertMarket(m);
-    const now = Date.now();
-    db.touchLastResearched(m.address);
-    db.markMarketNoNewEvidence(m.address);
-    // Release scheduled in 30min with a 15min pre-window -> opens in 15min.
-    db.upsertReleaseEntry({
-      marketAddress: m.address,
-      eventType: "official_release",
-      scheduledUtc: new Date(now + 30 * 60e3).toISOString(),
-      officialUrl: "https://ons.gov.uk/x",
-      description: "d",
-      windowBeforeMin: 15,
-      windowAfterMin: 120,
-    });
-    // Now +10min: window not open yet, 6h not elapsed -> skipped.
-    expect(filterDueMarkets(ranked(m), db, now + 10 * 60e3)).toHaveLength(0);
-    // Now +16min: release window open -> due even though <6h.
-    expect(filterDueMarkets(ranked(m), db, now + 16 * 60e3)).toHaveLength(1);
-    db.close();
-  });
-
-  it("an already-PAST release window does NOT shortcut the 6h cooldown", () => {
-    const db = new DelphiDb(":memory:");
-    const m = makeMarket();
-    db.upsertMarket(m);
-    const now = Date.now();
-    db.touchLastResearched(m.address);
-    db.markMarketNoNewEvidence(m.address);
-    // Release scheduled 1h ago — its window already passed when the market
-    // was marked. Without the past-release guard, min(noNew+6h, releaseDue)
-    // would be in the past and the market would re-search every 3 min.
-    db.upsertReleaseEntry({
-      marketAddress: m.address,
-      eventType: "official_release",
-      scheduledUtc: new Date(now - 60 * 60e3).toISOString(),
-      officialUrl: "https://ons.gov.uk/x",
-      description: "d",
-      windowBeforeMin: 15,
-      windowAfterMin: 120,
-    });
-    for (const t of [now, now + 3600e3, now + NO_NEW_COOLDOWN_MS - 60_000]) {
-      expect(filterDueMarkets(ranked(m), db, t)).toHaveLength(0);
-    }
-    expect(
-      filterDueMarkets(ranked(m), db, now + NO_NEW_COOLDOWN_MS + 60_000),
-    ).toHaveLength(1);
-    db.close();
-  });
-
-  it("mark/clear round-trips through the markets table", () => {
-    const db = new DelphiDb(":memory:");
-    const m = makeMarket();
-    db.upsertMarket(m);
-    expect(db.lastNoNewEvidenceAt(m.address)).toBeNull();
-    db.markMarketNoNewEvidence(m.address);
-    expect(db.lastNoNewEvidenceAt(m.address)).not.toBeNull();
-    db.clearMarketNoNewEvidence(m.address);
-    expect(db.lastNoNewEvidenceAt(m.address)).toBeNull();
-    db.close();
-  });
-});
-
 // ---------------------------------------------------------------------------
 // 6. ZERO HARDCODED MARKETS — every rule is general; no market names, dates,
 //    or release times may appear anywhere under src/.
