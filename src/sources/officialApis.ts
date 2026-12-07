@@ -479,6 +479,9 @@ export async function fetchOfficialGridTso(
   // day-ahead forecasts kept in the CSV but never reported as observed.
   const observedRows = rows.filter((r) => Date.parse(r.at) <= Date.now());
   const latest = observedRows[observedRows.length - 1] ?? rows[rows.length - 1]!;
+  const latestLabel = observedRows.length
+    ? "latest observed demand"
+    : "latest day-ahead demand";
   const delta =
     threshold !== null ? round2(latest.mw - threshold) : null;
   const csvPath = writeCsv(
@@ -493,7 +496,7 @@ export async function fetchOfficialGridTso(
       fetcher: `grid-tso-${kind}`,
       title,
       summary:
-        `${publisher}: latest observed demand ${round2(latest.mw)} MW at ${latest.at}` +
+        `${publisher}: ${latestLabel} ${round2(latest.mw)} MW at ${latest.at}` +
         `; day peak ${round2(peak.mw)} MW at ${peak.at}` +
         (threshold !== null
           ? `; vs threshold ${threshold} MW (delta ${delta})`
