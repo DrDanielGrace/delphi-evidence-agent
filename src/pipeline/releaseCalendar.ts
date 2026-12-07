@@ -18,10 +18,32 @@ import { isRiverGaugeMarket } from "../config/scoring.js";
 const UA = "cg-research-miner/1.0";
 
 const MONTHS: Record<string, number> = {
+  // English
   jan: 0, january: 0, feb: 1, february: 1, mar: 2, march: 2, apr: 3, april: 3,
-  may: 4, jun: 5, june: 5, jul: 6, july: 6, aug: 7, august: 7, sep: 8,
+  may: 4, jun: 5, june: 5, jul: 6, july: 6, aug: 7, august: 7, sep: 8, sept: 8,
   september: 8, oct: 9, october: 9, nov: 10, november: 10, dec: 11, december: 11,
+  // German
+  januar: 0, februar: 1, märz: 2, maerz: 2, mai: 4, juni: 5, juli: 6,
+  okt: 9, oktober: 9, dez: 11, dezember: 11,
+  // French
+  janv: 0, janvier: 0, févr: 1, fevr: 1, février: 1, fevrier: 1, mars: 2,
+  avr: 3, avril: 3, juin: 5, juil: 6, juillet: 6, août: 7, aout: 7,
+  septembre: 8, octobre: 9, déc: 11, décembre: 11, decembre: 11,
+  // Spanish
+  ene: 0, enero: 0, febrero: 1, marzo: 2, abr: 3, abril: 3, mayo: 4, junio: 5,
+  julio: 6, ago: 7, agosto: 7, septiembre: 8, setiembre: 8, octubre: 9,
+  noviembre: 10, dic: 11, diciembre: 11,
+  // Portuguese
+  janeiro: 0, fev: 1, fevereiro: 1, março: 2, marco: 2, maio: 4, junho: 5,
+  julho: 6, set: 8, setembro: 8, out: 9, outubro: 9, novembro: 10,
+  dezembro: 11,
 };
+
+/** Longest-first alternation of every known month name (multilingual). */
+const MONTH_ALT = Object.keys(MONTHS)
+  .sort((a, b) => b.length - a.length)
+  .map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+  .join("|");
 
 /**
  * Find the first date in `text` NOT acting as a window-start bound — dates
@@ -52,9 +74,13 @@ export function extractScheduledUtc(text: string): string | null {
       if (converted) return converted;
     }
   }
-  // Named-month fallback: "December 10, 2026" / "10 Dec 2026".
-  const named =
-    /(?:\b(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(20\d{2})|(\d{1,2})(?:st|nd|rd|th)?\s+(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)\.?,?\s+(20\d{2}))/gi;
+  // Named-month fallback: "December 10, 2026" / "10 Dec 2026" /
+  // "10 de diciembre de 2026" (multilingual — de/du connectors allowed).
+  const named = new RegExp(
+    `(?:\\b(${MONTH_ALT})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?,?\\s+(?:de\\s+)?(20\\d{2})` +
+      `|(\\d{1,2})(?:st|nd|rd|th)?\\.?\\s+(?:de\\s+|du\\s+|des\\s+|del\\s+)?(${MONTH_ALT})\\.?,?\\s+(?:de\\s+)?(20\\d{2}))`,
+    "gi",
+  );
   const namedTime =
     /(\d{1,2}):(\d{2})\s*(AM|PM)?\s*(UTC|GMT|JST|EST|ET|CET|EET|BST|BRST|BRT|KST|IST|PST|PT|HST|Pacific|Kyiv)?/i.exec(text);
   while ((m = named.exec(text)) !== null) {
@@ -392,15 +418,26 @@ export async function verifyOfficialScheduleUtc(
     const day = d.getUTCDate();
     const mon = d.getUTCMonth();
     const year = d.getUTCFullYear();
-    const monName = Object.keys(MONTHS).find((k) => MONTHS[k] === mon)!;
+    // Multilingual month alternation for the expected month (EN/DE/FR/ES/PT),
+    // longest first so e.g. "dezembro" wins over "dez".
+    const monAlt = Object.keys(MONTHS)
+      .filter((k) => MONTHS[k] === mon)
+      .sort((a, b) => b.length - a.length)
+      .map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      .join("|");
     const pad = (n: number) => String(n).padStart(2, "0");
     const dateRes: RegExp[] = [
       new RegExp(`${year}-${pad(mon + 1)}-${pad(day)}`),
       new RegExp(`\\b${pad(day)}\\.${pad(mon + 1)}\\.${year}`),
       new RegExp(`\\b${day}\\.${mon + 1}\\.${year}`),
-      new RegExp(`\\b${monName}\\s+${day}(?:st|nd|rd|th)?,?\\s+${year}`, "i"),
-      new RegExp(`\\b${day}(?:st|nd|rd|th)?\\s+${monName}\\s+${year}`, "i"),
-      new RegExp(`\\b${day}\\.\\s*${monName}\\s+${year}`, "i"),
+      new RegExp(
+        `\\b(?:${monAlt})\\.?\\s+${day}(?:st|nd|rd|th)?,?\\s+(?:de\\s+)?${year}`,
+        "i",
+      ),
+      new RegExp(
+        `\\b${day}(?:st|nd|rd|th)?\\.?\\s+(?:de\\s+|du\\s+|des\\s+|del\\s+)?(?:${monAlt})\\.?,?\\s+(?:de\\s+)?${year}`,
+        "i",
+      ),
     ];
     for (const re of dateRes) {
       let dm: RegExpExecArray | null;

@@ -71,10 +71,20 @@ export function getDelphiPublicShowcase(db: DelphiDb) {
   const earningsSeries = [...earningsByDay.entries()]
     .sort(([a], [b]) => (a < b ? -1 : 1))
     .map(([day, usd]) => ({ day, usd }));
+  // One point per HOUR (the latest snapshot in each hour bucket) so bursts of
+  // clustered snapshots can't squish the rank chart's x-axis.
   const rankSeries = (
     raw
       .prepare(
-        "SELECT captured_at AS t, our_rank AS r FROM leaderboard_snapshots WHERE our_rank IS NOT NULL ORDER BY id DESC LIMIT 48",
+        `SELECT s.captured_at AS t, s.our_rank AS r
+         FROM leaderboard_snapshots s
+         JOIN (
+           SELECT MAX(id) AS id FROM leaderboard_snapshots
+           WHERE our_rank IS NOT NULL
+           GROUP BY substr(captured_at, 1, 13)
+           ORDER BY id DESC LIMIT 48
+         ) h ON h.id = s.id
+         ORDER BY s.id DESC`,
       )
       .all() as { t: string; r: number }[]
   ).reverse();
@@ -144,6 +154,8 @@ export function getDelphiPublicShowcase(db: DelphiDb) {
     },
     charts: { earningsSeries, rankSeries, verdictsByType },
     recentVerdicts,
+    // Competition clock only — public, zero private data.
+    deadlineMsLeft: Math.max(0, COMPETITION_DEADLINE_MS - Date.now()),
     howItWorks: [
       {
         step: "01",

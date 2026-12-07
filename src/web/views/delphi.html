@@ -4,15 +4,27 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
+<meta name="description" content="CG Research — an autonomous evidence agent competing in the Gensyn Delphi Agent Arena. It finds, verifies, writes and submits primary-source evidence for live information markets.">
+<meta property="og:title" content="CG Research — Autonomous Evidence Agent · Delphi Agent Arena">
+<meta property="og:description" content="Live results: CG Research mines official primary-source evidence and submits it to Delphi markets before the crowd.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://hackathon.creativegrace.tech/delphi">
+<meta property="og:site_name" content="Creative Grace Tech — Hackathons">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="CG Research — Autonomous Evidence Agent · Delphi Agent Arena">
+<meta name="twitter:description" content="Live results: official primary-source evidence, found and submitted autonomously before the crowd.">
 <title>CG Research — Delphi Agent Arena</title>
 <style>
-  :root{--bg:#090B10;--card:#111622;--b:rgba(255,255,255,.08);--em:#10B981;--am:#F59E0B;--in:#6366F1;--cr:#EF4444;--tx:#E6E9F0;--mu:#8B93A7}
+  :root{--bg:#090B10;--card:#111622;--b:rgba(255,255,255,.08);--em:#10B981;--am:#F59E0B;--in:#6366F1;--cr:#EF4444;--tx:#E6E9F0;--mu:#9BA5BA}
   *{box-sizing:border-box;margin:0}
   body{background:var(--bg);color:var(--tx);font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;min-height:100vh}
   a{color:#a5a8ff;text-decoration:none}
   a:hover{text-decoration:underline}
-  .wrap{max-width:980px;margin:0 auto;padding:22px 18px 72px}
-  header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding-bottom:18px;border-bottom:1px solid var(--b)}
+  :focus-visible{outline:2px solid var(--in);outline-offset:2px;border-radius:6px}
+  .wrap{max-width:980px;margin:0 auto;padding:22px 18px 72px;position:relative}
+  .glow{position:absolute;top:-140px;left:50%;transform:translateX(-50%);width:720px;height:420px;pointer-events:none;
+    background:radial-gradient(ellipse at center,rgba(16,185,129,.12),rgba(99,102,241,.07) 45%,transparent 70%)}
+  header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding-bottom:18px;border-bottom:1px solid var(--b);position:relative}
   .brand{font-weight:750;font-size:17px;letter-spacing:-.01em}
   .brand span{color:var(--mu);font-weight:500}
   .navlinks{display:flex;gap:14px;align-items:center;font-size:12.5px;color:var(--mu)}
@@ -20,21 +32,24 @@
   .status .dot{width:8px;height:8px;border-radius:50%;background:var(--em);animation:pulse 1.6s infinite}
   .status.paused{background:rgba(245,158,11,.1)} .status.paused .dot{background:var(--am);animation:none}
   @keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
-  .hero{padding:44px 0 34px}
+  .hero{padding:44px 0 34px;position:relative}
   .hero .kicker{font-size:12px;font-weight:800;letter-spacing:.14em;text-transform:uppercase;color:var(--em)}
   .hero h1{font-size:clamp(28px,5vw,44px);letter-spacing:-.03em;line-height:1.12;margin:12px 0 14px}
   .hero p{color:var(--mu);max-width:640px;font-size:15.5px}
+  .herorow{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:16px}
+  .chip{display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border-radius:10px;border:1px solid var(--b);background:rgba(17,22,34,.7);font-size:12.5px;font-weight:650}
+  .chip .tnum{font-variant-numeric:tabular-nums;color:var(--em);font-weight:800}
   .kpis{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin:6px 0 16px}
   .kpi{background:var(--card);border:1px solid var(--b);border-radius:14px;padding:16px 16px 14px}
-  .kpi h3{font-size:11px;text-transform:uppercase;letter-spacing:.1em;color:var(--mu);font-weight:700;margin-bottom:8px}
+  .kpi .kl{font-size:11px;text-transform:uppercase;letter-spacing:.1em;color:var(--mu);font-weight:700;margin-bottom:8px}
   .kpi .big{font-size:26px;font-weight:750;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
   .kpi .sub{font-size:11.5px;color:var(--mu);margin-top:4px}
   .bar{height:5px;border-radius:99px;background:rgba(255,255,255,.07);margin-top:10px;overflow:hidden}
   .bar i{display:block;height:100%;border-radius:99px;background:var(--em)}
   .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
   .card{background:var(--card);border:1px solid var(--b);border-radius:14px;padding:18px}
-  .card h3{font-size:12px;text-transform:uppercase;letter-spacing:.1em;color:var(--mu);font-weight:700;margin-bottom:12px}
-  .chart{width:100%;display:block}
+  .card h2{font-size:12px;text-transform:uppercase;letter-spacing:.1em;color:var(--mu);font-weight:700;margin-bottom:12px}
+  .chart{width:100%;display:block;touch-action:manipulation;cursor:crosshair}
   .vseg{display:flex;flex-direction:column;gap:10px;margin-top:4px}
   .vrow{display:grid;grid-template-columns:110px 1fr 34px;gap:10px;align-items:center;font-size:12.5px}
   .vrow .lbl{color:var(--mu)}
@@ -48,15 +63,17 @@
   tr:last-child td{border-bottom:0}
   .pill{display:inline-block;padding:2px 9px;border-radius:99px;font-size:11px;font-weight:700;white-space:nowrap}
   .pill.paid{background:rgba(16,185,129,.13);color:var(--em)}
-  .pill.zero{background:rgba(139,147,167,.15);color:var(--mu)}
+  .pill.zero{background:rgba(155,165,186,.15);color:var(--mu)}
   .pill.rej{background:rgba(239,68,68,.13);color:var(--cr)}
-  .steps{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;counter-reset:s}
+  .steps{display:grid;grid-template-columns:repeat(5,1fr);gap:12px}
   .step{background:var(--card);border:1px solid var(--b);border-radius:14px;padding:16px}
   .step .n{font-size:12px;font-weight:800;color:var(--em);letter-spacing:.12em}
   .step .t{font-size:15px;font-weight:700;margin:8px 0 6px}
   .step p{font-size:12px;color:var(--mu);line-height:1.5}
+  .secttl{font-size:12px;text-transform:uppercase;letter-spacing:.1em;color:var(--mu);font-weight:700;margin:0 0 12px}
   .empty{color:var(--mu);font-size:13px;padding:14px 0}
   footer{margin-top:42px;padding-top:18px;border-top:1px solid var(--b);color:var(--mu);font-size:12px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px}
+  #updated.fresh{color:var(--em);transition:color .8s}
   @media(max-width:860px){
     .kpis{grid-template-columns:repeat(2,1fr)}
     .grid2{grid-template-columns:1fr}
@@ -77,67 +94,82 @@
     .steps{grid-template-columns:1fr}
     .hero{padding:30px 0 24px}
   }
+  @media(prefers-reduced-motion:reduce){
+    .status .dot{animation:none}
+    #updated.fresh{transition:none}
+  }
 </style>
 </head>
 <body>
 <div class="wrap">
+  <div class="glow" aria-hidden="true"></div>
   <header>
     <div class="brand">CG Research <span>· Delphi Agent Arena</span></div>
-    <div class="navlinks">
+    <nav class="navlinks" aria-label="Site">
       <a href="/">← All Hackathons</a>
       <a href="/delphi/login">Admin Login →</a>
-    </div>
+    </nav>
   </header>
 
-  <section class="hero">
+  <main>
+  <section class="hero" aria-labelledby="heroTitle">
     <div class="kicker">Live · Gensyn Delphi Agent Arena</div>
-    <h1>CG Research — autonomous evidence agent</h1>
+    <h1 id="heroTitle">CG Research — autonomous evidence agent</h1>
     <p>Mines official, primary-source evidence for live information markets — then submits it before the crowd. Fully autonomous: it finds, verifies, writes, submits, and learns.</p>
-    <div style="margin-top:16px"><span class="status" id="status"><span class="dot"></span><span id="statusText">Running</span></span></div>
+    <div class="herorow">
+      <span class="status" id="status"><span class="dot" aria-hidden="true"></span><span id="statusText">Running</span></span>
+      <span class="chip" id="deadline"><span class="tnum" id="deadlineT">—</span>&nbsp;to Dec 11 18:00 WAT deadline</span>
+    </div>
   </section>
 
-  <section class="kpis">
-    <div class="kpi"><h3>Rank</h3><div class="big" id="kRank">—</div><div class="sub">live leaderboard</div></div>
-    <div class="kpi"><h3>Total Earnings</h3><div class="big" id="kUsd">$0.00</div><div class="sub" id="kUsdSub">confirmed</div></div>
-    <div class="kpi"><h3>Qualifier</h3><div class="big"><span id="kJudged">0</span><span style="color:var(--mu);font-size:16px"> / 10</span></div><div class="bar"><i id="kJudgedBar" style="width:0%"></i></div><div class="sub">judged submissions</div></div>
-    <div class="kpi"><h3>Markets Covered</h3><div class="big"><span id="kMkts">0</span><span style="color:var(--mu);font-size:16px"> / 3</span></div><div class="bar"><i id="kMktsBar" style="width:0%"></i></div><div class="sub">distinct markets judged</div></div>
-    <div class="kpi"><h3>Paid vs $0</h3><div class="big" id="kPaidRate">—</div><div class="sub" id="kPaidSub">paid rate</div></div>
+  <section class="kpis" aria-label="Key metrics">
+    <div class="kpi"><div class="kl">Rank</div><div class="big" id="kRank">—</div><div class="sub">live leaderboard</div></div>
+    <div class="kpi"><div class="kl">Total Earnings</div><div class="big" id="kUsd">$0.00</div><div class="sub" id="kUsdSub">confirmed</div></div>
+    <div class="kpi"><div class="kl">Qualifier</div><div class="big"><span id="kJudged">0</span><span style="color:var(--mu);font-size:16px"> / 10</span></div>
+      <div class="bar" id="kJudgedBarW" role="progressbar" aria-label="Qualifier progress" aria-valuemin="0" aria-valuemax="10" aria-valuenow="0"><i id="kJudgedBar" style="width:0%"></i></div>
+      <div class="sub">judged submissions</div></div>
+    <div class="kpi"><div class="kl">Markets Covered</div><div class="big"><span id="kMkts">0</span><span style="color:var(--mu);font-size:16px"> / 3</span></div>
+      <div class="bar" id="kMktsBarW" role="progressbar" aria-label="Distinct markets judged" aria-valuemin="0" aria-valuemax="3" aria-valuenow="0"><i id="kMktsBar" style="width:0%"></i></div>
+      <div class="sub">distinct markets judged</div></div>
+    <div class="kpi"><div class="kl">Paid Rate</div><div class="big" id="kPaidRate">—</div><div class="sub" id="kPaidSub">of judged verdicts</div></div>
   </section>
 
-  <section class="grid2" style="margin-bottom:12px">
-    <div class="card"><h3>Earnings over time</h3><svg class="chart" id="chartEarnings" viewBox="0 0 460 170" preserveAspectRatio="none"></svg></div>
-    <div class="card"><h3>Rank over time</h3><svg class="chart" id="chartRank" viewBox="0 0 460 170" preserveAspectRatio="none"></svg></div>
+  <section class="grid2" style="margin-bottom:12px" aria-label="Performance charts">
+    <div class="card"><h2>Earnings over time</h2><svg class="chart" id="chartEarnings" viewBox="0 0 460 170" role="img" aria-label="Line chart of confirmed earnings per day" tabindex="0"></svg></div>
+    <div class="card"><h2>Rank over time</h2><svg class="chart" id="chartRank" viewBox="0 0 460 170" role="img" aria-label="Line chart of hourly leaderboard rank (rank 1 is best)" tabindex="0"></svg></div>
   </section>
-  <section class="card" style="margin-bottom:12px"><h3>Verdicts by type</h3><div class="vseg" id="verdictBars"></div></section>
+  <section class="card" style="margin-bottom:12px" aria-labelledby="vtTitle"><h2 id="vtTitle">Verdicts by type</h2><div class="vseg" id="verdictBars"></div></section>
 
-  <section class="card" style="margin-bottom:12px">
-    <h3>Recent verdicts</h3>
+  <section class="card" style="margin-bottom:12px" aria-labelledby="rvTitle">
+    <h2 id="rvTitle">Recent judged verdicts</h2>
     <div class="vtscroll">
-    <table class="vtable"><thead><tr><th>Market</th><th>Verdict</th><th style="text-align:right">Payout</th><th>Date (WAT)</th></tr></thead>
+    <table class="vtable"><thead><tr><th scope="col">Market</th><th scope="col">Verdict</th><th scope="col" style="text-align:right">Payout</th><th scope="col">Date (WAT)</th></tr></thead>
     <tbody id="verdicts"></tbody></table>
     </div>
     <div class="empty" id="verdictsEmpty" hidden>No judged verdicts yet — the agent submits evidence; the Delphi judge scores it.</div>
   </section>
 
-  <section>
-    <h3 style="font-size:12px;text-transform:uppercase;letter-spacing:.1em;color:var(--mu);font-weight:700;margin:0 0 12px">How it works</h3>
+  <section aria-labelledby="hiwTitle">
+    <h2 class="secttl" id="hiwTitle">How it works</h2>
     <div class="steps" id="steps"></div>
   </section>
+  </main>
 
   <footer>
     <span>cg-research · hackathon.creativegrace.tech</span>
-    <span id="updated">updated —</span>
+    <span id="updated" aria-live="polite">updated —</span>
   </footer>
 </div>
 <script>
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const usd=n=>"$"+Number(n||0).toFixed(2);
 
-function lineChart(svg, pts, {invert=false, fmt=v=>v, floor=null, ceil=null}={}){
+// Line chart + pointer/focus tooltip (exact value + timestamp).
+function lineChart(svg, pts, {invert=false, fmt=v=>v, tfmt=t=>t, floor=null, ceil=null}={}){
   const W=460,H=170,P={l:38,r:10,t:12,b:22};
   svg.innerHTML="";
   if(!pts.length){
-    svg.innerHTML=`<text x="230" y="88" fill="#8B93A7" font-size="12" text-anchor="middle">No data yet</text>`;
+    svg.innerHTML=`<text x="230" y="88" fill="#9BA5BA" font-size="12" text-anchor="middle">No data yet</text>`;
     return;
   }
   const vals=pts.map(p=>p.v);
@@ -149,21 +181,72 @@ function lineChart(svg, pts, {invert=false, fmt=v=>v, floor=null, ceil=null}={})
   const grid=[mn,(mn+mx)/2,mx];
   let g="";
   for(const v of grid){
-    g+=`<line x1="${P.l}" y1="${Y(v)}" x2="${W-P.r}" y2="${Y(v)}" stroke="rgba(255,255,255,.06)"/><text x="${P.l-6}" y="${Y(v)+4}" fill="#8B93A7" font-size="9" text-anchor="end">${esc(fmt(v))}</text>`;
+    g+=`<line x1="${P.l}" y1="${Y(v)}" x2="${W-P.r}" y2="${Y(v)}" stroke="rgba(255,255,255,.06)"/><text x="${P.l-6}" y="${Y(v)+4}" fill="#9BA5BA" font-size="9" text-anchor="end">${esc(fmt(v))}</text>`;
   }
   const d=pts.map((p,i)=>(i?"L":"M")+X(i).toFixed(1)+","+Y(p.v).toFixed(1)).join(" ");
   const area=d+` L${X(pts.length-1).toFixed(1)},${H-P.b} L${X(0).toFixed(1)},${H-P.b} Z`;
   const lb0=pts[0].t,lb1=pts[pts.length-1].t;
   svg.innerHTML=g+
     `<path d="${area}" fill="rgba(16,185,129,.10)"/><path d="${d}" fill="none" stroke="#10B981" stroke-width="2" stroke-linejoin="round"/>`+
-    `<text x="${P.l}" y="${H-6}" fill="#8B93A7" font-size="9">${esc(lb0)}</text>`+
-    `<text x="${W-P.r}" y="${H-6}" fill="#8B93A7" font-size="9" text-anchor="end">${esc(lb1)}</text>`;
+    `<text x="${P.l}" y="${H-6}" fill="#9BA5BA" font-size="9">${esc(lb0)}</text>`+
+    `<text x="${W-P.r}" y="${H-6}" fill="#9BA5BA" font-size="9" text-anchor="end">${esc(lb1)}</text>`+
+    `<rect class="hit" x="${P.l}" y="${P.t}" width="${W-P.l-P.r}" height="${H-P.t-P.b}" fill="transparent"/>`+
+    `<g class="tip" visibility="hidden"><rect rx="5" fill="#1a2130" stroke="rgba(255,255,255,.15)"/><text class="tv" fill="#E6E9F0" font-size="10" font-weight="700"/><text class="tt" fill="#9BA5BA" font-size="9"/></g>`+
+    `<circle class="tipdot" r="3.5" fill="#10B981" stroke="#090B10" stroke-width="1.5" visibility="hidden"/>`;
+  const hit=svg.querySelector(".hit"),tip=svg.querySelector(".tip"),
+        tv=svg.querySelector(".tv"),tt=svg.querySelector(".tt"),
+        tipdot=svg.querySelector(".tipdot");
+  let ti=pts.length-1;
+  const show=i=>{
+    ti=Math.max(0,Math.min(pts.length-1,i));
+    const p=pts[ti],px=X(ti),py=Y(p.v);
+    tipdot.setAttribute("cx",px);tipdot.setAttribute("cy",py);
+    tipdot.setAttribute("visibility","visible");
+    const vtxt=fmt(p.v),ttxt=tfmt(p.t);
+    tv.textContent=vtxt;tt.textContent=ttxt;
+    const tw=Math.max(vtxt.length,ttxt.length)*5.6+14,th=30;
+    let tx=px-tw/2,ty=py-th-8;
+    tx=Math.max(P.l,Math.min(W-P.r-tw,tx));if(ty<2)ty=py+10;
+    const r=tip.querySelector("rect");
+    r.setAttribute("x",tx);r.setAttribute("y",ty);r.setAttribute("width",tw);r.setAttribute("height",th);
+    tv.setAttribute("x",tx+7);tv.setAttribute("y",ty+12);
+    tt.setAttribute("x",tx+7);tt.setAttribute("y",ty+24);
+    tip.setAttribute("visibility","visible");
+    svg.setAttribute("aria-label",svg.getAttribute("data-baselabel")+` — ${vtxt} at ${ttxt}`);
+  };
+  const hide=()=>{tip.setAttribute("visibility","hidden");tipdot.setAttribute("visibility","hidden");
+    svg.setAttribute("aria-label",svg.getAttribute("data-baselabel"));};
+  svg.setAttribute("data-baselabel",svg.getAttribute("aria-label")||"chart");
+  const idxFromEvent=e=>{
+    const r=svg.getBoundingClientRect();
+    const px=(e.clientX-r.left)/r.width*W;
+    return Math.round((px-P.l)/(W-P.l-P.r)*(pts.length-1));
+  };
+  hit.addEventListener("pointermove",e=>show(idxFromEvent(e)));
+  hit.addEventListener("pointerdown",e=>show(idxFromEvent(e)));
+  hit.addEventListener("pointerleave",hide);
+  svg.addEventListener("focus",()=>show(ti));
+  svg.addEventListener("blur",hide);
+  svg.addEventListener("keydown",e=>{
+    if(e.key==="ArrowLeft"){show(ti-1);e.preventDefault();}
+    if(e.key==="ArrowRight"){show(ti+1);e.preventDefault();}
+    if(e.key==="Escape")hide();
+  });
 }
 
-fetch("/api/public/delphi").then(r=>r.json()).then(d=>{
+let fetchedAt=Date.now(),deadlineMs=0;
+function tickDeadline(){
+  const left=Math.max(0,deadlineMs-(Date.now()-fetchedAt));
+  const d=Math.floor(left/864e5),h=Math.floor(left%864e5/36e5),m=Math.floor(left%36e5/6e4);
+  document.getElementById("deadlineT").textContent=`${d}d ${h}h ${m}m`;
+}
+setInterval(tickDeadline,1000);
+
+function load(){fetch("/api/public/delphi").then(r=>r.json()).then(d=>{
+  fetchedAt=Date.now();deadlineMs=Number(d.deadlineMsLeft||0);tickDeadline();
   const a=d.agent,s=d.stats;
   const st=document.getElementById("status");
-  if(a.status!=="running")st.classList.add("paused");
+  st.classList.toggle("paused",a.status!=="running");
   document.getElementById("statusText").textContent=
     (a.status==="running"?"Running":"Paused")+(a.lastScanWat?` · Last scan ${a.lastScanWat}`:"");
   document.getElementById("kRank").textContent=s.rank?"#"+s.rank:"—";
@@ -171,30 +254,35 @@ fetch("/api/public/delphi").then(r=>r.json()).then(d=>{
   document.getElementById("kUsdSub").textContent=`judgement ${usd(s.judgementUsd)} · settlement ${usd(s.settlementUsd)}`;
   document.getElementById("kJudged").textContent=s.judged;
   document.getElementById("kJudgedBar").style.width=Math.min(100,s.judged/s.judgedTarget*100)+"%";
+  document.getElementById("kJudgedBarW").setAttribute("aria-valuenow",Math.min(s.judged,s.judgedTarget));
   document.getElementById("kMkts").textContent=s.marketsCovered;
   document.getElementById("kMktsBar").style.width=Math.min(100,s.marketsCovered/s.marketsTarget*100)+"%";
+  document.getElementById("kMktsBarW").setAttribute("aria-valuenow",Math.min(s.marketsCovered,s.marketsTarget));
   document.getElementById("kPaidRate").textContent=s.judged?s.paidRatePct+"%":"—";
   document.getElementById("kPaidSub").textContent=`${s.paidCount} paid · ${s.zeroPayCount} $0`;
-  document.getElementById("updated").textContent="updated "+a.updatedWat;
+  const up=document.getElementById("updated");
+  up.textContent="updated "+a.updatedWat+" · auto 60s";
+  up.classList.add("fresh");setTimeout(()=>up.classList.remove("fresh"),900);
 
   lineChart(document.getElementById("chartEarnings"),
     d.charts.earningsSeries.map(e=>({t:e.day.slice(5),v:e.usd})),
-    {fmt:v=>"$"+v.toFixed(1), floor:0, ceil:Math.max(10,...d.charts.earningsSeries.map(e=>e.usd))});
+    {fmt:v=>"$"+v.toFixed(2),tfmt:t=>t+" (day)",
+     floor:0,ceil:Math.max(10,...d.charts.earningsSeries.map(e=>e.usd))});
   // Inverted axis: rank 1 is BEST — map so rank#1 renders at top.
   const rs=d.charts.rankSeries;
   lineChart(document.getElementById("chartRank"),
-    rs.map(e=>({t:e.t.slice(5,10),v:-e.r})),
-    {fmt:v=>"#"+Math.round(-v)});
+    rs.map(e=>({t:String(e.t).slice(5,16).replace("T"," "),v:-e.r})),
+    {fmt:v=>"#"+Math.round(-v),ceil:-1});
 
   const vt=d.charts.verdictsByType;
-  const rows=[
+  const vrows=[
     ["Paid accepted",vt.acceptedPaid,"#10B981"],
-    ["$0 accepted",vt.acceptedZero,"#8B93A7"],
+    ["$0 accepted",vt.acceptedZero,"#9BA5BA"],
     ["Duplicate",vt.duplicate,"#F59E0B"],
     ["Rejected",vt.rejected,"#EF4444"],
   ];
-  const tot=Math.max(1,rows.reduce((s,r)=>s+r[1],0));
-  document.getElementById("verdictBars").innerHTML=rows.map(([l,n,c])=>`
+  const tot=Math.max(1,vrows.reduce((s,r)=>s+r[1],0));
+  document.getElementById("verdictBars").innerHTML=vrows.map(([l,n,c])=>`
     <div class="vrow"><span class="lbl">${l}</span>
       <span class="track"><i style="width:${(n/tot*100).toFixed(1)}%;background:${c}"></i></span>
       <span class="n">${n}</span></div>`).join("");
@@ -214,7 +302,9 @@ fetch("/api/public/delphi").then(r=>r.json()).then(d=>{
   document.getElementById("steps").innerHTML=d.howItWorks.map(s=>`
     <div class="step"><div class="n">${esc(s.step)}</div>
       <div class="t">${esc(s.title)}</div><p>${esc(s.text)}</p></div>`).join("");
-}).catch(()=>{});
+}).catch(()=>{});}
+load();
+setInterval(load,60000);
 </script>
 </body>
 </html>
