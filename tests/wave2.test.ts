@@ -176,6 +176,7 @@ describe("H6 speed", () => {
     const router = {
       checkGateJson: vi.fn(async () => ({
         data: {
+          source_supports_fact: true,
           exact_entity_match: true,
           exact_event_match: true,
           matches_resolution_criteria: 0.9,
@@ -540,8 +541,14 @@ describe("H1 shared ranking", () => {
     const ra = ranked.find((r) => r.market.address === a.address)!;
     const rb = ranked.find((r) => r.market.address === b.address)!;
     expect(rb.ranking.score).toBeGreaterThan(ra.ranking.score);
-    // Multi-note is on by default: gentler 0.7x while slots remain.
-    expect(ra.ranking.score).toBeCloseTo(rb.ranking.score * 0.7, 1);
+    // Multi-note is on by default: gentler 0.7x while slots remain. The
+    // untouched market ALSO carries the +200k empty-market blitz boost
+    // (inside the 1.35x full-pot multiplier) — subtract it to compare the
+    // underlying discounted base scores.
+    expect(ra.ranking.score).toBeCloseTo(
+      (rb.ranking.score - 200_000 * 1.35) * 0.7,
+      1,
+    );
     expect(ranked[0].market.address).toBe(b.address);
     db.close();
   });
@@ -693,6 +700,7 @@ describe("3-market-type dry-run", () => {
     const router = {
       checkGateJson: vi.fn(async () => ({
         data: {
+          source_supports_fact: true,
           exact_entity_match: true,
           exact_event_match: true,
           matches_resolution_criteria: 0.9,

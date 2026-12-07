@@ -166,11 +166,11 @@ export function buildNoteWriterPrompt(
     `3. Strictly NOT in the market's dataSources AND NOT in obvious English news AND NOT a public forecast restatement or synthetic projection. A note that merely restates/interpolates an already-public agency forecast (NWS river forecast, standard weather forecast, Pegelonline/NWP projection) or projects/extrapolates from already-public gauge/weather/historical time-series data scores <=5 — it earns $0. ONLY newly published primary facts count (fresh filings, dockets, votes, court orders, council officer reports, regulator decisions, newly released official statistics).\n` +
     (opts.potDropping ? `\n${POT_DROPPING_NOTE}\n` : "") +
     (opts.secondShot ? `\n${SECOND_SHOT_NOTE}\n` : "") +
-    `\nThe note must follow this exact structure (max 1,500 chars — one note = one fact, plain factual prose):\n` +
-    `1. Dated fact: the exact figure/state and its UTC/ISO date.\n` +
-    `2. Primary source: publisher, publication date, direct official URL. For non-English sources, quote the EXACT original-language line first, then its English translation.\n` +
+    `\nThe note must follow this exact structure (max 1,500 chars — one note = one dated development, plain factual prose):\n` +
+    `1. Dated fact: pack 2-3 concrete dated facts, exact numbers, or verbatim quotes from the source (e.g. the exact committee vote count and date, the exact MW reading vs the market threshold, the exact match score and points needed to clinch, the exact % vs target).\n` +
+    `2. Primary source: publisher, exact publication/update date, direct official URL. For non-English sources, quote the EXACT original-language line first, then its English translation.\n` +
     `3. Relevance to resolution criteria: tie the fact directly to the named clause in the resolution criteria.\n` +
-    `4. Working / calculation: if numerical or a CSV is attached, give exact inputs, formula, and result.\n\n` +
+    `4. Working / probability math: show explicitly HOW this dated fact shifts the outcome probability vs the market criteria — crisp threshold math (e.g. "needs X more votes of Y remaining", "peak must exceed Z MW; latest observed reading W MW at HH:MM UTC"), exact inputs, formula, and result. If numerical or a CSV is attached, give exact inputs and result.\n\n` +
     `Strict prohibitions:\n` +
     `- NEVER address the judge.\n` +
     `- NEVER ask for a verdict or a probability shift.\n` +

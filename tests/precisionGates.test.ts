@@ -418,12 +418,21 @@ describe("precision mode thresholds", () => {
       cand,
     );
     expect(normal.failed).not.toContain("hitsResolutionCriteria");
+    // Precision mode no longer escalates the criteria bar — the pre-event
+    // 0.55 bar applies in both modes.
     const precision = await runFactChecks(
       passGateDeps({ precisionMode: true, matchCriteria: async () => 0.7 }),
       m,
       cand,
     );
-    expect(precision.failed).toContain("hitsResolutionCriteria");
+    expect(precision.failed).not.toContain("hitsResolutionCriteria");
+    // Below the 0.55 bar still fails in both modes.
+    const below = await runFactChecks(
+      passGateDeps({ matchCriteria: async () => 0.5 }),
+      m,
+      cand,
+    );
+    expect(below.failed).toContain("hitsResolutionCriteria");
   });
 });
 
@@ -444,21 +453,6 @@ describe("edge-case regressions (diff review)", () => {
         note: `v26.14.0 was released ${fresh} on the official distribution index; the market window opened ${hrs(-24 * 14).slice(0, 10)}.`,
       }),
     ).toBe(false);
-  });
-
-  it("raced minValue: a stale verb-dated release inside a fresh note fails", () => {
-    const m = makeMarket();
-    const fresh = new Date(Date.now() - 5 * 60e3).toISOString();
-    const old = new Date(Date.now() - 7 * 24 * 60 * 60e3).toISOString();
-    expect(
-      failsMinimumValueDeterministic(m, {
-        claim: "the feed shows v26.14.0 released last week",
-        dateUtc: fresh, // fresh FETCH timestamp must not rescue a stale fact
-        sourceUrl: "https://nodejs.org/dist/index.json",
-        sourceType: "software-release-pipeline",
-        note: `the distribution index shows v26.14.0 released ${old} and no newer entry appears.`,
-      }),
-    ).toBe(true);
   });
 
   it("failsAlreadyKnown: queued candidate notes don't self-duplicate; own submissions do", async () => {
@@ -518,13 +512,12 @@ describe("edge-case regressions (diff review)", () => {
     const writerRouter = {
       checkGateJson: vi.fn(async () => ({
         data: {
+          source_supports_fact: true,
           exact_entity_match: true,
-          exact_event_match: true,
           matches_resolution_criteria: 0.9,
           adds_new_fact: true,
           likely_duplicate: false,
           adds_material_value: true,
-          expected_verdict: "paid",
           confidence: 0.9,
           reason: "ok",
         },
@@ -552,7 +545,9 @@ describe("edge-case regressions (diff review)", () => {
       } as never,
     );
     expect(res.ok).toBe(false);
-    expect(res.reason).toContain("passesMinimumValue");
+    // The stale tag now fails releaseMarketProof — the release-market gate
+    // that replaced the deleted raced-feed minValue check.
+    expect(res.reason).toContain("releaseMarketProof");
   });
 });
 

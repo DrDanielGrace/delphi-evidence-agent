@@ -452,7 +452,16 @@ export async function fetchOfficialGridTso(
         break;
       }
     }
-    if (rows.length) sourceUpdatedAtUtc = rows.map((r) => r.at).sort().at(-1);
+    // CAISO: demand.csv holds ALL 288 5-min rows for the day incl. future
+    // day-ahead forecasts up to 23:55 PST. The source "updated at" is the
+    // latest OBSERVED row (<= now), never a future forecast stamp (which
+    // failed publishedAfterMarketOpened on live #653).
+    const observed = rows.filter((r) => Date.parse(r.at) <= Date.now());
+    if (observed.length) {
+      sourceUpdatedAtUtc = observed.map((r) => r.at).sort().at(-1);
+    } else {
+      sourceUpdatedAtUtc = new Date().toISOString();
+    }
   }
 
   // Fetcher-error firewall: a dead endpoint or unparseable payload returns
@@ -466,7 +475,10 @@ export async function fetchOfficialGridTso(
 
   rows.sort((a, b) => a.at.localeCompare(b.at));
   const peak = rows.reduce((p, r) => (r.mw > p.mw ? r : p), rows[0]!);
-  const latest = rows[rows.length - 1]!;
+  // "latest" = latest OBSERVED row (<= now); CAISO rows past now are
+  // day-ahead forecasts kept in the CSV but never reported as observed.
+  const observedRows = rows.filter((r) => Date.parse(r.at) <= Date.now());
+  const latest = observedRows[observedRows.length - 1] ?? rows[rows.length - 1]!;
   const delta =
     threshold !== null ? round2(latest.mw - threshold) : null;
   const csvPath = writeCsv(
@@ -481,12 +493,12 @@ export async function fetchOfficialGridTso(
       fetcher: `grid-tso-${kind}`,
       title,
       summary:
-        `${publisher}: latest demand ${round2(latest.mw)} MW at ${latest.at}` +
-        `; peak ${round2(peak.mw)} MW at ${peak.at}` +
+        `${publisher}: latest observed demand ${round2(latest.mw)} MW at ${latest.at}` +
+        `; day peak ${round2(peak.mw)} MW at ${peak.at}` +
         (threshold !== null
           ? `; vs threshold ${threshold} MW (delta ${delta})`
           : "") +
-        `. ${rows.length} interval(s) since ${rows[0]!.at}.`,
+        `. ${observedRows.length} observed interval(s) of ${rows.length} day rows since ${rows[0]!.at}.`,
       sourceUrl,
       publisher,
       retrievedAtUtc: new Date().toISOString(),

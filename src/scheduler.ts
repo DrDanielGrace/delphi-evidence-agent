@@ -489,11 +489,18 @@ export function selectNextSweepBatch<
   },
 >(
   ranked: T[],
-  db: Pick<DelphiDb, "lastResearchedAt">,
+  db: Pick<DelphiDb, "lastResearchedAt" | "totalSubmissionsOnMarket">,
   batchSize = 20,
 ): T[] {
   return [...ranked]
     .sort((a, b) => {
+      // Empty markets first: any market we haven't submitted to yet always
+      // leads the sweep (blitz all untouched markets).
+      const aEmpty =
+        db.totalSubmissionsOnMarket(a.market.address) === 0 ? 0 : 1;
+      const bEmpty =
+        db.totalSubmissionsOnMarket(b.market.address) === 0 ? 0 : 1;
+      if (aEmpty !== bEmpty) return aEmpty - bEmpty;
       const aT = db.lastResearchedAt(a.market.address);
       const bT = db.lastResearchedAt(b.market.address);
       if (aT === null && bT !== null) return -1;

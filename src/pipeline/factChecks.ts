@@ -2,10 +2,7 @@ import type { CompetitionMarket, Direction } from "../types.js";
 import type { DelphiDb } from "../db/sqlite.js";
 import type { ProviderRouter, QuotaMode } from "../llm/providerRouter.js";
 import { CheckerUnavailableError } from "../llm/providerRouter.js";
-import {
-  isOfficialPrimaryDomain,
-  isTrustedNewsDomain,
-} from "../sources/search.js";
+import { isAllowedEvidenceDomain } from "../sources/search.js";
 import { isNearDuplicateText } from "../utils/sanitize.js";
 import { isPrecisionMode } from "./qualifyMode.js";
 import {
@@ -36,7 +33,7 @@ export type FactCheckName =
   | "notProjectionOrOwnMath"
   | "matchesTargetStatPeriod"
   | "notNonEvent"
-  | "notStalePublicFeed"
+  | "sourceSupportsFact"
   | "checkerUnavailable";
 
 /**
@@ -44,6 +41,8 @@ export type FactCheckName =
  * evaluates all four gate dimensions at once (gemini_lite > deepseek).
  */
 export interface ConsolidatedCheckResult {
+  /** HARD fabrication check — the cited source must actually state the fact. */
+  source_supports_fact?: boolean;
   exact_entity_match?: boolean;
   exact_event_match?: boolean;
   matches_resolution_criteria?: number;
@@ -68,6 +67,9 @@ export interface FactCheckCandidate {
    * the window is fresh evidence.
    */
   updatedAtUtc?: string | null;
+  /** Fetched page text (or official-API summary) behind sourceUrl — fed to
+   *  the checker so source_supports_fact can catch fabricated quotes/data. */
+  sourceExcerpt?: string | null;
 }
 
 export interface FactCheckDeps {
@@ -159,22 +161,6 @@ export interface FactCheckDeps {
     /** First gate-0 reason from the checker (stored on FactCheckResult). */
     checkerReason?: string;
   };
-  /**
-   * Duplicate-refund budget: raises the novelty/duplicate checker bar when
-   * recent refund usage is elevated (0 = normal, 0.05 = elevated,
-   * 0.08 = strict_odds_move).
-   */
-  noveltyBarBump?: number;
-  /**
-   * Yield guard bump: added to every numeric checker threshold while the
-   * rolling-20-pair yield is near zero.
-   */
-  thresholdBump?: number;
-  /**
-   * strict_odds_move: only a fact whose date/updated stamp is NEWER than
-   * this ISO instant (the last market odds move) may pass the novelty gate.
-   */
-  requireNewerThan?: string | null;
 }
 
 export interface FactCheckResult {
@@ -470,69 +456,6 @@ export function failsNonEventCheck(candidate: FactCheckCandidate): boolean {
   return !EVENT_ASSERT_RE.test(blob);
 }
 
-// ---------------------------------------------------------------------------
-// Check 9 — raced public feeds. GitHub, software-release feeds, and
-// mainstream English news wires are watched by every competing bot: if the
-// fact is older than 30 minutes the prize is already gone. Official
-// local-language / gov / court / stats portals are NOT raced — submissions
-// there still pay days later.
-// ---------------------------------------------------------------------------
-
-export const RACED_PUBLIC_FEED_MAX_AGE_MS = 30 * 60 * 1000;
-
-const RACED_FEED_DOMAINS = [
-  "github.com",
-  "api.github.com",
-  "raw.githubusercontent.com",
-  "nodejs.org",
-  "go.dev",
-  "reuters.com",
-  "apnews.com",
-  "bbc.com",
-  "bbc.co.uk",
-  "bloomberg.com",
-  "cnbc.com",
-  "cnn.com",
-  "theguardian.com",
-  "ft.com",
-  "wsj.com",
-  "nytimes.com",
-  "news.google.com",
-];
-
-/** Is this source a fast-raced public feed other bots monitor? */
-export function isFastRacedPublicFeed(
-  url?: string | null,
-  sourceType?: string | null,
-): boolean {
-  if (sourceType === "software-release-pipeline") return true;
-  if (!url) return false;
-  let host: string;
-  try {
-    host = new URL(url).hostname.toLowerCase();
-  } catch {
-    return false;
-  }
-  return RACED_FEED_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`));
-}
-
-/**
- * Check 9 — raced-feed facts must be <=30 minutes old or another bot has
- * already submitted them. Non-raced sources return false (always fresh
- * enough to consider).
- */
-export function failsRacedPublicFeedCheck(
-  candidate: FactCheckCandidate,
-  nowMs = Date.now(),
-): boolean {
-  if (!isFastRacedPublicFeed(candidate.sourceUrl, candidate.sourceType)) {
-    return false;
-  }
-  const dateMs = Date.parse(candidate.dateUtc ?? "");
-  if (!Number.isFinite(dateMs)) return true;
-  return nowMs - dateMs > RACED_PUBLIC_FEED_MAX_AGE_MS;
-}
-
 /**
  * Check 4a — EXTERNAL novelty: the claim must not restate text already in
  * the market's dataSources or a mainstream English headline. This is the
@@ -638,16 +561,6 @@ export async function failsAlreadyKnown(
   market: CompetitionMarket,
   candidate: FactCheckCandidate,
 ): Promise<boolean> {
-  // strict_odds_move: with the duplicate-refund budget nearly spent, ONLY a
-  // fact stamped newer than the market's last odds move can qualify.
-  if (deps.requireNewerThan) {
-    const newest = Math.max(
-      Date.parse(candidate.dateUtc ?? "") || 0,
-      Date.parse(candidate.updatedAtUtc ?? "") || 0,
-    );
-    const bar = Date.parse(deps.requireNewerThan);
-    if (Number.isFinite(bar) && (!newest || newest <= bar)) return true;
-  }
   if (await failsAlreadyKnownDeterministic(deps, market, candidate)) {
     return true;
   }
@@ -657,8 +570,7 @@ export async function failsAlreadyKnown(
   // the ONE consolidated checker call (fails closed whenever it runs).
   if (deps.checkDuplicate) {
     const checker = deps.checkDuplicate;
-    const threshold =
-      (resolvePrecisionMode(deps) ? 0.85 : 0.7) + (deps.noveltyBarBump ?? 0);
+    const threshold = resolvePrecisionMode(deps) ? 0.85 : 0.7;
     const pass = await gateCached(
       deps,
       "dup",
@@ -676,21 +588,16 @@ export async function failsAlreadyKnown(
     );
     if (!pass) return true;
   } else if (deps.router) {
-    const bump = deps.noveltyBarBump ?? 0;
+    // Consolidated verdict: a fact is "already known" ONLY when the checker
+    // flags it a true duplicate — a new dated step/figure is never one.
     const pass = await consolidatedGate(
       deps,
       "dup",
       market,
       candidate,
-      0.7 + bump,
-      0.85 + bump,
-      (v, t, self) =>
-        self
-          ? passesSelfCheck(v)
-          : v.adds_new_fact === true &&
-            v.likely_duplicate !== true &&
-            typeof v.confidence === "number" &&
-            v.confidence >= t,
+      0,
+      0,
+      (v, _t, self) => (self ? passesSelfCheck(v) : v.likely_duplicate !== true),
     );
     if (!pass) return true;
   }
@@ -1174,8 +1081,6 @@ const BOILERPLATE_NOTE_RE =
 export function failsMinimumValueDeterministic(
   market: CompetitionMarket,
   candidate: FactCheckCandidate,
-  nowMs = Date.now(),
-  skipRacedFeed = false,
 ): boolean {
   const note = (candidate.note ?? "").trim();
   const blob = `${candidate.claim ?? ""} ${note}`;
@@ -1204,38 +1109,7 @@ export function failsMinimumValueDeterministic(
   } catch {
     return true;
   }
-  // Raced-feed staleness: a stale upstream fact can't sneak through on a
-  // fresh fetch timestamp. Check candidate.dateUtc AND the newest
-  // publication-verb-attached date inside the note ("released/published/
-  // tagged/dated <ISO>") — fail if EITHER is older than the raced window.
-  // Bare window/deadline dates in prose are deliberately NOT scanned (a
-  // brand-new note may mention the market's window-start date).
-  if (!skipRacedFeed && isFastRacedPublicFeed(candidate.sourceUrl, candidate.sourceType)) {
-    const dateMs = Date.parse(candidate.dateUtc ?? "");
-    if (!Number.isFinite(dateMs)) return true;
-    if (nowMs - dateMs > RACED_PUBLIC_FEED_MAX_AGE_MS) return true;
-    const cited = publicationVerbDatesMs(blob);
-    if (
-      cited.length &&
-      nowMs - Math.max(...cited) > RACED_PUBLIC_FEED_MAX_AGE_MS
-    ) {
-      return true;
-    }
-  }
   return false;
-}
-
-/** ISO datetimes explicitly attached to a release/publication verb. */
-const PUB_VERB_DATE_RE =
-  /(?:released|published|tagged|dated|created|release\s+timestamp(?:\s+of)?)\s+(?:on\s+|at\s+)?(20\d{2}-\d{2}-\d{2}(?:T[\d:.]+Z?)?)/gi;
-
-function publicationVerbDatesMs(text: string): number[] {
-  const out: number[] = [];
-  for (const m of text.matchAll(PUB_VERB_DATE_RE)) {
-    const ms = Date.parse(m[1]);
-    if (Number.isFinite(ms)) out.push(ms);
-  }
-  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -1297,25 +1171,25 @@ function collectKnownNotes(
   return knownNotes;
 }
 
-/** DeepSeek self-check (wrote AND checked the note): every field required. */
+/** DeepSeek self-check (wrote AND checked the note): every field required
+ *  at the hardened 0.85 bar — including the HARD fabrication check. */
 function passesSelfCheck(v: ConsolidatedCheckResult): boolean {
   return (
+    v.source_supports_fact === true &&
     v.exact_entity_match === true &&
-    v.exact_event_match === true &&
     typeof v.matches_resolution_criteria === "number" &&
-    v.matches_resolution_criteria >= 0.9 &&
+    v.matches_resolution_criteria >= 0.85 &&
     v.adds_new_fact === true &&
     v.likely_duplicate !== true &&
     v.adds_material_value === true &&
-    v.expected_verdict === "paid" &&
     typeof v.confidence === "number" &&
-    v.confidence >= 0.9
+    v.confidence >= 0.85
   );
 }
 
 /**
  * Mode-aware numeric threshold for one gate. DeepSeek self-check (deepseek
- * wrote AND deepseek checked) hardens every numeric threshold to 0.90.
+ * wrote AND deepseek checked) hardens every numeric threshold to 0.85.
  */
 function checkerThreshold(
   deps: FactCheckDeps,
@@ -1323,11 +1197,10 @@ function checkerThreshold(
   normal: number,
   precision: number,
 ): number {
-  const bump = deps.thresholdBump ?? 0;
   if (provider === "deepseek" && deps.writerProvider === "deepseek") {
-    return Math.min(1, 0.9 + bump);
+    return 0.85;
   }
-  return Math.min(1, (resolvePrecisionMode(deps) ? precision : normal) + bump);
+  return resolvePrecisionMode(deps) ? precision : normal;
 }
 
 /**
@@ -1367,7 +1240,7 @@ async function getCheckerOutcome(
     if (
       !v ||
       (v.exact_entity_match === undefined &&
-        v.exact_event_match === undefined &&
+        v.source_supports_fact === undefined &&
         v.matches_resolution_criteria === undefined)
     ) {
       console.log(
@@ -1426,10 +1299,11 @@ async function consolidatedGate(
     console.log(
       `[checker-zero] market=${market.address} provider=${provider ?? deps.consolidatedCheck.provider ?? "?"} ` +
         `reason=${reason} scores=${JSON.stringify({
-          subj: [v.exact_entity_match, v.exact_event_match],
+          sf: v.source_supports_fact,
+          subj: v.exact_entity_match,
           crit: v.matches_resolution_criteria,
           dup: [v.adds_new_fact, v.likely_duplicate],
-          val: [v.adds_material_value, v.expected_verdict],
+          val: v.adds_material_value,
           conf: v.confidence,
         })}`,
     );
@@ -1453,14 +1327,16 @@ function buildConsolidatedCheckPrompt(
           .map((n) => `- ${n.slice(0, 400)}`)
           .join("\n")}`
       : "KNOWN NOTES ON THIS MARKET: (none)",
-    `IMPORTANT FOR OPEN MARKETS BEFORE RESOLUTION: A fresh, dated official update, quantitative measurement, monitoring notice (e.g. USGS tiltmeter reading, central bank data, official TSO demand), or NEW procedural step (committee referral, vote scheduled, bill status "Beschlossen", filing, new reading) from the exact named authority about the exact named subject IS a valid, high-value leading fact (exact_entity_match=true, exact_event_match=true, matches_resolution_criteria >= 0.85, adds_new_fact=true, likely_duplicate=false, adds_material_value=true, expected_verdict="paid") even before the final resolution event occurs.`,
+    `IMPORTANT FOR OPEN MARKETS BEFORE RESOLUTION: Most Delphi markets close evidence BEFORE the final event occurs. A fresh, dated official update, quantitative measurement, monitoring notice (e.g. USGS tiltmeter reading, central bank data, official TSO demand), committee referral/vote, mid-match official score (e.g. Game 10 of 14), or NEW procedural step (bill status "Beschlossen", filing, new reading) from the exact named authority about the exact named subject IS a valid, high-value leading fact (matches_resolution_criteria >= 0.55, adds_new_fact=true, likely_duplicate=false, adds_material_value=true) even before the final resolution event occurs. NEVER score low just because the final resolution event has not occurred yet.`,
     `A NEW procedural step (committee vote, plenary referral, new reading, new dated measurement/status update) is NOT a duplicate of earlier background context (adds_new_fact=true, likely_duplicate=false).`,
     `Evaluate ALL checks below in ONE JSON response.`,
-    `1) exact_entity_match / exact_event_match: does the candidate prove the EXACT entity named by the market AND the EXACT event/document/bill/vote/version/date the question asks about? Any different vote, scrutin, bill, milestone, version, or date counts as false.`,
-    `2) matches_resolution_criteria: 0.0-1.0 — how directly does this fact bear on the exact resolution criteria?`,
-    `3) adds_new_fact / likely_duplicate: does this candidate add a genuinely new fact vs everything already submitted/known on this market?`,
-    `4) adds_material_value / expected_verdict: does the note supply a NEW, specific, cited fact that materially changes or confirms the outcome beyond the listed sources? Predict the verdict a strict judge would return.`,
-    `Reply JSON {"exact_entity_match":<bool>,"exact_event_match":<bool>,"matches_resolution_criteria":<0.0-1.0>,"adds_new_fact":<bool>,"likely_duplicate":<bool>,"adds_material_value":<bool>,"expected_verdict":"<paid|below_minimum|duplicate|irrelevant|manipulation>","confidence":<0.0-1.0>,"reason":"<short>"} only.`,
+    `1) source_supports_fact (HARD YES/NO — MUST BE true): Does the cited source/excerpt actually state this specific dated fact, figure, or quote without fabrication, hallucination, or distortion? Answer false if fabricated, misquoted, or unsupported.`,
+    `2) exact_entity_match (boolean — MUST BE true): Is this about the right entity/country/bill/match/project named in the market (NOT a completely unrelated bill, scrutin, or version)?`,
+    `3) matches_resolution_criteria (0.0-1.0 — pass >= 0.55): how directly does this dated fact bear on the exact resolution criteria? A dated development/measurement/procedural step that shifts the outcome probability qualifies even pre-resolution.`,
+    `4) adds_new_fact / likely_duplicate: likely_duplicate is true ONLY if the exact same fact/date is already in KNOWN NOTES. A new procedural step, new date, or new figure is false.`,
+    `5) adds_material_value: does the note supply a NEW, specific, cited fact that materially changes or confirms the outcome beyond the listed sources?`,
+    `6) confidence (0.0-1.0 — pass >= 0.65): your confidence that this is real, verified, probability-relevant evidence worth submitting.`,
+    `Reply JSON {"source_supports_fact":<bool>,"exact_entity_match":<bool>,"matches_resolution_criteria":<0.0-1.0>,"adds_new_fact":<bool>,"likely_duplicate":<bool>,"adds_material_value":<bool>,"confidence":<0.0-1.0>,"reason":"<short>"} only.`,
   ]
     .join("\n")
     .slice(0, 8000);
@@ -1490,18 +1366,20 @@ export async function matchesExactSubject(
     );
   }
   if (!deps.router) return true;
+  // Pre-event bar: entity match + HARD fabrication check + confidence 0.65.
+  // exact_event_match was dropped — pre-resolution leading facts count.
   return consolidatedGate(
     deps,
     "subj",
     market,
     candidate,
-    0.75,
-    0.85,
+    0.65,
+    0.65,
     (v, t, self) =>
       self
         ? passesSelfCheck(v)
         : v.exact_entity_match === true &&
-          v.exact_event_match === true &&
+          v.source_supports_fact === true &&
           typeof v.confidence === "number" &&
           v.confidence >= t,
   );
@@ -1513,14 +1391,7 @@ export async function passesMinimumValueGate(
   market: CompetitionMarket,
   candidate: FactCheckCandidate,
 ): Promise<boolean> {
-  if (
-    failsMinimumValueDeterministic(
-      market,
-      candidate,
-      deps.nowMs,
-      deps.qualifyMode === true,
-    )
-  ) {
+  if (failsMinimumValueDeterministic(market, candidate)) {
     return false;
   }
   const threshold = resolvePrecisionMode(deps) ? 0.85 : 0.7;
@@ -1540,18 +1411,19 @@ export async function passesMinimumValueGate(
     );
   }
   if (!deps.router) return true;
+  // LLM bar: HARD fabrication check + confidence 0.65 (expected_verdict
+  // dropped — the judge's payout guess is no longer a gate input).
   return consolidatedGate(
     deps,
     "val",
     market,
     candidate,
-    0.7,
-    0.85,
+    0.65,
+    0.65,
     (v, t, self) =>
       self
         ? passesSelfCheck(v)
-        : v.adds_material_value === true &&
-          v.expected_verdict === "paid" &&
+        : v.source_supports_fact === true &&
           typeof v.confidence === "number" &&
           v.confidence >= t,
   );
@@ -1568,6 +1440,9 @@ function gatePromptBase(
     `CANDIDATE FACT: ${candidate.claim ?? ""}`,
     `SOURCE URL: ${candidate.sourceUrl ?? ""}`,
     `FACT DATE UTC: ${candidate.dateUtc ?? ""}`,
+    candidate.sourceExcerpt
+      ? `SOURCE EXCERPT:\n${candidate.sourceExcerpt.slice(0, 2500)}`
+      : "",
     candidate.note ? `SUBMITTED NOTE: ${candidate.note.slice(0, 1500)}` : "",
   ]
     .filter(Boolean)
@@ -1600,25 +1475,6 @@ export function isContrarian(
 }
 
 const FC_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
-
-/** Trusted-news rule: the note/claim must name the outlet it cites
- *  ("Reuters reported …"), never an unattributed wire story. */
-function noteCitesOutlet(candidate: FactCheckCandidate): boolean {
-  if (!candidate.sourceUrl) return false;
-  const blob = `${candidate.note ?? ""} ${candidate.claim ?? ""}`;
-  let host: string;
-  try {
-    host = new URL(candidate.sourceUrl).hostname;
-  } catch {
-    host = candidate.sourceUrl;
-  }
-  const sld = host.replace(/^www\./, "").split(".")[0] ?? "";
-  if (sld.length < 2) return false;
-  return new RegExp(
-    `\\b${sld.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`,
-    "i",
-  ).test(blob);
-}
 
 function fcKey(m: CompetitionMarket, c: FactCheckCandidate): string {
   return createHash("sha256")
@@ -1669,7 +1525,9 @@ export async function hitsResolutionCriteria(
   } else {
     return false; // no way to verify a fact-bears-on-criteria -> fail closed
   }
-  const threshold = checkerThreshold(deps, provider, 0.55, 0.8);
+  // Pre-event bar: a dated fact bearing on the criteria passes at 0.55
+  // (DeepSeek self-check hardens to 0.85 via checkerThreshold).
+  const threshold = checkerThreshold(deps, provider, 0.55, 0.55);
   return score !== null && score >= threshold;
 }
 
@@ -1691,15 +1549,10 @@ export async function runFactChecks(
   if (!publishedAfterMarketOpened(market, candidate)) {
     failed.push("publishedAfterMarketOpened");
   }
-  // Non-primary sources survive ONLY as trusted news of record — and then
-  // they must clear the extra 0.90 checker bar in Phase 2 below.
-  const trustedNewsMode =
-    !isOfficialPrimaryDomain(candidate.sourceUrl, market) &&
-    isTrustedNewsDomain(candidate.sourceUrl);
-  if (
-    !isOfficialPrimaryDomain(candidate.sourceUrl, market) &&
-    !trustedNewsMode
-  ) {
+  // Junk-source ban: official domains, organizers AND credible press all
+  // pass — ONLY social/blog/wiki/prediction-market/aggregator/forecast junk
+  // is blocked. Truth is enforced by the HARD source_supports_fact check.
+  if (!isAllowedEvidenceDomain(candidate.sourceUrl, market)) {
     failed.push("isOfficialPrimarySource");
   }
   if (failsProjectionCheck(market, candidate)) {
@@ -1719,22 +1572,13 @@ export async function runFactChecks(
   if (failsReleaseMarketCheck(market, candidate)) {
     failed.push("releaseMarketProof");
   }
-  // Qualify mode skips ONLY this external yield gate (raced-feed staleness).
-  if (!deps.qualifyMode && failsRacedPublicFeedCheck(candidate, deps.nowMs)) {
-    failed.push("notStalePublicFeed");
-  }
   if (!sameDirectionOnly(deps.db, market, direction)) {
     failed.push("sameDirectionOnly");
   }
   // Deterministic halves of the four LLM gates — evaluated here so the
   // checker is never consulted on a deterministic rejection.
   const detExact = failsExactSubjectDeterministic(market, candidate);
-  const detMinValue = failsMinimumValueDeterministic(
-    market,
-    candidate,
-    deps.nowMs,
-    deps.qualifyMode === true,
-  );
+  const detMinValue = failsMinimumValueDeterministic(market, candidate);
   const detDup = await failsAlreadyKnownDeterministic(deps, market, candidate);
 
   const hooksInjected = !!(
@@ -1788,28 +1632,17 @@ export async function runFactChecks(
     failed.push("passesMinimumValue");
   }
 
-  // Trusted-news extra bar: a non-primary wire/national outlet clears the
-  // deterministic source gate ONLY when the checker is >=0.85 certain on
-  // resolution-criteria match AND overall confidence, and the note cites
-  // the outlet itself.
-  if (trustedNewsMode) {
-    const cited = noteCitesOutlet(candidate);
-    const tnPass =
-      cited &&
-      (await consolidatedGate(
-        deps,
-        "tnws",
-        market,
-        candidate,
-        0.85,
-        0.85,
-        (v) =>
-          typeof v.matches_resolution_criteria === "number" &&
-          v.matches_resolution_criteria >= 0.85 &&
-          typeof v.confidence === "number" &&
-          v.confidence >= 0.85,
-      ));
-    if (!tnPass) failed.push("isOfficialPrimarySource");
+  // HARD fabrication check — enforced on EVERY consolidated verdict: the
+  // cited source/excerpt must actually state the fact. Fail closed on
+  // false OR missing source_supports_fact.
+  const cc = deps.consolidatedCheck;
+  if (
+    cc?.fetched &&
+    !cc.unavailable &&
+    cc.result &&
+    cc.result.source_supports_fact !== true
+  ) {
+    failed.push("sourceSupportsFact");
   }
 
   // Both checkers down: NEVER submit — caller defers to the Gemini reset.

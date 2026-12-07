@@ -9,7 +9,6 @@ import { ProviderRouter } from "../src/llm/providerRouter.js";
 import { selectNextSweepBatch } from "../src/scheduler.js";
 import {
   searchWeb,
-  isTrustedNewsDomain,
   SEARCH_CACHE_TTL_MS,
 } from "../src/sources/search.js";
 import {
@@ -88,13 +87,12 @@ const setResearchedAt = (db: DelphiDb, address: string, iso: string) =>
     .run(iso, address);
 
 const ALL_PASS_CHECK = {
+  source_supports_fact: true,
   exact_entity_match: true,
-  exact_event_match: true,
   matches_resolution_criteria: 0.91,
   adds_new_fact: true,
   likely_duplicate: false,
   adds_material_value: true,
-  expected_verdict: "paid",
   confidence: 0.91,
   reason: "ok",
 };
@@ -444,6 +442,7 @@ describe("direction confidence + multi-note", () => {
       hasOfficialApi: false,
       existingAcceptedOnMarket: 0,
       remainingSlotsOnMarket: 3,
+      existingSubmissionsOnMarket: 1, // isolate score math from the +200k blitz boost
     };
     // 75/25 odds -> conf 0.7, oddsDistance 0.5:
     // 20 * 0.7 * 72 * 0.5 * 1.35 = 680.4
@@ -463,6 +462,7 @@ describe("direction confidence + multi-note", () => {
       remainingSlotsOnMarket: 2,
       alreadySubmitted: true,
       multiNoteEnabled: true,
+      existingSubmissionsOnMarket: 1,
     };
     // conf 0.964 >= 0.7 -> 0.85x discount, not 0.7x.
     const hi = scoreMarketForRanking(
@@ -610,13 +610,14 @@ describe("organizer domain fallback", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 7. Trusted-news 0.90+ gate — wires pass at >=0.90, blogs always fail.
+// 7. Credible-press evidence — wires pass at the 0.65 confidence bar,
+//    junk sources always fail.
 // ---------------------------------------------------------------------------
-describe("trusted news 0.85+ gate", () => {
+describe("credible-press source gate", () => {
   const reutersCand = (over: Record<string, unknown> = {}) => ({
     claim:
       "Reuters reported that the Riigikogu passed bill 123 with 58 votes in favour",
-    dateUtc: hrs(-0.1), // raced public feed: must be <=30min old
+    dateUtc: hrs(-0.1),
     direction: "yes" as const,
     sourceUrl: "https://www.reuters.com/world/riigikogu-bill-123",
     sourceType: "news",
@@ -638,36 +639,38 @@ describe("trusted news 0.85+ gate", () => {
     expect(res.pass).toBe(true);
   });
 
-  it("the same outlet PASSES at 0.85 (the trusted-news bar) but FAILS at 0.80", async () => {
-    const at85 = await runFactChecks(
+  it("the same outlet PASSES at 0.65 (the confidence bar) but FAILS at 0.60", async () => {
+    const at65 = await runFactChecks(
       {
         db: new DelphiDb(":memory:"),
         router: checkRouter({
           ...ALL_PASS_CHECK,
-          matches_resolution_criteria: 0.85,
-          confidence: 0.85,
+          matches_resolution_criteria: 0.7,
+          confidence: 0.65,
         }) as never,
         mainstreamHeadlines: async () => [],
       },
       riigikoguMarket(),
       reutersCand(),
     );
-    expect(at85.pass).toBe(true);
-    const at80 = await runFactChecks(
+    expect(at65.pass).toBe(true);
+    const at60 = await runFactChecks(
       {
         db: new DelphiDb(":memory:"),
         router: checkRouter({
           ...ALL_PASS_CHECK,
-          matches_resolution_criteria: 0.8,
-          confidence: 0.8,
+          matches_resolution_criteria: 0.7,
+          confidence: 0.6,
         }) as never,
         mainstreamHeadlines: async () => [],
       },
       riigikoguMarket(),
       reutersCand(),
     );
-    expect(at80.pass).toBe(false);
-    expect(at80.failed).toContain("isOfficialPrimarySource");
+    expect(at60.pass).toBe(false);
+    // Confidence below the bar fails the LLM gates, never the source gate.
+    expect(at60.failed).not.toContain("isOfficialPrimarySource");
+    expect(at60.failed).toContain("matchesExactSubject");
   });
 
   it("blogs/forums/aggregators ALWAYS fail, even at 0.99", async () => {

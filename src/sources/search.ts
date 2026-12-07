@@ -67,9 +67,53 @@ export function cleanResultUrl(url: string): string | null {
 const OFFICIAL_DOMAIN_RE =
   /(?:^|\.)(?:gov|gov\.uk|europa\.eu|admin\.ch|parlament\.ch|bundestag\.de|nrw\.de|senat\.fr|assemblee-nationale\.fr|go\.jp|gov\.br|gob\.mx|gov\.cn|riigikogu\.ee|rada\.gov\.ua|knesset\.gov\.il|assembly\.go\.kr|bankofcanada\.ca|federalreserve\.gov|ons\.gov\.uk|fipe\.org\.br|ibge\.gov\.br|bcb\.gov\.br|inegi\.org\.mx|statcan\.gc\.ca|rlp\.de|zuerich\.ch|toronto\.ca|calgary\.ca|newyorkfed\.org|chicagofed\.org|stlouisfed\.org|dallasfed\.org|atlantafed\.org|clevelandfed\.org|kansascityfed\.org|sanfranciscofed\.org|gouv\.fr|gob\.es|congreso\.es|senado\.es|gov\.au|aph\.gov\.au|gov\.ca|gc\.ca|canada\.ca|elections\.ca|parl\.ca|parliament\.uk|parliament\.nz|gov\.nz|gov\.ie|gov\.sg|gov\.in|nic\.in|gov\.pl|sejm\.gov\.pl|gov\.cz|gov\.za|gov\.il|gov\.it|governo\.it|go\.kr|bundesverfassungsgericht\.de|legifrance\.gouv\.fr|riksdagen\.se|tweedekamer\.nl|eerstekamer\.nl|parlamento\.it|senato\.it|camera\.it|diputados\.gob\.mx|senado\.gob\.mx|shugiin\.go\.jp|sangiin\.go\.jp|diet\.go\.jp|kantei\.go\.jp|cao\.go\.jp|un\.org|imf\.org|worldbank\.org|bis\.org|ecb\.europa\.eu|oecd\.org|wto\.org|who\.int|elexon\.co\.uk|bmreports\.com|ree\.es|caiso\.com|eia\.gov|usda\.gov|entsoe\.eu|rte-france\.com|netztransparenz\.de|aemo\.com\.au|ercot\.com|pjm\.com|nyiso\.com|iso-ne\.com|misoenergy\.org|fingrid\.fi|svk\.se|energinet\.dk|nodejs\.org|go\.dev|kubernetes\.io|bun\.sh|fide\.com|bolsadecereales\.com|bcr\.com\.ar)$/i;
 
-/** Domains that can NEVER be an official primary source for our evidence. */
-const BANNED_DOMAIN_RE =
-  /(?:^|\.)(?:water\.noaa\.gov|wsv\.de|elwis\.de|bafg\.de|open-meteo\.com|x\.com|twitter\.com|reddit\.com|polymarket\.com|kalshi\.com|metaculus\.com|manifold\.markets)$/i;
+/**
+ * Junk-source ban — domains that can NEVER carry our evidence: social media,
+ * personal blogs/forums, wikis, prediction markets, scraper aggregators,
+ * and the banned river/weather-forecast sites. EVERYTHING else — official
+ * domains, event organizers, credible news/press — is allowed through the
+ * source gate (the HARD source_supports_fact checker still enforces truth).
+ */
+const JUNK_SOURCE_DOMAIN_RE =
+  /(?:^|\.)(?:x\.com|twitter\.com|reddit\.com|facebook\.com|instagram\.com|tiktok\.com|youtube\.com|blogspot\.com|wordpress\.com|medium\.com|substack\.com|quora\.com|wikipedia\.org|wikimedia\.org|polymarket\.com|kalshi\.com|metaculus\.com|manifold\.markets|predictit\.org|mutualart\.com|artnet\.com|artnet\.news|liquipedia\.net|news\.google\.com|msn\.com|yahoo\.com|water\.noaa\.gov|wsv\.de|elwis\.de|bafg\.de|open-meteo\.com)$/i;
+
+/** Hostname-level junk-source check (shared by both source gates). */
+function isBannedSourceHost(host: string): boolean {
+  return host.includes("pegelonline") || JUNK_SOURCE_DOMAIN_RE.test(host);
+}
+
+/** Is this URL's domain a banned junk source? */
+export function isBannedSourceDomain(url: string | null | undefined): boolean {
+  if (!url) return false;
+  let host: string;
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    host = url;
+  }
+  return isBannedSourceHost(host.replace(/^www\./, "").toLowerCase());
+}
+
+/**
+ * Evidence source gate (replaces the strict trusted-news allowlist): any
+ * valid http(s), non-homepage, non-junk URL may carry a submission —
+ * official domains, event organizers, AND credible news outlets alike.
+ */
+export function isAllowedEvidenceDomain(
+  url: string | null | undefined,
+  _market?: MarketRef,
+): boolean {
+  if (!url) return false;
+  let p: URL;
+  try {
+    p = new URL(url);
+  } catch {
+    return false;
+  }
+  if (p.protocol !== "http:" && p.protocol !== "https:") return false;
+  if (p.pathname.replace(/\/+$/, "").length === 0) return false; // homepage
+  return !isBannedSourceHost(p.hostname.replace(/^www\./, "").toLowerCase());
+}
 
 const GITHUB_HOSTS = new Set([
   "github.com",
@@ -260,7 +304,7 @@ export function isOfficialPrimaryDomain(
     host = url;
   }
   host = host.replace(/^www\./, "").toLowerCase();
-  if (host.includes("pegelonline") || BANNED_DOMAIN_RE.test(host)) return false;
+  if (isBannedSourceHost(host)) return false;
   if (GITHUB_HOSTS.has(host)) {
     return market ? githubAllowedForMarket(url, host, market) : false;
   }
@@ -292,36 +336,6 @@ export function isOfficialPrimaryDomain(
   return OFFICIAL_DOMAIN_RE.test(host);
 }
 
-// ---------------------------------------------------------------------------
-// Trusted news evaluator — ONLY wire services & national papers/broadcasters
-// of record. Blogs, forums, social media, wikis and aggregators can never
-// carry a 0.90+ trusted-news submission.
-// ---------------------------------------------------------------------------
-
-const TRUSTED_NEWS_RE =
-  /(?:^|\.)(?:reuters\.com|apnews\.com|afp\.com|bloomberg\.com|ft\.com|wsj\.com|nytimes\.com|bbc\.com|bbc\.co\.uk|theguardian\.com|economist\.com|err\.ee|orf\.at|srf\.ch|swissinfo\.ch|nzz\.ch|lemonde\.fr|lefigaro\.fr|faz\.net|spiegel\.de|zeit\.de|tagesschau\.de|ard\.de|zdf\.de|dw\.com|elpais\.com|rtve\.es|valor\.globo\.com|nhk\.or\.jp|nikkei\.com|yna\.co\.kr|yonhapnews\.co\.kr|kbs\.co\.kr|kyodonews\.net|jiji\.com|timesofisrael\.com|haaretz\.com|kan\.org\.il|cbc\.ca|theglobeandmail\.com|canadianpressnews\.ca|thecanadianpress\.com|abc\.net\.au|kyivindependent\.com|ukrinform\.net|koreaherald\.com|koreajoongangdaily\.joins\.com|chess\.com|yle\.fi|svt\.se|nrk\.no|dr\.dk|france24\.com|rai\.it|nos\.nl|lrt\.lt|lsm\.lv|ansa\.it|efe\.com|lusa\.pt|dpa\.com|apa\.at|tt\.se|ctk\.cz|pap\.pl|bta\.bg|sta\.si|mti\.hu|belga\.be|ritzau\.dk|ntb\.no)$/i;
-
-const UNTRUSTED_HOST_RE =
-  /(?:^|\.)(?:blogspot\.com|wordpress\.com|medium\.com|substack\.com|reddit\.com|x\.com|twitter\.com|facebook\.com|youtube\.com|wikipedia\.org|wikimedia\.org|mutualart\.com|artnet\.com|artnet\.news|liquipedia\.net|msn\.com|yahoo\.com|news\.google\.com)$/i;
-
-/**
- * Major wire service or national-level paper/broadcaster of record?
- * Strictly excludes blogs/forums/social/wikis/aggregators.
- */
-export function isTrustedNewsDomain(
-  url: string | null | undefined,
-): boolean {
-  if (!url) return false;
-  let host: string;
-  try {
-    host = new URL(url).hostname;
-  } catch {
-    host = url;
-  }
-  host = host.replace(/^www\./, "").toLowerCase();
-  if (UNTRUSTED_HOST_RE.test(host)) return false;
-  return TRUSTED_NEWS_RE.test(host);
-}
 
 function decodeEntities(s: string): string {
   return s

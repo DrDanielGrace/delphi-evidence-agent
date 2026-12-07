@@ -712,6 +712,7 @@ describe("late-skip via pot drop", () => {
       router: {
         checkGateJson: vi.fn(async () => ({
           data: {
+            source_supports_fact: true,
             exact_entity_match: true,
             exact_event_match: true,
             matches_resolution_criteria: 0.95,
@@ -963,6 +964,7 @@ release tag published pushed Source Direct Kubernetes releases.</p>
     const writeJson = vi.fn(async () => null);
     const checkGateJson = vi.fn(async () => ({
       data: {
+        source_supports_fact: true,
         exact_entity_match: true,
         exact_event_match: true,
         matches_resolution_criteria: 0.95,

@@ -466,6 +466,15 @@ describe("A2: drainSubmitQueue — 5/hr with 1-slot reserve until :35 UTC", () =
   it("holds the last slot for a NORMAL candidate before :35", async () => {
     const db = new DelphiDb(":memory:");
     const id = seedQueued(db);
+    // Slot-1 candidates (0 submissions on the market) are urgent and may
+    // always dip into the reserve — seed a prior submission so this one is
+    // a slot-2 NORMAL candidate still subject to the :35 hold.
+    const now = new Date().toISOString();
+    (db as unknown as { db: import("better-sqlite3").Database }).db
+      .prepare(
+        "INSERT INTO submissions (market_address, note, created_at, updated_at) VALUES (?,?,?,?)",
+      )
+      .run("0x" + "a".repeat(40), "prior note", now, now);
     const d = delphi(1);
     const sent = await drainSubmitQueue(
       { db, cfg: liveCfg, delphi: d },

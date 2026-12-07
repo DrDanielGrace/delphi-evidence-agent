@@ -14,10 +14,7 @@ import {
   failsStatPeriodCheck,
   extractTargetStatPeriod,
   failsNonEventCheck,
-  failsRacedPublicFeedCheck,
-  isFastRacedPublicFeed,
   NON_EVENT_RE,
-  RACED_PUBLIC_FEED_MAX_AGE_MS,
 } from "../src/pipeline/factChecks.js";
 import {
   extractCleanSnippet,
@@ -144,12 +141,15 @@ describe("the 6 factual checks", () => {
     expect(bad.failed).toContain("publishedAfterMarketOpened");
   });
 
-  it("isOfficialPrimarySource: blogs and secondary press fail", async () => {
+  it("isOfficialPrimarySource: junk sources + invalid URLs fail; credible press passes the source gate", async () => {
     const m = makeMarket();
+    // Junk/invalid sources are blocked deterministically.
     for (const url of [
-      "https://www.bbc.com/news/x",
-      "https://blog.example.com/post",
       "https://x.com/user/status/1",
+      "https://www.reddit.com/r/x/comments/1",
+      "https://medium.com/@x/y",
+      "https://en.wikipedia.org/wiki/X",
+      "https://polymarket.com/event/x",
       null,
     ]) {
       const res = await runFactChecks(passDeps(), m, {
@@ -158,7 +158,21 @@ describe("the 6 factual checks", () => {
         direction: "yes",
         sourceUrl: url,
       });
-      expect(res.failed).toContain("isOfficialPrimarySource");
+      expect(res.failed, String(url)).toContain("isOfficialPrimarySource");
+    }
+    // Credible press + arbitrary non-junk domains are NOT source-blocked
+    // (they fail later gates on the thin claim, never the source gate).
+    for (const url of [
+      "https://www.bbc.com/news/x",
+      "https://blog.example.com/post",
+    ]) {
+      const res = await runFactChecks(passDeps(), m, {
+        claim: "fact",
+        dateUtc: freshDate(),
+        direction: "yes",
+        sourceUrl: url,
+      });
+      expect(res.failed, String(url)).not.toContain("isOfficialPrimarySource");
     }
   });
 
@@ -727,7 +741,7 @@ describe("judgeReadability clean snippet", () => {
   });
 });
 
-describe("notNonEvent + notStalePublicFeed — raced feeds and non-events", () => {
+describe("notNonEvent — non-event facts are rejected", () => {
   const NOW = Date.parse("2026-12-06T12:00:00.000Z");
   const bunMarket = () =>
     makeMarket({
@@ -736,20 +750,6 @@ describe("notNonEvent + notStalePublicFeed — raced feeds and non-events", () =
       dataSources: ["https://github.com/oven-sh/bun"],
       listedAt: "2026-12-01T00:00:00.000Z",
     });
-
-  it("raced-feed domain classification", () => {
-    expect(isFastRacedPublicFeed("https://github.com/a/b")).toBe(true);
-    expect(isFastRacedPublicFeed("https://api.github.com/repos/a/b")).toBe(true);
-    expect(isFastRacedPublicFeed("https://reuters.com/x")).toBe(true);
-    expect(isFastRacedPublicFeed("https://nodejs.org/dist/index.json")).toBe(true);
-    expect(isFastRacedPublicFeed(undefined, "software-release-pipeline")).toBe(true);
-    // Official local-language / gov / stats portals are NOT raced.
-    expect(isFastRacedPublicFeed("https://verfgh.nrw.de/x")).toBe(false);
-    expect(isFastRacedPublicFeed("https://parlament.ch/x")).toBe(false);
-    expect(isFastRacedPublicFeed("https://assemblee-nationale.fr/x")).toBe(false);
-    expect(isFastRacedPublicFeed("https://ons.gov.uk/x")).toBe(false);
-    expect(isFastRacedPublicFeed("https://api.bcb.gov.br/x")).toBe(false);
-  });
 
   it("REGRESSION: real Bun #6 note (0d3b1f9c) 'no release tagged' is rejected", async () => {
     const cand = {
@@ -762,14 +762,12 @@ describe("notNonEvent + notStalePublicFeed — raced feeds and non-events", () =
       direction: "yes" as const,
     };
     expect(failsNonEventCheck(cand)).toBe(true);
-    expect(failsRacedPublicFeedCheck(cand, NOW)).toBe(true);
     const res = await runFactChecks(
       { ...passDeps(), nowMs: NOW },
       bunMarket(),
       cand,
     );
     expect(res.failed).toContain("notNonEvent");
-    expect(res.failed).toContain("notStalePublicFeed");
   });
 
   it("REGRESSION: real Kubernetes #5 note (f7ec5cbd) 'no v1.37.4 tag' is rejected", async () => {
@@ -789,13 +787,11 @@ describe("notNonEvent + notStalePublicFeed — raced feeds and non-events", () =
       direction: "yes" as const,
     };
     expect(failsNonEventCheck(cand)).toBe(true);
-    expect(failsRacedPublicFeedCheck(cand, NOW)).toBe(true);
     const res = await runFactChecks({ ...passDeps(), nowMs: NOW }, m, cand);
     expect(res.failed).toContain("notNonEvent");
-    expect(res.failed).toContain("notStalePublicFeed");
   });
 
-  it("a fresh GitHub target tag published 5 min ago passes both", () => {
+  it("a fresh GitHub target tag published 5 min ago is a real event", () => {
     const cand = {
       claim:
         "kubernetes/kubernetes published release tag v1.37.4 — the market's target version now exists upstream.",
@@ -804,41 +800,6 @@ describe("notNonEvent + notStalePublicFeed — raced feeds and non-events", () =
       sourceType: "software-release-pipeline",
     };
     expect(failsNonEventCheck(cand)).toBe(false);
-    expect(failsRacedPublicFeedCheck(cand, NOW)).toBe(false);
-  });
-
-  it("a local-language official source published 3h ago still passes", () => {
-    for (const url of [
-      "https://verfgh.nrw.de/presse/123",
-      "https://parlament.ch/de/bulletin",
-      "https://assemblee-nationale.fr/dyn/16/scrutins/1234",
-    ]) {
-      const cand = {
-        claim: "VerfGH NRW ruled the BTHG provision unconstitutional today.",
-        dateUtc: new Date(NOW - 3 * 3600e3).toISOString(),
-        sourceUrl: url,
-      };
-      expect(failsRacedPublicFeedCheck(cand, NOW)).toBe(false);
-    }
-  });
-
-  it("missing/invalid dateUtc on a raced feed is rejected", () => {
-    expect(
-      failsRacedPublicFeedCheck(
-        { sourceUrl: "https://github.com/a/b", dateUtc: null },
-        NOW,
-      ),
-    ).toBe(true);
-    // Exactly at the boundary still passes.
-    expect(
-      failsRacedPublicFeedCheck(
-        {
-          sourceUrl: "https://github.com/a/b",
-          dateUtc: new Date(NOW - RACED_PUBLIC_FEED_MAX_AGE_MS).toISOString(),
-        },
-        NOW,
-      ),
-    ).toBe(false);
   });
 
   it("NON_EVENT_RE does not fire on real events", () => {

@@ -602,18 +602,24 @@ describe("3-strike auto-stop", () => {
     }
   };
 
-  it("local 24h rejected rows pause auto-submit + fire ONE alert", async () => {
+  it("7 local 24h rejected rows do NOT stop auto-submit; the 8th pauses + alerts ONCE", async () => {
     const db = new DelphiDb(":memory:");
-    insertRejected(db, 3);
+    insertRejected(db, 7);
     const d = deps(db);
     const n = await updateStrikeCount(d as never);
-    expect(n).toBe(3);
+    expect(n).toBe(7);
+    expect(db.getState("auto_submit_paused")).toBeNull();
+    expect(db.getState("strikes_24h")).toBe("7");
+    expect(autoSubmitAllowed(db)).toBe(true);
+    expect(d.telegram.sendUrgent).not.toHaveBeenCalled();
+    insertRejected(db, 1);
+    const n2 = await updateStrikeCount(d as never);
+    expect(n2).toBe(8);
     expect(db.getState("auto_submit_paused")).toBe("1");
-    expect(db.getState("strikes_24h")).toBe("3");
     expect(db.getState("strike_stop_at")).not.toBeNull();
     expect(autoSubmitAllowed(db)).toBe(false);
     expect(d.telegram.sendUrgent).toHaveBeenCalledTimes(1);
-    expect(d.telegram.sendUrgent.mock.calls[0]![0]).toContain("3/3 strikes");
+    expect(d.telegram.sendUrgent.mock.calls[0]![0]).toContain("8/8 strikes");
     // Repeat call does NOT re-alert.
     await updateStrikeCount(d as never);
     expect(d.telegram.sendUrgent).toHaveBeenCalledTimes(1);
@@ -623,8 +629,8 @@ describe("3-strike auto-stop", () => {
   it("server-reported strikes count even with a clean local DB", async () => {
     const db = new DelphiDb(":memory:");
     const d = deps(db);
-    const n = await updateStrikeCount(d as never, 3);
-    expect(n).toBe(3);
+    const n = await updateStrikeCount(d as never, 8);
+    expect(n).toBe(8);
     expect(db.getState("auto_submit_paused")).toBe("1");
     expect(autoSubmitAllowed(db)).toBe(false);
     db.close();

@@ -1510,31 +1510,6 @@ export class DelphiDb {
     return row.n;
   }
 
-  /**
-   * Latest snapshot instant where odds_yes moved >= 0.01 vs the previous
-   * snapshot on this market (the strict_odds_move freshness bar).
-   */
-  latestOddsMoveAt(marketAddress: string): string | null {
-    const rows = this.db
-      .prepare(
-        `SELECT captured_at, odds_yes FROM market_snapshots
-         WHERE market_address = ? ORDER BY captured_at DESC LIMIT 200`,
-      )
-      .all(marketAddress) as { captured_at: string; odds_yes: number | null }[];
-    for (let i = 0; i + 1 < rows.length; i++) {
-      const cur = rows[i]!.odds_yes;
-      const prev = rows[i + 1]!.odds_yes;
-      if (
-        cur !== null &&
-        prev !== null &&
-        Math.abs(cur - prev) >= 0.01
-      ) {
-        return rows[i]!.captured_at;
-      }
-    }
-    return null;
-  }
-
   /** Open evidence markets that already carry >=1 submission row. */
   openMarketsWithNotes(): { withNotes: number; openMarkets: number } {
     const row = this.db

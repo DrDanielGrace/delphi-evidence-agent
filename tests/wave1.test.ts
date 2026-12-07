@@ -629,6 +629,7 @@ describe("3-market-type dry-run pipeline proof", () => {
     const router = {
       checkGateJson: vi.fn(async () => ({
         data: {
+          source_supports_fact: true,
           exact_entity_match: true,
           exact_event_match: true,
           matches_resolution_criteria: 0.9,

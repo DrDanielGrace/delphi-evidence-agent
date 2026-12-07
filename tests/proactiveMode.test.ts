@@ -10,8 +10,8 @@ import {
 } from "../src/sources/officialApis.js";
 import {
   buildDeterministicQueryPlan,
+  isAllowedEvidenceDomain,
   isOfficialPrimaryDomain,
-  isTrustedNewsDomain,
   rewordQueryForRetry,
   searchWeb,
 } from "../src/sources/search.js";
@@ -22,34 +22,35 @@ import {
   runFactChecks,
 } from "../src/pipeline/factChecks.js";
 import {
-  watchdogStuckCandidates,
+  autoSubmitAllowed,
+  checkStanding,
   runResearchCycle,
+  STRIKE_AUTO_STOP_LIMIT,
+  updateStrikeCount,
+  watchdogStuckCandidates,
 } from "../src/pipeline/researcher.js";
+import { scoreOddsOpportunity } from "../src/config/scoring.js";
 import {
-  duplicateBudgetPolicy,
-  evaluateYieldGuard,
-  isPricedInByOdds,
-  planMarketSlot,
-  scoreOddsOpportunity,
-} from "../src/config/scoring.js";
-import { runSelfReportingAlerts } from "../src/scheduler.js";
+  runSelfReportingAlerts,
+  selectNextSweepBatch,
+} from "../src/scheduler.js";
 import { renderDashboardHtml } from "../src/notify/uiV2.js";
 import { makeMarket } from "./helpers.js";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const hrs = (h: number) =>
   new Date(Date.now() + h * 3600e3).toISOString();
 
 const ALL_PASS_CHECK = {
+  source_supports_fact: true,
   exact_entity_match: true,
-  exact_event_match: true,
   matches_resolution_criteria: 0.91,
   adds_new_fact: true,
   likely_duplicate: false,
   adds_material_value: true,
-  expected_verdict: "paid",
   confidence: 0.91,
   reason: "ok",
 };
@@ -104,7 +105,7 @@ describe("replay #551 — Austrian SPKMG 'Beschlossen' passes absence gate", () 
 // ===========================================================================
 // Replay #576 — Estonia err.ee Finance Committee note (trusted broadcaster)
 // ===========================================================================
-describe("replay #576 — err.ee trusted-news path", () => {
+describe("replay #576 — err.ee credible-press path + junk-source ban", () => {
   const market = () =>
     makeMarket({
       category: "votes_government",
@@ -120,15 +121,41 @@ describe("replay #576 — err.ee trusted-news path", () => {
       isOfficialPrimaryDomain("https://www.err.ee/123/article", market()),
     ).toBe(true);
   });
-  it("err.ee is a trusted news domain even when NOT market-listed", () => {
-    expect(isTrustedNewsDomain("https://www.err.ee/123/x")).toBe(true);
-    expect(isTrustedNewsDomain("https://orf.at/stories/1")).toBe(true);
-    expect(isTrustedNewsDomain("https://yna.co.kr/view/1")).toBe(true);
-    // blogs/social still untrusted
-    expect(isTrustedNewsDomain("https://myblog.blogspot.com/x")).toBe(false);
-    expect(isTrustedNewsDomain("https://medium.com/@x/y")).toBe(false);
+  it("credible press is allowed even when NOT market-listed; junk stays banned", () => {
+    for (const u of [
+      "https://www.err.ee/123/x",
+      "https://orf.at/stories/1",
+      "https://yna.co.kr/view/1",
+      "https://www.jpost.com/israel-news/article-1",
+      "https://www.reuters.com/world/x-2026-12-04/",
+      "https://www.bbc.com/news/articles/abc",
+      "https://www.nytimes.com/2026/12/04/world/x.html",
+    ]) {
+      expect(isAllowedEvidenceDomain(u, market())).toBe(true);
+    }
+    // Social, blogs, wikis, prediction markets, aggregators — all banned.
+    for (const u of [
+      "https://x.com/user/status/1",
+      "https://twitter.com/user/status/1",
+      "https://www.reddit.com/r/x/comments/1",
+      "https://medium.com/@x/y",
+      "https://x.substack.com/p/y",
+      "https://myblog.blogspot.com/x",
+      "https://en.wikipedia.org/wiki/X",
+      "https://polymarket.com/event/x",
+      "https://kalshi.com/markets/x",
+      "https://www.mutualart.com/Artwork/x",
+      "https://news.google.com/articles/x",
+      "https://www.msn.com/en-us/news/x",
+      "https://liquipedia.net/dota2/X",
+    ]) {
+      expect(isAllowedEvidenceDomain(u, market())).toBe(false);
+    }
+    // Homepages are never evidence, even on an allowed host.
+    expect(isAllowedEvidenceDomain("https://www.err.ee/", market())).toBe(false);
+    expect(isAllowedEvidenceDomain("not-a-url", market())).toBe(false);
   });
-  it("a wire note at 0.87 confidence passes the >=0.85 trusted-news bar", async () => {
+  it("a wire note passes all gates at the 0.65 confidence bar", async () => {
     const res = await runFactChecks(
       {
         db: new DelphiDb(":memory:"),
@@ -152,6 +179,202 @@ describe("replay #576 — err.ee trusted-news path", () => {
     );
     expect(res.failed).not.toContain("isOfficialPrimarySource");
     expect(res.pass).toBe(true);
+  });
+});
+
+// ===========================================================================
+// HARD source_supports_fact fabrication check
+// ===========================================================================
+describe("HARD source_supports_fact fabrication check", () => {
+  const market = () =>
+    makeMarket({
+      category: "votes_government",
+      question: "Will parliament pass bill X by the deadline?",
+      resolutionCriteria: "Per the official parliament record.",
+      dataSources: ["https://www.parlament.gv.at/"],
+      listedAt: hrs(-48),
+    });
+  const cand = () => ({
+    claim:
+      "The National Council passed bill X by 96 votes to 74 on 04.12.2026.",
+    dateUtc: hrs(-0.1),
+    direction: "yes" as const,
+    sourceUrl: "https://www.parlament.gv.at/gegenstand/XXVII/I/1",
+    sourceType: "official",
+    note: "parlament.gv.at records bill X passed 96 votes to 74 on 04.12.2026 with quorum present and publication pending in the official journal.",
+    sourceExcerpt:
+      "Beschluss des Nationalrates vom 04.12.2026: Gesetz X angenommen mit 96 zu 74 Stimmen.",
+  });
+  it("source_supports_fact:false ALWAYS fails even at 0.99 conf / 0.99 crit", async () => {
+    const res = await runFactChecks(
+      {
+        db: new DelphiDb(":memory:"),
+        router: checkRouter({
+          ...ALL_PASS_CHECK,
+          source_supports_fact: false,
+          matches_resolution_criteria: 0.99,
+          confidence: 0.99,
+        }) as never,
+        mainstreamHeadlines: async () => [],
+      },
+      market(),
+      cand(),
+    );
+    expect(res.pass).toBe(false);
+    expect(res.failed).toContain("sourceSupportsFact");
+  });
+  it("missing source_supports_fact fails closed (malformed -> unavailable)", async () => {
+    const res = await runFactChecks(
+      {
+        db: new DelphiDb(":memory:"),
+        router: checkRouter({
+          exact_entity_match: true,
+          matches_resolution_criteria: 0.95,
+          confidence: 0.95,
+          likely_duplicate: false,
+          adds_material_value: true,
+          // source_supports_fact deliberately absent — has other keys so
+          // it is a real verdict, and the hard check must fail closed.
+        }) as never,
+        mainstreamHeadlines: async () => [],
+      },
+      market(),
+      cand(),
+    );
+    expect(res.pass).toBe(false);
+    expect(res.failed).toContain("sourceSupportsFact");
+  });
+});
+
+// ===========================================================================
+// Pre-event 0.55 / 0.65 checker bar — live #650 / #654 / #570 replays
+// ===========================================================================
+describe("pre-event 0.55/0.65 bar — mid-event leading facts pass", () => {
+  const runWith = (
+    verdict: unknown,
+    market: ReturnType<typeof makeMarket>,
+    cand: Record<string, unknown>,
+  ) =>
+    runFactChecks(
+      {
+        db: new DelphiDb(":memory:"),
+        router: checkRouter(verdict) as never,
+        mainstreamHeadlines: async () => [],
+      },
+      market,
+      cand as never,
+    );
+
+  it("#650 USGS Kilauea tiltmeter (crit 0.55, conf 0.72) passes", async () => {
+    const m = makeMarket({
+      category: "official_statistics",
+      question:
+        "Will USGS HVO report Kilauea summit tiltmeter inflation above threshold by the deadline?",
+      resolutionCriteria:
+        "Resolves YES per a dated USGS HVO monitoring notice for Kilauea summit tilt.",
+      dataSources: ["https://www.usgs.gov/volcanoes/kilauea"],
+      listedAt: hrs(-48),
+    });
+    const res = await runWith(
+      {
+        source_supports_fact: true,
+        exact_entity_match: true,
+        matches_resolution_criteria: 0.55,
+        adds_new_fact: true,
+        likely_duplicate: false,
+        adds_material_value: true,
+        confidence: 0.72,
+        reason: "dated mid-event tilt reading",
+      },
+      m,
+      {
+        claim:
+          "USGS HVO posted a new monitoring notice: Kilauea summit tiltmeter UWD recorded 12.4 microradians of inflationary tilt over the past 48 hours.",
+        dateUtc: hrs(-0.1),
+        direction: "yes",
+        sourceUrl: "https://www.usgs.gov/volcanoes/kilauea/monitoring",
+        sourceType: "usgs",
+        note: "USGS HVO's monitoring page shows a dated tiltmeter measurement: UWD recorded 12.4 microradians inflation over 48h.",
+        sourceExcerpt:
+          "HVO monitoring notice 04.12.2026: UWD tiltmeter recorded 12.4 microradians of inflationary tilt.",
+      },
+    );
+    expect(res.pass).toBe(true);
+    expect(res.failed).toEqual([]);
+  });
+
+  it("#654 FIDE Game 10 mid-match score (crit 0.55, conf 0.72) passes", async () => {
+    const m = makeMarket({
+      category: "niche_communities",
+      question: "Will Player A win the FIDE match by game 14?",
+      resolutionCriteria:
+        "Resolves YES if Player A clinches the match within 14 games per fide.com.",
+      dataSources: ["https://www.fide.com/"],
+      listedAt: hrs(-96),
+    });
+    const res = await runWith(
+      {
+        source_supports_fact: true,
+        exact_entity_match: true,
+        matches_resolution_criteria: 0.55,
+        adds_new_fact: true,
+        likely_duplicate: false,
+        adds_material_value: true,
+        confidence: 0.72,
+        reason: "mid-match official score shifts probability",
+      },
+      m,
+      {
+        claim:
+          "FIDE published the Game 10 result: Player A won and leads 6-4 with 4 games remaining.",
+        dateUtc: hrs(-0.1),
+        direction: "yes",
+        sourceUrl: "https://www.fide.com/match/game10",
+        sourceType: "official",
+        note: "fide.com shows Player A won Game 10 to lead 6-4; needs 1.5 more points of 4 remaining games to clinch.",
+        sourceExcerpt:
+          "Game 10 result: Player A wins. Match score: 6-4 after 10 of 14 games.",
+      },
+    );
+    expect(res.pass).toBe(true);
+    expect(res.failed).toEqual([]);
+  });
+
+  it("#570 Knesset 7-day clock procedural step (crit 0.55, conf 0.72) passes", async () => {
+    const m = makeMarket({
+      category: "votes_government",
+      question: "Will the Knesset pass bill 556 by the deadline?",
+      resolutionCriteria:
+        "Resolves YES if knesset.gov.il records passage of bill 556.",
+      dataSources: ["https://main.knesset.gov.il/"],
+      listedAt: hrs(-72),
+    });
+    const res = await runWith(
+      {
+        source_supports_fact: true,
+        exact_entity_match: true,
+        matches_resolution_criteria: 0.55,
+        adds_new_fact: true,
+        likely_duplicate: false,
+        adds_material_value: true,
+        confidence: 0.72,
+        reason: "new dated procedural step starts the clock",
+      },
+      m,
+      {
+        claim:
+          "The Knesset agenda published on 04.12.2026 lists bill 556 for first reading, starting the 7-day procedural clock.",
+        dateUtc: hrs(-0.1),
+        direction: "yes",
+        sourceUrl: "https://main.knesset.gov.il/Activity/plenum/agenda",
+        sourceType: "official",
+        note: "knesset.gov.il agenda dated 04.12.2026 schedules bill 556 for first reading — the 7-day clock to passage begins.",
+        sourceExcerpt:
+          "Knesset plenum agenda 04.12.2026: bill 556 scheduled for first reading.",
+      },
+    );
+    expect(res.pass).toBe(true);
+    expect(res.failed).toEqual([]);
   });
 });
 
@@ -529,7 +752,7 @@ describe("SearXNG retry + fallback", () => {
 // ===========================================================================
 // B6 — odds targeting
 // ===========================================================================
-describe("odds targeting — scoreOddsOpportunity + isPricedInByOdds", () => {
+describe("odds targeting — scoreOddsOpportunity (ranking hint only)", () => {
   it("a contrarian big-shift fact scores far above a priced-in confirmation", () => {
     const contrarian = scoreOddsOpportunity({
       potRemainingUsd: 20,
@@ -547,132 +770,12 @@ describe("odds targeting — scoreOddsOpportunity + isPricedInByOdds", () => {
     });
     expect(contrarian).toBeGreaterThan(pricedIn * 10);
   });
-  it("isPricedInByOdds skips weak confirms at >=0.82 / <=0.18 but never decisive outcomes", () => {
-    expect(
-      isPricedInByOdds({
-        currentOddsYes: 0.9,
-        direction: "yes",
-        evidenceStrength: 0.7,
-      }),
-    ).toBe(true); // implied 0.85 < 0.9+... only 0.05 gap — priced in
-    expect(
-      isPricedInByOdds({
-        currentOddsYes: 0.9,
-        direction: "yes",
-        evidenceStrength: 0.7,
-        isDecisiveOutcome: true,
-      }),
-    ).toBe(false);
-    expect(
-      isPricedInByOdds({
-        currentOddsYes: 0.12,
-        direction: "no",
-        evidenceStrength: 0.7,
-      }),
-    ).toBe(true);
-    // Genuine contrarian — NOT skipped.
-    expect(
-      isPricedInByOdds({
-        currentOddsYes: 0.9,
-        direction: "no",
-        evidenceStrength: 0.7,
-      }),
-    ).toBe(false);
-  });
 });
 
 // ===========================================================================
-// B7 — 3-slot plan + no self-contradiction
+// C11 — duplicate-refund tally + yield ALERT-ONLY
 // ===========================================================================
-describe("planMarketSlot — 3-slot plan", () => {
-  const base = {
-    hoursToCutoff: 48,
-    isNewDevelopment: false,
-    isDecisiveEvent: false,
-    lockedDirection: null,
-    candidateDirection: "yes" as const,
-  };
-  it("slot 1 early; slot 2 needs new development; slot 3 decisive/near-cutoff; opposite direction blocked", () => {
-    expect(planMarketSlot({ ...base, existingSubs: 0 })).toEqual({
-      allowed: true,
-      slot: 1,
-    });
-    expect(
-      planMarketSlot({ ...base, existingSubs: 1 }),
-    ).toEqual({
-      allowed: false,
-      slot: null,
-      reason: "slot2_needs_new_development",
-    });
-    expect(
-      planMarketSlot({ ...base, existingSubs: 1, isNewDevelopment: true }),
-    ).toEqual({ allowed: true, slot: 2 });
-    expect(
-      planMarketSlot({ ...base, existingSubs: 2, hoursToCutoff: 48 }),
-    ).toEqual({
-      allowed: false,
-      slot: null,
-      reason: "slot3_reserved_decisive_or_near_cutoff",
-    });
-    expect(
-      planMarketSlot({ ...base, existingSubs: 2, isDecisiveEvent: true }),
-    ).toEqual({ allowed: true, slot: 3 });
-    expect(
-      planMarketSlot({ ...base, existingSubs: 2, hoursToCutoff: 10 }),
-    ).toEqual({ allowed: true, slot: 3 });
-    // Opposite direction ALWAYS blocked
-    expect(
-      planMarketSlot({
-        ...base,
-        existingSubs: 0,
-        lockedDirection: "no",
-        candidateDirection: "yes",
-      }),
-    ).toEqual({
-      allowed: false,
-      slot: null,
-      reason: "opposite_direction_netting",
-    });
-    // Full
-    expect(planMarketSlot({ ...base, existingSubs: 3 })).toEqual({
-      allowed: false,
-      slot: null,
-      reason: "slots_full",
-    });
-  });
-});
-
-// ===========================================================================
-// C11 + C12 — duplicate budget + yield guard
-// ===========================================================================
-describe("duplicate budget + yield guard", () => {
-  it("duplicateBudgetPolicy: <7 normal, 7-8 elevated, >=9 strict_odds_move", () => {
-    expect(duplicateBudgetPolicy(3).mode).toBe("normal");
-    expect(duplicateBudgetPolicy(7)).toEqual({
-      mode: "elevated",
-      noveltyBarBump: 0.05,
-      requireNewerThanOddsMove: false,
-    });
-    expect(duplicateBudgetPolicy(9)).toEqual({
-      mode: "strict_odds_move",
-      noveltyBarBump: 0.08,
-      requireNewerThanOddsMove: true,
-    });
-  });
-  it("latestOddsMoveAt finds the latest >=0.01 odds move", () => {
-    const db = new DelphiDb(":memory:");
-    const raw = (db as unknown as { db: { prepare: (s: string) => { run: (...a: unknown[]) => unknown } } }).db;
-    const m = makeMarket();
-    const ins = raw.prepare(
-      "INSERT INTO market_snapshots (captured_at, market_address, odds_yes) VALUES (?,?,?)",
-    );
-    ins.run("2026-12-04T10:00:00Z", m.address, 0.5);
-    ins.run("2026-12-04T10:05:00Z", m.address, 0.505); // <0.01 — not a move
-    ins.run("2026-12-04T10:10:00Z", m.address, 0.53); // move!
-    ins.run("2026-12-04T10:15:00Z", m.address, 0.532); // not a move
-    expect(db.latestOddsMoveAt(m.address)).toBe("2026-12-04T10:10:00Z");
-    db.close();
-  });
+describe("duplicate tally + yield alert-only", () => {
   it("duplicatesInLast24h counts duplicate verdicts only", () => {
     const db = new DelphiDb(":memory:");
     const raw = (db as unknown as { db: { prepare: (s: string) => { run: (...a: unknown[]) => unknown } } }).db;
@@ -695,31 +798,195 @@ describe("duplicate budget + yield guard", () => {
     expect(db.duplicatesInLast24h()).toBe(1);
     db.close();
   });
-  it("evaluateYieldGuard tightens on near-zero yield", () => {
-    expect(
-      evaluateYieldGuard({ judgedPairs: 8, yieldValue: 0.0005 }),
-    ).toEqual({
-      alert: true,
-      tighten: true,
-      minConfidenceBump: 0.05,
-      maxSubmitsPerHour: 2,
-      reason: "rolling_yield_near_zero",
+  it("rolling yield < 0 sends ONE deduped alert and NEVER throttles; yield >= 0 sends none", async () => {
+    const db = new DelphiDb(":memory:");
+    const telegram = { sendUrgent: vi.fn(async (_m: string) => true) };
+    const deps = { db, telegram } as never;
+    const limits = (yv: number, pairs: number) => ({
+      standing: {
+        tier: "standard",
+        yield: { value: yv, judgedPairs: pairs },
+        strikes: { inWindow: 0 },
+      },
+      duplicateRefundsLeft: 10,
     });
-    expect(
-      evaluateYieldGuard({ judgedPairs: 8, yieldValue: 0.004, prevYieldValue: 0.01 }),
-    ).toMatchObject({ tighten: true, maxSubmitsPerHour: 2 });
-    expect(
-      evaluateYieldGuard({ judgedPairs: 8, yieldValue: 0.02 }),
-    ).toEqual({
-      alert: false,
-      tighten: false,
-      minConfidenceBump: 0,
-      maxSubmitsPerHour: 5,
+    // Negative yield over >=5 judged pairs -> exactly one alert.
+    await checkStanding(deps, limits(-0.002, 8));
+    expect(telegram.sendUrgent).toHaveBeenCalledTimes(1);
+    expect(telegram.sendUrgent.mock.calls[0]![0]).toContain(
+      "Rolling yield below 0",
+    );
+    // Deduped for 24h — repeat checkStanding fires nothing new.
+    await checkStanding(deps, limits(-0.005, 9));
+    expect(telegram.sendUrgent).toHaveBeenCalledTimes(1);
+    // NEVER throttles: no pause flag, no tighten state, submits untouched.
+    expect(db.getState("auto_submit_paused")).toBeNull();
+    expect(autoSubmitAllowed(db)).toBe(true);
+    // Yield >= 0 -> no alert at all.
+    const db2 = new DelphiDb(":memory:");
+    const telegram2 = { sendUrgent: vi.fn(async () => true) };
+    await checkStanding(
+      { db: db2, telegram: telegram2 } as never,
+      limits(0.01, 8),
+    );
+    expect(telegram2.sendUrgent).not.toHaveBeenCalled();
+    // Fewer than 5 judged pairs -> no alert even when negative.
+    const db3 = new DelphiDb(":memory:");
+    const telegram3 = { sendUrgent: vi.fn(async () => true) };
+    await checkStanding(
+      { db: db3, telegram: telegram3 } as never,
+      limits(-0.01, 3),
+    );
+    expect(telegram3.sendUrgent).not.toHaveBeenCalled();
+    db.close();
+    db2.close();
+    db3.close();
+  });
+});
+
+// ===========================================================================
+// 8-strike auto-stop (Delphi ban threshold is 10)
+// ===========================================================================
+describe("8-strike auto-stop", () => {
+  const insertRejected = (db: DelphiDb, n: number) => {
+    const raw = (db as unknown as { db: { prepare: (s: string) => { run: (...a: unknown[]) => unknown } } }).db;
+    const now = new Date().toISOString();
+    for (let i = 0; i < n; i++) {
+      raw
+        .prepare(
+          `INSERT INTO submissions (market_address, status, created_at, updated_at)
+           VALUES (?, 'rejected', ?, ?)`,
+        )
+        .run(`m${i}`, now, now);
+    }
+  };
+  it("STRIKE_AUTO_STOP_LIMIT is 8", () => {
+    expect(STRIKE_AUTO_STOP_LIMIT).toBe(8);
+  });
+  it("7 strikes does NOT stop auto-submit; the 8th pauses + alerts", async () => {
+    const db = new DelphiDb(":memory:");
+    const telegram = { sendUrgent: vi.fn(async (_m: string) => true) };
+    const d = { db, telegram } as never;
+    insertRejected(db, 7);
+    expect(await updateStrikeCount(d)).toBe(7);
+    expect(db.getState("auto_submit_paused")).toBeNull();
+    expect(autoSubmitAllowed(db)).toBe(true);
+    expect(telegram.sendUrgent).not.toHaveBeenCalled();
+    insertRejected(db, 1);
+    expect(await updateStrikeCount(d)).toBe(8);
+    expect(db.getState("auto_submit_paused")).toBe("1");
+    expect(autoSubmitAllowed(db)).toBe(false);
+    expect(telegram.sendUrgent).toHaveBeenCalledTimes(1);
+    expect(telegram.sendUrgent.mock.calls[0]![0]).toContain("8/8 strikes");
+    db.close();
+  });
+});
+
+// ===========================================================================
+// CAISO future-timestamp fix — sourceUpdatedAtUtc is the latest OBSERVED row
+// ===========================================================================
+describe("CAISO observed-timestamp fix", () => {
+  it("sourceUpdatedAtUtc uses the latest <= now row, never a future forecast row", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (u: unknown) => {
+        const url = String(u);
+        if (url.includes("/outlook/current/demand.csv")) {
+          // All day rows incl. future day-ahead forecast rows (ISO stamps).
+          const past = new Date(Date.now() - 10 * 60_000).toISOString();
+          const future = new Date(Date.now() + 8 * 3600e3).toISOString();
+          return new Response(
+            "Time,Day ahead forecast,Hour ahead forecast,Current demand\n" +
+              `${past},22864,22372,22276,\n` +
+              `${future},23000,22900,22950,\n`,
+            { status: 200 },
+          );
+        }
+        throw new Error(`unexpected ${url}`);
+      }),
+    );
+    const market = makeMarket({
+      question: "Will CAISO demand exceed 22000 MW?",
+      dataSources: ["https://www.caiso.com/outlook"],
     });
-    // too few judged pairs — never tighten
-    expect(
-      evaluateYieldGuard({ judgedPairs: 3, yieldValue: 0 }),
-    ).toMatchObject({ tighten: false });
+    const res = await fetchOfficialGridTso(market, artifactsDir);
+    expect(res.length).toBe(1);
+    expect(res[0]!.sourceUpdatedAtUtc).toBeDefined();
+    // Never a future forecast stamp.
+    expect(Date.parse(res[0]!.sourceUpdatedAtUtc!)).toBeLessThanOrEqual(
+      Date.now(),
+    );
+    // Summary reports the OBSERVED reading, not the 23:55 forecast.
+    expect(res[0]!.summary).toContain("latest observed demand");
+    expect(res[0]!.summary).toContain("22276");
+    expect(isFetcherErrorText(res[0]!.summary)).toBe(false);
+  });
+});
+
+// ===========================================================================
+// Dead-guard removal — deleted symbols are COMPLETELY ABSENT from src/
+// ===========================================================================
+describe("deleted guards are gone from src/", () => {
+  it("no deleted guard symbol remains in any src file", () => {
+    const srcDir = fileURLToPath(new URL("../src", import.meta.url));
+    const files = readdirSync(srcDir, {
+      recursive: true,
+      encoding: "utf8",
+    }).filter((f) => f.endsWith(".ts"));
+    const all = files
+      .map((f) => readFileSync(join(srcDir, f), "utf8"))
+      .join("\n");
+    for (const sym of [
+      "isPricedInByOdds",
+      "planMarketSlot",
+      "evaluateYieldGuard",
+      "duplicateBudgetPolicy",
+      "failsRacedPublicFeedCheck",
+      "isFastRacedPublicFeed",
+      "RACED_PUBLIC_FEED_MAX_AGE_MS",
+      "notStalePublicFeed",
+      "yield_guard_tighten",
+      "trustedNewsMode",
+      "isTrustedNewsDomain",
+      "TRUSTED_NEWS_RE",
+      "noveltyBarBump",
+      "thresholdBump",
+      "requireNewerThanOddsMove",
+    ]) {
+      expect(all, `symbol ${sym} still present in src/`).not.toContain(sym);
+    }
+  });
+});
+
+// ===========================================================================
+// Empty-markets-first sweep blitz
+// ===========================================================================
+describe("selectNextSweepBatch — empty markets first", () => {
+  it("0-submission markets lead the batch ahead of already-submitted ones", () => {
+    const db = new DelphiDb(":memory:");
+    const submitted = makeMarket({ address: "0xsub" });
+    const empty1 = makeMarket({ address: "0xempty1" });
+    const empty2 = makeMarket({ address: "0xempty2" });
+    for (const m of [submitted, empty1, empty2]) db.upsertMarket(m);
+    const raw = (db as unknown as { db: { prepare: (s: string) => { run: (...a: unknown[]) => unknown } } }).db;
+    const now = new Date().toISOString();
+    raw
+      .prepare(
+        "INSERT INTO submissions (market_address, note, created_at, updated_at) VALUES (?,?,?,?)",
+      )
+      .run(submitted.address, "note", now, now);
+    // Empty market with the LOWEST score must still outrank the submitted
+    // market with the HIGHEST score.
+    const ranked = [
+      { market: submitted, ranking: { score: 999 } },
+      { market: empty1, ranking: { score: 1 } },
+      { market: empty2, ranking: { score: 500 } },
+    ];
+    const batch = selectNextSweepBatch(ranked, db, 3);
+    expect(batch[0]!.market.address).toBe("0xempty2"); // empty, higher score
+    expect(batch[1]!.market.address).toBe("0xempty1"); // empty, lower score
+    expect(batch[2]!.market.address).toBe("0xsub"); // submitted -> last
+    db.close();
   });
 });
 

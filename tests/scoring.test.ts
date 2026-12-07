@@ -16,6 +16,9 @@ const baseCtx: MarketScoreCtx = {
   hasOfficialApi: false,
   existingAcceptedOnMarket: 0,
   remainingSlotsOnMarket: 3,
+  // Exact-score assertions isolate the multipliers — keep the empty-market
+  // blitz boost (+200k) off unless a test exercises it directly.
+  existingSubmissionsOnMarket: 1,
 };
 
 describe("scoreMarketForRanking", () => {

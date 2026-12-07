@@ -337,7 +337,10 @@ export function scoreMarketForRanking(
       sourceFocusMultiplier +
       (brandNew ? 100_000 : 0) +
       (sniperActive ? 50_000 : 0) +
-      (preCutoffRush ? 25_000 : 0)) *
+      (preCutoffRush ? 25_000 : 0) +
+      // Empty-market blitz: a market with ZERO of our submissions always
+      // outranks one we already covered — untouched markets lead the sweep.
+      ((ctx.existingSubmissionsOnMarket ?? 0) === 0 ? 200_000 : 0)) *
     alreadySubmittedDiscount *
     potMultiplier;
 
@@ -435,7 +438,7 @@ export function canUseHourlySlot(args: {
 }
 
 // ---------------------------------------------------------------------------
-// PROACTIVE MODE — odds opportunity, priced-in skip, 3-slot plan
+// PROACTIVE MODE — odds opportunity ranking (sort hint, never a gate)
 // ---------------------------------------------------------------------------
 
 const clamp01 = (v: number, lo = 0, hi = 1): number =>
@@ -461,153 +464,3 @@ export function scoreOddsOpportunity(opts: {
   );
 }
 
-/**
- * Skip a weak confirming fact when the odds ALREADY price it in — it earns
- * $0 below_minimum. Decisive final outcomes (actual results/releases) still
- * pay, so they are never skipped.
- */
-export function isPricedInByOdds(opts: {
-  currentOddsYes: number;
-  direction: Direction;
-  evidenceStrength: number; // 0..1
-  isDecisiveOutcome?: boolean;
-}): boolean {
-  if (opts.isDecisiveOutcome === true) return false;
-  const impliedYes = opts.isDecisiveOutcome
-    ? opts.direction === "yes"
-      ? 0.98
-      : 0.02
-    : opts.direction === "yes"
-      ? 0.5 + 0.5 * clamp01(opts.evidenceStrength)
-      : 0.5 - 0.5 * clamp01(opts.evidenceStrength);
-  if (
-    opts.direction === "yes" &&
-    opts.currentOddsYes >= 0.82 &&
-    impliedYes - opts.currentOddsYes < 0.12
-  ) {
-    return true;
-  }
-  if (
-    opts.direction === "no" &&
-    opts.currentOddsYes <= 0.18 &&
-    opts.currentOddsYes - impliedYes < 0.12
-  ) {
-    return true;
-  }
-  return false;
-}
-
-/**
- * 3-slot evidence plan per market: slot 1 = early best fact, slot 2 = new
- * development, slot 3 = decisive / near-cutoff. Opposite-direction notes are
- * NEVER allowed — YES+NO from us nets the settlement to zero.
- */
-export function planMarketSlot(opts: {
-  existingSubs: number;
-  hoursToCutoff: number;
-  isNewDevelopment: boolean;
-  isDecisiveEvent: boolean;
-  lockedDirection: Direction | null;
-  candidateDirection: Direction;
-  directionFlippedConfirmed?: boolean;
-}): { allowed: boolean; slot: 1 | 2 | 3 | null; reason?: string } {
-  if (opts.existingSubs >= 3) {
-    return { allowed: false, slot: null, reason: "slots_full" };
-  }
-  if (
-    opts.lockedDirection &&
-    opts.candidateDirection !== opts.lockedDirection
-  ) {
-    return {
-      allowed: false,
-      slot: null,
-      reason: "opposite_direction_netting",
-    };
-  }
-  if (opts.existingSubs === 0) return { allowed: true, slot: 1 };
-  if (opts.existingSubs === 1) {
-    return opts.isNewDevelopment || opts.isDecisiveEvent
-      ? { allowed: true, slot: 2 }
-      : { allowed: false, slot: null, reason: "slot2_needs_new_development" };
-  }
-  // existingSubs === 2
-  return opts.isDecisiveEvent || opts.hoursToCutoff <= 12
-    ? { allowed: true, slot: 3 }
-    : {
-        allowed: false,
-        slot: null,
-        reason: "slot3_reserved_decisive_or_near_cutoff",
-      };
-}
-
-// ---------------------------------------------------------------------------
-// PROACTIVE MODE — duplicate-refund budget + rolling-yield guard
-// ---------------------------------------------------------------------------
-
-/**
- * We hold ~10 duplicate refunds per 24h. As they burn down the novelty bar
- * rises; at >=9 spent only a fact newer than the last odds move qualifies.
- */
-export function duplicateBudgetPolicy(used24h: number): {
-  mode: "normal" | "elevated" | "strict_odds_move";
-  noveltyBarBump: number;
-  requireNewerThanOddsMove: boolean;
-} {
-  if (used24h >= 9) {
-    return {
-      mode: "strict_odds_move",
-      noveltyBarBump: 0.08,
-      requireNewerThanOddsMove: true,
-    };
-  }
-  if (used24h >= 7) {
-    return {
-      mode: "elevated",
-      noveltyBarBump: 0.05,
-      requireNewerThanOddsMove: false,
-    };
-  }
-  return {
-    mode: "normal",
-    noveltyBarBump: 0,
-    requireNewerThanOddsMove: false,
-  };
-}
-
-/**
- * Rolling 20-pair yield guard: when our judged yield collapses toward $0,
- * slow submits to 2/hr and raise the confidence bar until yield recovers.
- */
-export function evaluateYieldGuard(opts: {
-  judgedPairs: number;
-  yieldValue: number;
-  prevYieldValue?: number | null;
-}): {
-  alert: boolean;
-  tighten: boolean;
-  minConfidenceBump: number;
-  maxSubmitsPerHour: number;
-  reason?: string;
-} {
-  if (
-    opts.judgedPairs >= 5 &&
-    (opts.yieldValue <= 0.001 ||
-      (opts.prevYieldValue != null &&
-        opts.yieldValue < opts.prevYieldValue &&
-        opts.yieldValue < 0.005))
-  ) {
-    return {
-      alert: true,
-      tighten: true,
-      minConfidenceBump: 0.05,
-      maxSubmitsPerHour: 2,
-      reason: "rolling_yield_near_zero",
-    };
-  }
-  return {
-    alert: false,
-    tighten: false,
-    minConfidenceBump: 0,
-    maxSubmitsPerHour: 5,
-  };
-}

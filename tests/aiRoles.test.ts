@@ -199,6 +199,7 @@ describe("checkGateJson checking chain", () => {
   it("runFactChecks makes EXACTLY ONE consolidated checker call per note", async () => {
     const checkGateJson = vi.fn(async () => ({
       data: {
+        source_supports_fact: true,
         exact_entity_match: true,
         exact_event_match: true,
         matches_resolution_criteria: 0.95,
@@ -241,9 +242,9 @@ describe("checkGateJson checking chain", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 4. DeepSeek self-check: 0.90+ required when DeepSeek wrote AND checks.
+// 4. DeepSeek self-check: 0.85+ required when DeepSeek wrote AND checks.
 // ---------------------------------------------------------------------------
-describe("deepseek self-check (0.90+)", () => {
+describe("deepseek self-check (0.85+)", () => {
   const m = () =>
     makeMarket({
       question:
@@ -258,6 +259,7 @@ describe("deepseek self-check (0.90+)", () => {
     note: "The official Bundestag docket BT-Drs. 21/886 lists the third reading scheduled for Dec 9, 2026 at 14:00 UTC.",
   });
   const consolidated = (conf: number) => ({
+    source_supports_fact: true,
     exact_entity_match: true,
     exact_event_match: true,
     matches_resolution_criteria: conf,
@@ -287,10 +289,14 @@ describe("deepseek self-check (0.90+)", () => {
     );
   };
 
-  it("0.85 FAILS when DeepSeek wrote and checks itself", async () => {
-    const res = await checkWith(0.85, "deepseek");
+  it("0.80 FAILS when DeepSeek wrote and checks itself (self-check bar 0.85)", async () => {
+    const res = await checkWith(0.8, "deepseek");
     expect(res.pass).toBe(false);
     expect(res.checkerProvider).toBe("deepseek");
+  });
+
+  it("0.85 PASSES the DeepSeek self-check", async () => {
+    expect((await checkWith(0.85, "deepseek")).pass).toBe(true);
   });
 
   it("0.91 PASSES the DeepSeek self-check", async () => {
@@ -392,6 +398,7 @@ describe("checker-unavailable queue + drainAwaitingChecker", () => {
 
     const checkGateJson = vi.fn(async () => ({
       data: {
+        source_supports_fact: true,
         exact_entity_match: true,
         exact_event_match: true,
         matches_resolution_criteria: 0.95,
@@ -446,7 +453,7 @@ describe("deterministic fast-fail before the LLM checker", () => {
         claim: "old news",
         dateUtc: new Date(Date.now() - 96 * 3600e3).toISOString(), // before listedAt (-48h)
         direction: "yes",
-        sourceUrl: "https://random-blog.example/x", // non-official + non-trusted
+        sourceUrl: "https://x.com/a/status/1", // junk domain — banned source
         note: "n",
       },
     );
@@ -478,6 +485,7 @@ describe("fact_check_cache safety", () => {
     note: "The official Bundestag docket BT-Drs. 21/886 lists the third reading scheduled for Dec 9, 2026 at 14:00 UTC.",
   });
   const consolidated = (conf: number) => ({
+    source_supports_fact: true,
     exact_entity_match: true,
     exact_event_match: true,
     matches_resolution_criteria: conf,
@@ -514,11 +522,12 @@ describe("fact_check_cache safety", () => {
     db.close();
   });
 
-  it("a normal-mode pass never bypasses the 0.90 deepseek self-check", async () => {
+  it("a normal-mode pass never bypasses the 0.85 deepseek self-check", async () => {
     const db = new DelphiDb(":memory:");
-    // Pass 1: SubQ wrote the note, Gemini checks at 0.86 -> normal pass.
+    // Pass 1: SubQ wrote the note, Gemini checks at 0.80 -> normal 0.65 bar
+    // passes.
     const check1 = vi.fn(async () => ({
-      data: consolidated(0.86),
+      data: consolidated(0.8),
       provider: "gemini_lite",
     }));
     const r1 = await runFactChecks(
@@ -532,11 +541,11 @@ describe("fact_check_cache safety", () => {
       candidate(),
     );
     expect(r1.pass).toBe(true);
-    // Pass 2: DeepSeek wrote it AND checks itself at 0.86 — the :self cache
+    // Pass 2: DeepSeek wrote it AND checks itself at 0.80 — the :self cache
     // key misses (isolated namespace) so the checker IS re-called, and the
-    // stricter 0.90 self-check correctly fails the same score.
+    // stricter 0.85 self-check correctly fails the same score.
     const check2 = vi.fn(async () => ({
-      data: consolidated(0.86),
+      data: consolidated(0.8),
       provider: "deepseek",
     }));
     const r2 = await runFactChecks(

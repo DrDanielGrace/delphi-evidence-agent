@@ -12,7 +12,6 @@ import {
   failsProjectionCheck,
   failsStatPeriodCheck,
   failsNonEventCheck,
-  failsRacedPublicFeedCheck,
   sameDirectionOnly,
 } from "./factChecks.js";
 import { deadMarketBlockReason } from "./researcher.js";
@@ -22,7 +21,7 @@ import {
   trimNoteToSentence,
 } from "../utils/sanitize.js";
 import {
-  isOfficialPrimaryDomain,
+  isAllowedEvidenceDomain,
   type SearchResult,
 } from "../sources/search.js";
 import { candidateIdempotencyKey } from "../utils/idempotency.js";
@@ -299,7 +298,7 @@ export async function replayUrlCache(
       if (!publishedAfterMarketOpened(market, c)) {
         detFailed.push("publishedAfterMarketOpened");
       }
-      if (!isOfficialPrimaryDomain(c.sourceUrl, market)) {
+      if (!isAllowedEvidenceDomain(c.sourceUrl, market)) {
         detFailed.push("isOfficialPrimarySource");
       }
       if (failsProjectionCheck(market, c)) {
@@ -309,7 +308,6 @@ export async function replayUrlCache(
         detFailed.push("matchesTargetStatPeriod");
       }
       if (failsNonEventCheck(c)) detFailed.push("notNonEvent");
-      if (failsRacedPublicFeedCheck(c)) detFailed.push("notStalePublicFeed");
       if (!sameDirectionOnly(deps.db, market, c.direction ?? "yes")) {
         detFailed.push("sameDirectionOnly");
       }
@@ -376,6 +374,9 @@ export async function replayUrlCache(
           sourceUrl: c.sourceUrl,
           sourceType: c.sourceType,
           note: noteText,
+          // Cached page text behind the cited URL — powers the HARD
+          // source_supports_fact fabrication check.
+          sourceExcerpt: c.sourceUrl ? pages.get(c.sourceUrl) ?? null : null,
         },
       );
       if (!fc.pass) {
