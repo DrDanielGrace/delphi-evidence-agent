@@ -200,6 +200,7 @@ CREATE TABLE IF NOT EXISTS source_freshness (
   fetcher TEXT NOT NULL,
   last_updated_utc TEXT NOT NULL,
   checked_at TEXT NOT NULL,
+  payload_hash TEXT,
   PRIMARY KEY (market_address, fetcher)
 );
 
@@ -483,6 +484,14 @@ export class DelphiDb {
         "ALTER TABLE release_calendar ADD COLUMN snipe_mode TEXT DEFAULT 'release'",
       );
     }
+    const sfCols = this.db
+      .prepare("SELECT name FROM pragma_table_info('source_freshness')")
+      .all() as { name: string }[];
+    if (!sfCols.some((c) => c.name === "payload_hash")) {
+      this.db.exec(
+        "ALTER TABLE source_freshness ADD COLUMN payload_hash TEXT",
+      );
+    }
     const sCols = this.db
       .prepare("SELECT name FROM pragma_table_info('submissions')")
       .all() as { name: string }[];
@@ -691,6 +700,14 @@ export class DelphiDb {
     this.db
       .prepare("UPDATE markets SET last_no_new_at = ? WHERE address = ?")
       .run(atIso ?? nowIso(), address);
+  }
+
+  /** ISO timestamp of the last no-new-evidence mark, or null. */
+  lastNoNewAt(address: string): string | null {
+    const row = this.db
+      .prepare("SELECT last_no_new_at AS t FROM markets WHERE address = ?")
+      .get(address) as { t: string | null } | undefined;
+    return row?.t ?? null;
   }
 
   clearMarketNoNewEvidence(address: string): void {
@@ -1111,30 +1128,54 @@ export class DelphiDb {
 
   // ---------- source_freshness ----------
 
-  /** Returns previous last_updated_utc if a newer timestamp arrived, else null. */
+  /**
+   * Records a source poll. `payloadHash` (when provided) fingerprints the
+   * response body: `changed` is true on first sight or a different payload —
+   * an identical re-poll returns `changed: false` even when the timestamp
+   * advanced. Without `payloadHash` (legacy callers) `changed = isNewer`.
+   */
   touchSourceFreshness(
     marketAddress: string,
     fetcher: string,
     updatedUtc: string,
-  ): { isNewer: boolean; previous: string | null } {
+    payloadHash?: string,
+  ): { isNewer: boolean; changed: boolean; previous: string | null } {
     const row = this.db
       .prepare(
-        "SELECT last_updated_utc FROM source_freshness WHERE market_address = ? AND fetcher = ?",
+        "SELECT last_updated_utc, payload_hash FROM source_freshness WHERE market_address = ? AND fetcher = ?",
       )
-      .get(marketAddress, fetcher) as { last_updated_utc: string } | undefined;
+      .get(marketAddress, fetcher) as
+      | { last_updated_utc: string; payload_hash: string | null }
+      | undefined;
     const previous = row?.last_updated_utc ?? null;
-    const isNewer = previous === null || Date.parse(updatedUtc) > Date.parse(previous);
-    if (isNewer) {
+    const prevHash = row?.payload_hash ?? null;
+    const isNewer =
+      previous === null || Date.parse(updatedUtc) > Date.parse(previous);
+    const changed =
+      payloadHash !== undefined
+        ? prevHash === null || prevHash !== payloadHash
+        : isNewer;
+    if (isNewer || changed) {
       this.db
         .prepare(
-          `INSERT INTO source_freshness (market_address, fetcher, last_updated_utc, checked_at)
-           VALUES (?, ?, ?, ?)
+          `INSERT INTO source_freshness (market_address, fetcher, last_updated_utc, checked_at, payload_hash)
+           VALUES (?, ?, ?, ?, ?)
            ON CONFLICT(market_address, fetcher) DO UPDATE SET
-             last_updated_utc = excluded.last_updated_utc, checked_at = excluded.checked_at`,
+             last_updated_utc = excluded.last_updated_utc,
+             checked_at = excluded.checked_at,
+             payload_hash = COALESCE(excluded.payload_hash, source_freshness.payload_hash)`,
         )
-        .run(marketAddress, fetcher, updatedUtc, nowIso());
+        .run(marketAddress, fetcher, updatedUtc, nowIso(), payloadHash ?? null);
+    } else if (payloadHash !== undefined) {
+      // Still record the poll time + hash so unchanged responses stay tracked.
+      this.db
+        .prepare(
+          `UPDATE source_freshness SET checked_at = ?, payload_hash = ?
+           WHERE market_address = ? AND fetcher = ?`,
+        )
+        .run(nowIso(), payloadHash, marketAddress, fetcher);
     }
-    return { isNewer, previous };
+    return { isNewer, changed, previous };
   }
 
   /** Most recent update timestamp across fetchers for a market. */

@@ -234,7 +234,7 @@ describe("search freshness + rejected-URL memory", () => {
     expect(url).toContain(`after:${listed.slice(0, 10)}`);
   });
 
-  it("listedAt >48h -> time_range=week (never the stale month window)", async () => {
+  it("listedAt >48h -> still time_range=day first, anchored by after:YYYY-MM-DD", async () => {
     const db = new DelphiDb(":memory:");
     const calls: string[] = [];
     vi.stubGlobal(
@@ -244,9 +244,11 @@ describe("search freshness + rejected-URL memory", () => {
         return new Response(JSON.stringify(searxngHit), { status: 200 });
       }),
     );
-    await searchWeb("older vote tally", db, testCfg(), { listedAt: hrs(-96) });
+    const listed = hrs(-96);
+    await searchWeb("older vote tally", db, testCfg(), { listedAt: listed });
     const url = decodeURIComponent(calls[0]!);
-    expect(url).toContain("time_range=week");
+    expect(url).toContain("time_range=day");
+    expect(url).toContain(`after:${listed.slice(0, 10)}`);
     expect(url).not.toContain("time_range=month");
     expect(url).not.toContain("qdr:m");
   });

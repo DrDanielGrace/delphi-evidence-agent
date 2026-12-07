@@ -634,6 +634,18 @@ async function fetchDataSourceSnippet(
   return snippet;
 }
 
+/**
+ * SHA-256 fingerprint of an official-API result's content — identical
+ * payloads across polls must never re-enter the candidate pipeline.
+ */
+export function fingerprintOfficialResult(o: OfficialApiResult): string {
+  return createHash("sha256")
+    .update(
+      `${o.fetcher}|${o.sourceUrl}|${o.sourceUpdatedAtUtc ?? ""}|${o.summary}|${o.mathSummary ?? ""}`,
+    )
+    .digest("hex");
+}
+
 export async function gatherPrimaryContent(
   market: CompetitionMarket,
   plan: QueryPlan,
@@ -651,6 +663,8 @@ export async function gatherPrimaryContent(
     updatedAtByUrl?: Map<string, string>;
     /** Filled url -> fetched page text (checker source_supports_fact input). */
     urlTexts?: Map<string, string>;
+    /** Paid-search gate forwarded to searchWeb (top-20 EV / <=6h cutoff). */
+    allowPaidSearch?: boolean;
   } = {},
 ): Promise<string> {
   const parts: string[] = [];
@@ -693,6 +707,7 @@ export async function gatherPrimaryContent(
           gl: lp ? lp.gl : (native?.gl ?? undefined),
           listedAt: market.listedAt,
           mode: opts.mode,
+          allowPaidSearch: opts.allowPaidSearch,
         })),
       );
     } catch {
@@ -1090,6 +1105,12 @@ export interface ResearchCycleOpts {
   qualifyMode?: boolean;
   /** Research workers run in parallel (shared provider rate limiters). */
   concurrency?: number;
+  /**
+   * Paid-search gate (Serper/Tavily/Grounding credits). Default: only
+   * sniper passes or <=6h urgent-cutoff markets may spend; the scheduler
+   * also enables it for the top-20 highest-EV markets.
+   */
+  allowPaidSearch?: boolean;
 }
 
 export async function runResearchCycle(
@@ -1205,6 +1226,9 @@ export async function runResearchCycle(
 
       // 1. Official APIs — strongest, cheapest evidence first.
       let officialFetchedAt = Date.now();
+      const allowPaidSearch =
+        opts.allowPaidSearch ??
+        (opts.sniper === true || ranking.isUrgentCutoff === true);
       const official = await fetchOfficialEvidence(market, deps.cfg.artifactsDir, {
         db: deps.db,
         cfg: deps.cfg,
@@ -1222,19 +1246,33 @@ export async function runResearchCycle(
         );
       }
       // Track source freshness — a newer timestamp feeds the +150 ranking
-      // boost next cycle.
+      // boost next cycle. The payload fingerprint also detects an
+      // UNCHANGED API body: identical responses are filtered out below so
+      // they never reach the extractor or burn an LLM call again.
+      const changedFetchers = new Set<string>();
       for (const o of official) {
         const updated = o.sourceUpdatedAtUtc ?? o.retrievedAtUtc;
         if (updated) {
-          const f = deps.db.touchSourceFreshness(market.address, o.fetcher, updated);
+          const f = deps.db.touchSourceFreshness(
+            market.address,
+            o.fetcher,
+            updated,
+            fingerprintOfficialResult(o),
+          );
+          if (f.changed) changedFetchers.add(o.fetcher);
           if (f.isNewer && f.previous !== null) {
-            foundNewEvidence = true;
             note(
               `[${market.address}] source freshened: ${o.fetcher} ${f.previous} -> ${updated}`,
             );
           }
         }
       }
+      // Unchanged official payloads are dropped before they can generate a
+      // duplicate candidate — a routine noon re-poll of the same numbers
+      // is not new evidence.
+      const freshOfficial = official.filter((o) =>
+        changedFetchers.has(o.fetcher),
+      );
       // Estimated-direction lock: a verified official-API reading vs the
       // market threshold fixes the side even before our first submit —
       // settlement netting makes hedged opposite-direction notes a loss.
@@ -1302,11 +1340,18 @@ export async function runResearchCycle(
       const primaryContent = await gatherPrimaryContent(
         market,
         plan,
-        official,
+        freshOfficial,
         deps,
         lp,
         native,
-        { mode: quotaMode, preEvent, urlHashes, updatedAtByUrl, urlTexts },
+        {
+          mode: quotaMode,
+          preEvent,
+          urlHashes,
+          updatedAtByUrl,
+          urlTexts,
+          allowPaidSearch,
+        },
       );
 
       // 5. Extract + novelty pre-filter (reader chain). Never burn an LLM
@@ -1380,10 +1425,10 @@ export async function runResearchCycle(
       // Official-API computation candidate: always first when a fetcher
       // produced data — it out-scores web-sourced candidates (the dry-run's
       // dual-gate 8+ samples all came from this path).
-      if (official.length) {
+      if (freshOfficial.length) {
         const best =
-          official.find((o) => o.csvPath && !o.contextOnly) ??
-          official.find((o) => !o.contextOnly);
+          freshOfficial.find((o) => o.csvPath && !o.contextOnly) ??
+          freshOfficial.find((o) => !o.contextOnly);
         if (best && !candidates.some((c) => c.sourceUrl === best.sourceUrl)) {
           const inferred = inferDirection(market, best);
           candidates.unshift({
@@ -1460,7 +1505,7 @@ export async function runResearchCycle(
         });
       const pri = (c: EvidenceCandidate) =>
         (c.mathSummary ? 2 : 0) +
-        (official.some((o) => o.sourceUrl === c.sourceUrl) ? 1 : 0);
+        (freshOfficial.some((o) => o.sourceUrl === c.sourceUrl) ? 1 : 0);
       candidates.sort((a, b) => {
         const d = oddsOpp(b) - oddsOpp(a);
         return d !== 0 ? d : pri(b) - pri(a);
@@ -1470,7 +1515,7 @@ export async function runResearchCycle(
       for (const candidate of candidates.slice(0, MAX_CANDIDATES_PER_MARKET)) {
         // Strict source-URL match only — Source A's CSV/summary must never
         // attach to a candidate citing Source B's URL.
-        const matchedOfficial = official.find(
+        const matchedOfficial = freshOfficial.find(
           (o) => candidate.sourceUrl === o.sourceUrl,
         );
         const csvPath = matchedOfficial?.csvPath;
@@ -1577,8 +1622,6 @@ export async function runResearchCycle(
         // Candidate survived all deterministic gates — it moves forward to
         // the note writer / 6-check fact-checks, so this cycle found
         // actionable (possibly new) evidence.
-        foundNewEvidence = true;
-
         // SOURCE EXCERPT — the exact fetched body behind the cited URL is
         // what the checker's source_supports_fact must verify against. A
         // candidate whose source we cannot read can never be checked, so
@@ -1864,6 +1907,7 @@ export async function runResearchCycle(
           );
           continue;
         }
+        foundNewEvidence = true; // a candidate PASSED runFactChecks
         deps.db.setState("last_qualifying_at", new Date().toISOString());
 
         out.samples.push({

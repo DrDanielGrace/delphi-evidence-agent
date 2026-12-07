@@ -15,7 +15,6 @@ export const SEARCH_CACHE_TTL_MS = 20 * 60 * 1000;
 /** Fetched page bodies: 60 min (watcher changes force a refetch anyway). */
 const URL_CACHE_TTL_MS = 60 * 60 * 1000;
 /** A market listed this recently gets a "past day" freshness window. */
-const FRESH_LISTING_WINDOW_MS = 48 * 60 * 60 * 1000;
 
 export interface SearchResult {
   title: string;
@@ -432,6 +431,7 @@ async function serperSearch(
 async function tavilySearch(
   query: string,
   apiKey: string,
+  opts: { days?: number } = {},
 ): Promise<SearchResult[]> {
   const res = await fetch("https://api.tavily.com/search", {
     method: "POST",
@@ -441,6 +441,7 @@ async function tavilySearch(
       query,
       max_results: 5,
       search_depth: "basic",
+      days: opts.days ?? 1,
     }),
     signal: AbortSignal.timeout(20_000),
   });
@@ -612,6 +613,48 @@ export function buildDeterministicQueryPlan(
 }
 
 /**
+ * Search-window fallback anchored to the market's own listing date. Past-24h
+ * is always the default; when that comes back empty on a market older than
+ * 24h, the wider window starts exactly at `listedAt` (`after:YYYY-MM-DD` for
+ * SearXNG, `cdr:1,cd_min:MM/DD/YYYY` for Serper, `days:N` for Tavily) — it
+ * NEVER opens a flat week/month window that could surface pre-listing
+ * content.
+ */
+export function computeListedAtFallbackWindow(
+  listedAt?: string,
+  nowMs = Date.now(),
+): {
+  afterDate?: string;
+  days: number;
+  serperTbs: string;
+  hasWiderWindow: boolean;
+} {
+  const listedMs = Date.parse(listedAt ?? "");
+  if (!Number.isFinite(listedMs) || listedMs >= nowMs) {
+    return {
+      afterDate: undefined,
+      days: 1,
+      serperTbs: "qdr:d",
+      hasWiderWindow: false,
+    };
+  }
+  const d = new Date(listedMs);
+  const afterDate = d.toISOString().slice(0, 10);
+  const days = Math.max(1, Math.ceil((nowMs - listedMs) / 86_400_000));
+  const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(d.getUTCDate()).padStart(2, "0");
+  const yyyy = d.getUTCFullYear();
+  const serperTbs =
+    days <= 1 ? "qdr:d" : `cdr:1,cd_min:${mm}/${dd}/${yyyy}`;
+  return {
+    afterDate,
+    days,
+    serperTbs,
+    hasWiderWindow: nowMs - listedMs > 24 * 3600_000,
+  };
+}
+
+/**
  * Retry-rewording for a failed/empty SearXNG query: strips `after:` date
  * operators, quotes, boolean operators and excess punctuation, keeping the
  * top 6–8 core terms. `site:` survives only when other words remain — a
@@ -655,10 +698,12 @@ export async function searchWeb(
      */
     allowPaidSearch?: boolean;
     /**
-     * Market listing time — drives freshness windows: <=48h-old markets get
-     * day-range results, older markets get week-range (never stale month+),
-     * and SearXNG queries get an `after:YYYY-MM-DD` operator so post-listing
-     * content ranks first.
+     * Market listing time — drives freshness windows: past-24h is the
+     * default on every market, and SearXNG queries get an
+     * `after:YYYY-MM-DD` operator anchored to `listedAt` so post-listing
+     * content ranks first. When past-24h comes back empty on a market
+     * older than 24h, the fallback widens strictly `since listedAt` —
+     * never a flat week crossing before market open.
      */
     listedAt?: string;
   } = {},
@@ -672,26 +717,24 @@ export async function searchWeb(
   // Grounding — background sweeps are free-provider only.
   const allowPaidSearch = opts.allowPaidSearch ?? mode === "sniper";
 
-  // Freshness window from the market's own listing date: <=48h -> day,
-  // else week — the stale month-wide window is never used.
-  const listedMs = Date.parse(opts.listedAt ?? "");
-  const fresh =
-    Number.isFinite(listedMs) && Date.now() - listedMs <= FRESH_LISTING_WINDOW_MS;
-  const timeRange: "day" | "week" | undefined = Number.isFinite(listedMs)
-    ? fresh
-      ? "day"
-      : "week"
-    : undefined;
-  // Serper tbs mirrors the same window unless the caller forced one.
-  const tbs = opts.tbs ?? (fresh ? "qdr:d" : timeRange ? "qdr:w" : undefined);
+  // Freshness window: past-24h on ALL markets (listedAt fallback widens
+  // `since listedAt` only when past-24h returns nothing on an older market).
+  const fallback = computeListedAtFallbackWindow(opts.listedAt);
   // SearXNG "after:" operator biases results to post-listing content.
   const searchQuery =
-    Number.isFinite(listedMs) && !/\bafter:/i.test(query)
-      ? `${query} after:${new Date(listedMs).toISOString().slice(0, 10)}`
+    fallback.afterDate && !/\bafter:/i.test(query)
+      ? `${query} after:${fallback.afterDate}`
       : query;
+  // Reworded retries strip `after:` — re-anchor them to the listing date.
+  const afterToken = /\bafter:(\S+)/i.exec(searchQuery)?.[1];
+  const rewordKeepAfter = (q: string): string => {
+    const rq = rewordQueryForRetry(q);
+    return rq && afterToken && !/\bafter:/i.test(rq)
+      ? `${rq} after:${afterToken}`
+      : rq;
+  };
 
   let results: SearchResult[] = [];
-  let searxngFailed = false;
 
   // 1. FREE FIRST — self-hosted SearXNG. Every attempt is logged to
   //    api_usage (ok:<n> / empty / err:<reason>) so SearXNG reliability is
@@ -726,14 +769,25 @@ export async function searchWeb(
         db.recordApiUsage("searxng", { meta: `${tag}err:${reason}` });
       }
     };
-    await runSearxng(searchQuery, timeRange, "");
+    // Stage 1 — past-24h on every market.
+    await runSearxng(searchQuery, "day", "");
     if (results.length === 0) {
-      const retryQ = rewordQueryForRetry(query);
-      if (retryQ && retryQ !== query) {
-        await runSearxng(retryQ, undefined, "retry_");
+      const retryQ = rewordKeepAfter(searchQuery);
+      if (retryQ && retryQ !== searchQuery) {
+        await runSearxng(retryQ, "day", "retry_");
       }
     }
-    searxngFailed = results.length === 0;
+    // Stage 2 — `since market.listedAt` fallback (older markets only).
+    // The `after:` operator keeps it strictly post-listing; no time_range.
+    if (results.length === 0 && fallback.hasWiderWindow) {
+      await runSearxng(searchQuery, undefined, "listed_");
+      if (results.length === 0) {
+        const retryQ = rewordKeepAfter(searchQuery);
+        if (retryQ && retryQ !== searchQuery) {
+          await runSearxng(retryQ, undefined, "listed_retry_");
+        }
+      }
+    }
   }
 
   // 1b. SubQ web_search_preview — primary mode only, after SearXNG fails,
@@ -746,12 +800,11 @@ export async function searchWeb(
     }
   }
 
-  // 2. Serper — when SearXNG errored or returned zero usable URLs.
-  //    Atomic quota reserve BEFORE the HTTP call: no check-then-call race.
-  //    A SearXNG outage unlocks Serper even on background sweeps (the
-  //    atomic daily quota still protects the cap).
-  const allowSerper = allowPaidSearch || searxngFailed;
-  if (results.length === 0 && cfg.serperApiKey && allowSerper) {
+  // STRICT credit guard: Serper/Tavily/Grounding run ONLY when the caller
+  // explicitly allows paid search (top-20 EV / <=6h cutoff / sniper) AND the
+  // free providers returned nothing — a SearXNG outage no longer unlocks
+  // paid credits on background sweeps.
+  if (results.length === 0 && cfg.serperApiKey && allowPaidSearch) {
     const res = db.tryReserveQuota("serper", {
       mode,
       meta: query.slice(0, 120),
@@ -761,10 +814,32 @@ export async function searchWeb(
         results = await serperSearch(query, cfg.serperApiKey, {
           hl: opts.hl,
           gl: opts.gl,
-          tbs,
+          tbs: opts.tbs ?? "qdr:d",
         });
       } catch {
         results = [];
+      }
+      // Past-24h empty on an older market -> widen `since listedAt` once.
+      if (
+        results.length === 0 &&
+        !opts.tbs &&
+        fallback.hasWiderWindow
+      ) {
+        const res2 = db.tryReserveQuota("serper", {
+          mode,
+          meta: `${query.slice(0, 100)} [listedAt-fallback]`,
+        });
+        if (res2.allowed) {
+          try {
+            results = await serperSearch(query, cfg.serperApiKey, {
+              hl: opts.hl,
+              gl: opts.gl,
+              tbs: fallback.serperTbs,
+            });
+          } catch {
+            results = [];
+          }
+        }
       }
     }
   }
@@ -777,9 +852,24 @@ export async function searchWeb(
     });
     if (res.allowed) {
       try {
-        results = await tavilySearch(query, cfg.tavilyApiKey);
+        results = await tavilySearch(query, cfg.tavilyApiKey, { days: 1 });
       } catch {
         results = [];
+      }
+      if (results.length === 0 && fallback.hasWiderWindow) {
+        const res2 = db.tryReserveQuota("tavily", {
+          mode,
+          meta: `${query.slice(0, 100)} [listedAt-fallback]`,
+        });
+        if (res2.allowed) {
+          try {
+            results = await tavilySearch(query, cfg.tavilyApiKey, {
+              days: fallback.days,
+            });
+          } catch {
+            results = [];
+          }
+        }
       }
     }
   }

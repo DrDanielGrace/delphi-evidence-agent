@@ -1383,13 +1383,15 @@ function buildConsolidatedCheckPrompt(
 }
 
 // ---------------------------------------------------------------------------
-// Freshness gate — English mainstream news, GitHub/software releases, and
-// sports/chess scores older than 12h are always zero-value trash (a
-// competitor already submitted them). Local-language primary sources and
-// brand-new markets (<2h listed, 0 submissions) are exempt.
+// Freshness gate — English news/press, GitHub/software releases, and
+// sports/chess scores decay in 12h (a competitor already submitted them).
+// Official primary docs (.gov/parliament/court/stats) and local-language
+// primary docs stay valuable for 24h. Brand-new markets (<2h listed, 0
+// submissions) are exempt.
 // ---------------------------------------------------------------------------
 
-const FRESHNESS_MAX_AGE_MS = 12 * 3600 * 1000;
+export const FRESHNESS_NEWS_MAX_AGE_MS = 12 * 3600 * 1000;
+export const FRESHNESS_PRIMARY_MAX_AGE_MS = 24 * 3600 * 1000;
 const NEW_MARKET_WINDOW_MS = 2 * 3600 * 1000;
 
 const GITHUB_HOST = /(^|\.)github\.com$/i;
@@ -1409,8 +1411,10 @@ export function failsFreshnessGate(
     ...(Number.isFinite(updMs) ? [updMs] : []),
   );
   if (!Number.isFinite(factMs)) return false;
-  // Future-dated fixtures are not stale — only positive age fails.
-  if (nowMs - factMs <= FRESHNESS_MAX_AGE_MS) return false;
+  const ageMs = nowMs - factMs;
+  // Future-dated fixtures are not stale — only positive age fails. Inside
+  // 12h every source type is still fresh.
+  if (ageMs <= FRESHNESS_NEWS_MAX_AGE_MS) return false;
 
   // Brand-new market (<2h listed) with zero submissions: even an "old"
   // page is the first submission — let the novelty gates judge it.
@@ -1423,10 +1427,8 @@ export function failsFreshnessGate(
     return false;
   }
 
-  // Local-language primary sources are exempt — niche-language official
-  // pages stay valuable long after English coverage moves on.
   const lang = (candidate.sourceLanguage ?? "en").toLowerCase();
-  if (lang !== "en" && lang !== "") return false;
+  const isLocalLang = lang !== "en" && lang !== "";
 
   let host = "";
   try {
@@ -1444,15 +1446,17 @@ export function failsFreshnessGate(
     /github|release|tag|version|changelog/.test(sType) ||
     sType === "github_api";
   const isSportsChess = SPORTS_CHESS_RE.test(blob) || /chess|sports?/.test(sType);
-  // English: ANY non-official source (news, press, blog, aggregator) goes
-  // stale in 12h — only .gov/parliament/court/stats/organizer domains stay
-  // exempt (unless GitHub/release/sports above).
-  const isNonOfficialSource = !isOfficialPrimaryDomain(
-    candidate.sourceUrl,
-    market,
-  );
+  const isOfficial = isOfficialPrimaryDomain(candidate.sourceUrl, market);
+  // English (or untagged) non-official news/press/blog decays in 12h.
+  const isNonOfficialEnglish = !isLocalLang && !isOfficial;
+  if (isGithub || isSportsChess || isNonOfficialEnglish) return true;
 
-  return isGithub || isSportsChess || isNonOfficialSource;
+  // Official .gov/parliament/court/stats docs and local-language primary
+  // sources stay valuable for 24h.
+  if (isOfficial || isLocalLang) {
+    return ageMs > FRESHNESS_PRIMARY_MAX_AGE_MS;
+  }
+  return true;
 }
 
 // ---------------------------------------------------------------------------

@@ -397,14 +397,21 @@ describe("failsFreshnessGate — 12h mainstream/GitHub/sports window", () => {
     ).toBe(false);
   });
 
-  it("allows local-language primary sources regardless of age", () => {
+  it("allows local-language primary sources up to 24h, not beyond", () => {
     expect(
       failsFreshnessGate(makeMarket(), {
-        dateUtc: hrs(-30),
+        dateUtc: hrs(-18),
         sourceUrl: "https://main.knesset.gov.il/votes/x",
         sourceLanguage: "he",
       }),
     ).toBe(false);
+    expect(
+      failsFreshnessGate(makeMarket(), {
+        dateUtc: hrs(-26),
+        sourceUrl: "https://main.knesset.gov.il/votes/x",
+        sourceLanguage: "he",
+      }),
+    ).toBe(true);
   });
 
   it("does not fail future-dated fixture timestamps", () => {
@@ -849,5 +856,285 @@ describe("self-reporting", () => {
     expect(vg.total).toBe(1);
     expect(vg.earnedUsd).toBeCloseTo(11.2, 2);
     db.close();
+  });
+});
+
+// ===========================================================================
+// TUNING FIX — 24h search windows, strict credit guard, 25-min no-new
+// cooldown, unchanged-API fingerprint skip
+// ===========================================================================
+import {
+  isOnNoNewCooldown,
+  NO_NEW_EVIDENCE_COOLDOWN_MS,
+} from "../src/scheduler.js";
+import { fingerprintOfficialResult } from "../src/pipeline/researcher.js";
+
+const webCfg = (overrides: Record<string, unknown> = {}) =>
+  ({
+    searxngUrl: "http://sx.test/",
+    serperApiKey: "sk",
+    tavilyApiKey: "tk",
+    ...overrides,
+  }) as never;
+
+const realSearch = () =>
+  vi.importActual<typeof import("../src/sources/search.js")>(
+    "../src/sources/search.js",
+  );
+
+describe("past-24h search window + listedAt fallback", () => {
+  const sxHit = {
+    results: [{ title: "t", url: "https://x.example/a", content: "s" }],
+  };
+  const sxEmpty = { results: [] };
+
+  it("past-24h is the default even on a 5-day-old market", async () => {
+    const real = await realSearch();
+    const db = new DelphiDb(":memory:");
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: unknown) => {
+        calls.push(String(input));
+        return new Response(JSON.stringify(sxHit), { status: 200 });
+      }),
+    );
+    const listed = hrs(-120);
+    await real.searchWeb("vote tally", db, webCfg(), { listedAt: listed });
+    const u = decodeURIComponent(calls[0]!);
+    expect(u).toContain("time_range=day");
+    expect(u).toContain(`after:${listed.slice(0, 10)}`);
+    db.close();
+  });
+
+  it("empty past-24h on an older market widens strictly since listedAt", async () => {
+    const real = await realSearch();
+    const db = new DelphiDb(":memory:");
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: unknown) => {
+        calls.push(String(input));
+        return new Response(JSON.stringify(sxEmpty), { status: 200 });
+      }),
+    );
+    const listed = hrs(-96);
+    await real.searchWeb("vote tally", db, webCfg(), { listedAt: listed });
+    const urls = calls.map(decodeURIComponent);
+    // Stage-1 queries are all time_range=day.
+    expect(urls[0]).toContain("time_range=day");
+    // Stage-2 since-listedAt queries keep after:YYYY-MM-DD and drop the
+    // time_range clamp — never a flat week crossing before market open.
+    const stage2 = urls.filter(
+      (u) => u.includes("after:") && !u.includes("time_range="),
+    );
+    expect(stage2.length).toBeGreaterThanOrEqual(1);
+    expect(stage2[0]).toContain(`after:${listed.slice(0, 10)}`);
+    expect(
+      urls.every(
+        (u) => !u.includes("time_range=week") && !u.includes("time_range=month"),
+      ),
+    ).toBe(true);
+    db.close();
+  });
+
+  it("computeListedAtFallbackWindow anchors the wider window to listedAt", async () => {
+    const real = await realSearch();
+    const now = Date.parse("2026-12-09T12:00:00Z");
+    const w = real.computeListedAtFallbackWindow("2026-12-04T08:00:00Z", now);
+    expect(w.afterDate).toBe("2026-12-04");
+    expect(w.days).toBe(6);
+    expect(w.serperTbs).toBe("cdr:1,cd_min:12/04/2026");
+    expect(w.hasWiderWindow).toBe(true);
+    const sameDay = real.computeListedAtFallbackWindow(
+      "2026-12-09T11:00:00Z",
+      now,
+    );
+    expect(sameDay.serperTbs).toBe("qdr:d");
+    expect(sameDay.hasWiderWindow).toBe(false);
+    expect(
+      real.computeListedAtFallbackWindow(undefined, now).afterDate,
+    ).toBeUndefined();
+    expect(
+      real.computeListedAtFallbackWindow("not-a-date", now).days,
+    ).toBe(1);
+  });
+
+  it("paid Serper/Tavily retries widen strictly to listedAt", async () => {
+    const real = await realSearch();
+    const db = new DelphiDb(":memory:");
+    const reqs: { url: string; body: string }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: unknown, init?: { body?: string }) => {
+        const u = String(input);
+        reqs.push({ url: u, body: String(init?.body ?? "") });
+        if (u.includes("serper"))
+          return new Response(JSON.stringify({ organic: [] }), { status: 200 });
+        if (u.includes("tavily"))
+          return new Response(JSON.stringify({ results: [] }), { status: 200 });
+        return new Response(JSON.stringify(sxEmpty), { status: 200 });
+      }),
+    );
+    const listed = hrs(-100);
+    await real.searchWeb("vote tally", db, webCfg(), {
+      listedAt: listed,
+      allowPaidSearch: true,
+    });
+    const serper = reqs.filter((r) => r.url.includes("serper"));
+    expect(serper.length).toBe(2);
+    expect(serper[0]!.body).toContain("qdr:d");
+    expect(serper[1]!.body).toContain("cdr:1,cd_min:");
+    expect(serper[1]!.body).not.toContain("qdr:w");
+    const tavily = reqs.filter((r) => r.url.includes("tavily"));
+    expect(tavily.length).toBe(2);
+    expect(JSON.parse(tavily[0]!.body).days).toBe(1);
+    expect(JSON.parse(tavily[1]!.body).days).toBeGreaterThan(1);
+    db.close();
+  });
+});
+
+describe("strict paid-search credit guard", () => {
+  it("allowPaidSearch:false spends ZERO Serper/Tavily even when SearXNG is empty", async () => {
+    const real = await realSearch();
+    const db = new DelphiDb(":memory:");
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: unknown) => {
+        const u = String(input);
+        urls.push(u);
+        if (u.includes("serper"))
+          return new Response(JSON.stringify({ organic: [] }), { status: 200 });
+        if (u.includes("tavily"))
+          return new Response(JSON.stringify({ results: [] }), { status: 200 });
+        return new Response(JSON.stringify({ results: [] }), { status: 200 });
+      }),
+    );
+    await real.searchWeb("q background", db, webCfg(), {
+      listedAt: hrs(-96),
+      allowPaidSearch: false,
+    });
+    expect(urls.some((u) => u.includes("serper"))).toBe(false);
+    expect(urls.some((u) => u.includes("tavily"))).toBe(false);
+    // Same empty-SearXNG run with paid allowed (top-20 EV / <=6h cutoff)
+    // DOES fall back to Serper/Tavily.
+    urls.length = 0;
+    await real.searchWeb("q sniper", db, webCfg(), {
+      listedAt: hrs(-96),
+      allowPaidSearch: true,
+    });
+    expect(urls.some((u) => u.includes("serper"))).toBe(true);
+    db.close();
+  });
+});
+
+describe("25-minute no-new-evidence cooldown", () => {
+  const addr = "0x" + "c".repeat(40);
+  it("10min-old last_no_new_at is on cooldown; 26min re-enters", () => {
+    const recent = new Date(Date.now() - 10 * 60e3).toISOString();
+    const old = new Date(Date.now() - 26 * 60e3).toISOString();
+    expect(
+      isOnNoNewCooldown({ lastNoNewAt: () => recent }, addr),
+    ).toBe(true);
+    expect(
+      isOnNoNewCooldown({ lastNoNewAt: () => old }, addr),
+    ).toBe(false);
+    expect(isOnNoNewCooldown({ lastNoNewAt: () => null }, addr)).toBe(false);
+    expect(NO_NEW_EVIDENCE_COOLDOWN_MS).toBe(25 * 60 * 1000);
+  });
+
+  it("selectNextSweepBatch drops cooled markets and re-includes expired ones", () => {
+    const now = Date.now();
+    const recent = new Date(now - 10 * 60e3).toISOString();
+    const coldAddr = "0x" + "d".repeat(40);
+    const hotAddr = "0x" + "e".repeat(40);
+    const ranked = [
+      { market: { address: coldAddr }, ranking: { score: 999 } },
+      { market: { address: hotAddr }, ranking: { score: 1 } },
+    ];
+    const db = {
+      lastResearchedAt: () => null as string | null,
+      totalSubmissionsOnMarket: () => 0,
+      lastNoNewAt: (a: string) => (a === coldAddr ? recent : null),
+    };
+    const batch = selectNextSweepBatch(ranked as never, db as never, 20, now);
+    expect(batch.map((b) => b.market.address)).toEqual([hotAddr]);
+    // 26 minutes later the cooled market is back in rotation.
+    const later = now + 26 * 60e3;
+    const batch2 = selectNextSweepBatch(
+      ranked as never,
+      {
+        ...db,
+        lastNoNewAt: (a: string) =>
+          a === coldAddr
+            ? new Date(now - 1 * 60e3).toISOString()
+            : null,
+      } as never,
+      20,
+      later,
+    );
+    expect(batch2.map((b) => b.market.address)).toContain(coldAddr);
+  });
+});
+
+describe("unchanged-API payload fingerprint skip", () => {
+  it("identical payload -> changed:false; modified -> changed:true", () => {
+    const db = new DelphiDb(":memory:");
+    const m = "0x" + "f".repeat(40);
+    const fetcher = "official-api-nodejs";
+    const t = hrs(-1);
+    const mk = (summary: string) =>
+      ({
+        fetcher,
+        sourceUrl: "https://nodejs.org/dist/index.json",
+        sourceUpdatedAtUtc: t,
+        summary,
+        mathSummary: "",
+      }) as never;
+    const first = db.touchSourceFreshness(m, fetcher, t, fingerprintOfficialResult(mk("node v25.2.1")));
+    expect(first.changed).toBe(true);
+    const second = db.touchSourceFreshness(m, fetcher, t, fingerprintOfficialResult(mk("node v25.2.1")));
+    expect(second.changed).toBe(false);
+    const third = db.touchSourceFreshness(m, fetcher, t, fingerprintOfficialResult(mk("node v25.3.0")));
+    expect(third.changed).toBe(true);
+    db.close();
+  });
+});
+
+describe("24h freshness for official & local-language primary docs", () => {
+  it("18h official/local pass, 26h fail, 15h English news still fails", () => {
+    // 18h-old official .gov doc (English) -> PASS (24h window).
+    expect(
+      failsFreshnessGate(makeMarket(), {
+        dateUtc: hrs(-18),
+        sourceUrl: "https://www.bundestag.de/dokument/x",
+        sourceLanguage: "en",
+      }),
+    ).toBe(false);
+    // 26h-old official doc -> FAIL.
+    expect(
+      failsFreshnessGate(makeMarket(), {
+        dateUtc: hrs(-26),
+        sourceUrl: "https://www.bundestag.de/dokument/x",
+        sourceLanguage: "en",
+      }),
+    ).toBe(true);
+    // 18h local-language official -> PASS.
+    expect(
+      failsFreshnessGate(makeMarket(), {
+        dateUtc: hrs(-18),
+        sourceUrl: "https://main.knesset.gov.il/votes/x",
+        sourceLanguage: "he",
+      }),
+    ).toBe(false);
+    // 15h English mainstream news -> FAIL (12h cap).
+    expect(
+      failsFreshnessGate(makeMarket(), {
+        dateUtc: hrs(-15),
+        sourceUrl: "https://www.reuters.com/world/x",
+        sourceLanguage: "en",
+      }),
+    ).toBe(true);
   });
 });

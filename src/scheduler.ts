@@ -580,6 +580,20 @@ async function handleTerminalSubmission(
  * gets researched within 2–3 sweeps: never-researched markets first
  * (score DESC), then least-recently-researched (oldest first, score DESC).
  */
+/** A sweep with no passing evidence backs the market off for 25 minutes. */
+export const NO_NEW_EVIDENCE_COOLDOWN_MS = 25 * 60 * 1000;
+
+export function isOnNoNewCooldown(
+  db: { lastNoNewAt?(address: string): string | null },
+  address: string,
+  nowMs = Date.now(),
+): boolean {
+  const t = db.lastNoNewAt?.(address) ?? null;
+  if (!t) return false;
+  const ms = Date.parse(t);
+  return Number.isFinite(ms) && nowMs - ms < NO_NEW_EVIDENCE_COOLDOWN_MS;
+}
+
 export function selectNextSweepBatch<
   T extends {
     market: Pick<CompetitionMarket, "address">;
@@ -587,10 +601,14 @@ export function selectNextSweepBatch<
   },
 >(
   ranked: T[],
-  db: Pick<DelphiDb, "lastResearchedAt" | "totalSubmissionsOnMarket">,
+  db: Pick<DelphiDb, "lastResearchedAt" | "totalSubmissionsOnMarket"> & {
+    lastNoNewAt?(address: string): string | null;
+  },
   batchSize = 20,
+  nowMs = Date.now(),
 ): T[] {
   return [...ranked]
+    .filter((r) => !isOnNoNewCooldown(db, r.market.address, nowMs))
     .sort((a, b) => {
       // Final-6h pre-cutoff snipers FIRST — a market about to close outranks
       // every other kind of opportunity.
@@ -894,6 +912,12 @@ export function startScheduler(deps: SchedulerDeps): () => void {
   const queuedAddrs = new Set<string>();
   const inFlightMarkets = new Set<string>();
 
+  const isTop20Ev = (addr: string): boolean => {
+    const top20 = new Set(
+      latestRanked.map((x) => x.market.address).slice(0, 20),
+    );
+    return top20.has(addr);
+  };
   const enqueue = (
     r: { market: CompetitionMarket; ranking?: MarketRanking },
     priority: number,
@@ -901,6 +925,9 @@ export function startScheduler(deps: SchedulerDeps): () => void {
   ): void => {
     const addr = r.market.address;
     if (inFlightMarkets.has(addr) || queuedAddrs.has(addr)) return;
+    // Periodic sweeps respect the 25-min no-new-evidence cooldown; live
+    // source_change / new_market_30m triggers always bypass it.
+    if (reason === "periodic" && isOnNoNewCooldown(deps.db, addr)) return;
     queuedAddrs.add(addr);
     workQueue.push({ market: r.market, ranking: r.ranking, priority, reason });
     workQueue.sort((a, b) => b.priority - a.priority);
@@ -934,6 +961,10 @@ export function startScheduler(deps: SchedulerDeps): () => void {
               deps,
               {
                 sniper: item.priority >= 100,
+                allowPaidSearch:
+                  item.priority >= 100 ||
+                  item.ranking?.isUrgentCutoff === true ||
+                  isTop20Ev(item.market.address),
                 concurrency: 1,
                 qualifyMode:
                   deps.db.getState("qualify_mode_active") === "1",
@@ -1085,6 +1116,11 @@ export function startScheduler(deps: SchedulerDeps): () => void {
                 defaultHostGuard,
               ).catch(() => false);
               if (handled) continue;
+              // Pure page churn (no real tag/release event) on a cooled-down
+              // market must not re-hammer research outside the burst window.
+              if (!t.inBurst && isOnNoNewCooldown(deps.db, t.marketAddress)) {
+                continue;
+              }
             }
             enqueue(r, t.inBurst ? 100 : 50, "source_change");
           }
