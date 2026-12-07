@@ -39,11 +39,6 @@ export function matchGithub(m: CompetitionMarket): { owner: string; repo: string
   return p ? { owner: p.owner, repo: p.repo } : null;
 }
 
-export function matchWeather(m: CompetitionMarket): null {
-  // weather-metar / open-meteo ensemble markets are banned (synthetic
-  // projections earned $0) — no fetcher, never proposed again.
-  return null;
-}
 
 export function matchOfficialStats(m: CompetitionMarket): OfficialStatsParams | null {
   return matchOfficialStatsRecipe(m);
@@ -77,6 +72,7 @@ async function fetchSwpc(
   m: CompetitionMarket,
   _p: Record<string, never>,
   dir: string,
+  deps?: RecipeDeps,
 ): Promise<OfficialApiResult[]> {
   const obs = await getJson<
     { time_tag?: string; kp_index?: number | null; estimated_kp?: number | null }[]
@@ -116,6 +112,35 @@ async function fetchSwpc(
     rows,
   );
 
+  // Event-delta persistence — an unchanged Kp snapshot must never emit a
+  // submittable candidate; only a real new event clears contextOnly.
+  const deltaKey = `feed_delta_${m.address}_noaa-swpc-geomag`;
+  const prev = (() => {
+    try {
+      return JSON.parse(deps?.db?.getState(deltaKey) ?? "null") as {
+        maxKp?: number;
+        alertCount?: number;
+      } | null;
+    } catch {
+      return null;
+    }
+  })();
+  const stormAlerts = (alerts ?? []).filter((a) => {
+    const s = JSON.stringify(a);
+    return /geomagnetic|storm|g[1-5]|kp/i.test(s);
+  });
+  const swpcMaterialDelta =
+    reached &&
+    (prev === null ||
+      prev.maxKp === undefined ||
+      (prev.maxKp < threshold && maxKp >= threshold) ||
+      maxKp - (prev.maxKp ?? 0) >= 0.5 ||
+      stormAlerts.length > (prev.alertCount ?? 0));
+  deps?.db?.setState(
+    deltaKey,
+    JSON.stringify({ maxKp, alertCount: stormAlerts.length }),
+  );
+
   return [
     {
       fetcher: "noaa-swpc-geomag",
@@ -133,7 +158,11 @@ async function fetchSwpc(
       mathSummary: `max observed Kp = ${maxKp} vs threshold ${threshold} (${rows.length} obs since listing)`,
       // Below threshold this is research context, not a submittable fact —
       // a guaranteed-rejected forecast-style candidate is never created.
-      contextOnly: reached ? undefined : true,
+      // Event-delta-only: routine snapshots stay contextOnly even above
+      // threshold — only a NEW material event (first reach, Kp jump >=0.5,
+      // or a new official storm alert) is submittable.
+      contextOnly: reached && swpcMaterialDelta ? undefined : true,
+      materialDelta: reached && swpcMaterialDelta ? true : undefined,
     },
   ];
 }
@@ -154,7 +183,20 @@ async function fetchWikipedia(
   m: CompetitionMarket,
   _p: Record<string, never>,
   dir: string,
+  deps?: RecipeDeps,
 ): Promise<OfficialApiResult[]> {
+  // Final-6h pre-cutoff sniper ONLY — Wikipedia siteinfo extrapolations earn
+  // $0 as routine snapshots, so the fetcher sleeps outside the kill window
+  // or when the market already carries a submission.
+  const hoursToCutoff =
+    (Date.parse(m.evidenceCutoffAt) - Date.now()) / 3600e3;
+  const marketSubs = deps?.db?.totalSubmissionsOnMarket?.(m.address) ?? 0;
+  if (
+    !(hoursToCutoff > 0 && hoursToCutoff <= 6) ||
+    marketSubs > 0
+  ) {
+    return [];
+  }
   const stats = await getJson<{ query: { statistics: { articles: number; pages: number; edits: number } } }>(
     "https://en.wikipedia.org/w/api.php?action=query&meta=siteinfo&siprop=statistics&format=json",
   );
@@ -386,6 +428,11 @@ export function parseCaisoCsvRows(
 export async function fetchOfficialGridTso(
   m: CompetitionMarket,
   artifactsDir: string,
+  db?: {
+    getState(k: string): string | null;
+    setState(k: string, v: string): void;
+    totalSubmissionsOnMarket?(marketAddress: string): number;
+  },
 ): Promise<OfficialApiResult[]> {
   const kind = matchGridTso(m);
   if (!kind) return [];
@@ -482,6 +529,69 @@ export async function fetchOfficialGridTso(
   const latestLabel = observedRows.length
     ? "latest observed demand"
     : "latest day-ahead demand";
+
+  // Event-delta-only gate — an unchanged routine midday snapshot is never
+  // a submittable fact. A candidate clears contextOnly ONLY on a real
+  // material event vs the persisted previous snapshot:
+  //   * threshold side flip, or a move from >5% away to within 3% of T;
+  //   * >=5% relative change or >=1500 MW shift in latest/peak MW;
+  //   * official alert/emergency keyword in the payload; or
+  //   * first snapshot inside the final-6h pre-cutoff window on an
+  //     unsubmitted market.
+  const deltaKey = `feed_delta_${m.address}_grid-tso-${kind}`;
+  const prevSnap = (() => {
+    try {
+      return JSON.parse(db?.getState(deltaKey) ?? "null") as {
+        latestMw?: number;
+        peakMw?: number;
+        aboveThreshold?: boolean;
+        updatedAtUtc?: string;
+      } | null;
+    } catch {
+      return null;
+    }
+  })();
+  const aboveThreshold =
+    threshold !== null ? latest.mw >= threshold : false;
+  const nearThreshold =
+    threshold !== null &&
+    Math.abs(latest.mw - threshold) <= threshold * 0.03;
+  const relChange = (a: number, b: number) =>
+    b === 0 ? Infinity : Math.abs(a - b) / Math.abs(b);
+  const prevFarFromT =
+    prevSnap !== null &&
+    prevSnap.latestMw !== undefined &&
+    threshold !== null &&
+    Math.abs(prevSnap.latestMw - threshold) > threshold * 0.05;
+  const hoursToCutoff =
+    (Date.parse(m.evidenceCutoffAt) - Date.now()) / 3600e3;
+  const priorSubs = db?.totalSubmissionsOnMarket?.(m.address) ?? 0;
+  const alertKeyword =
+    /\b(emergency|alert|warning|blackout|shortfall|deficit)\b/i.test(
+      JSON.stringify(rows.slice(-5)),
+    );
+  const materialDelta =
+    prevSnap === null
+      ? hoursToCutoff > 0 && hoursToCutoff <= 6 && priorSubs === 0
+      : (threshold !== null && prevSnap.aboveThreshold !== aboveThreshold) ||
+        (nearThreshold && prevFarFromT) ||
+        (prevSnap.latestMw !== undefined &&
+          (relChange(latest.mw, prevSnap.latestMw) >= 0.05 ||
+            Math.abs(latest.mw - prevSnap.latestMw) >= 1500)) ||
+        (prevSnap.peakMw !== undefined &&
+          (relChange(peak.mw, prevSnap.peakMw) >= 0.05 ||
+            Math.abs(peak.mw - prevSnap.peakMw) >= 1500)) ||
+        alertKeyword;
+  db?.setState(
+    deltaKey,
+    JSON.stringify({
+      latestMw: latest.mw,
+      peakMw: peak.mw,
+      aboveThreshold,
+      updatedAtUtc: sourceUpdatedAtUtc ?? new Date().toISOString(),
+    }),
+  );
+
   const delta =
     threshold !== null ? round2(latest.mw - threshold) : null;
   const csvPath = writeCsv(
@@ -511,6 +621,10 @@ export async function fetchOfficialGridTso(
         `latest=${round2(latest.mw)} MW peak=${round2(peak.mw)} MW` +
         (delta !== null ? ` delta ${delta}` : "") +
         ` n=${rows.length}`,
+      // Routine unchanged snapshot = research context only; a material
+      // event-delta is the ONLY submittable form of this feed.
+      contextOnly: materialDelta ? undefined : true,
+      materialDelta: materialDelta ? true : undefined,
     },
   ];
 }
@@ -545,11 +659,20 @@ const FETCHERS: Fetcher[] = [
   // grid-energy (weather forecasts + day-ahead demand forecasts) are ALL
   // disabled — pure forecast/extrapolation candidates earn $0, so the miner
   // must only propose newly published primary facts.
-  { name: "swpc", match: matchSwpc, run: fetchSwpc },
+  {
+    name: "swpc",
+    match: matchSwpc,
+    run: (m, p, dir, deps) => fetchSwpc(m, p, dir, deps),
+  },
   {
     name: "grid-tso",
     match: matchGridTso,
-    run: (m, _p, dir) => fetchOfficialGridTso(m, dir),
+    run: (m, _p, dir, deps) => fetchOfficialGridTso(m, dir, deps?.db),
+  },
+  {
+    name: "wikipedia",
+    match: matchWikipedia,
+    run: (m, p, dir, deps) => fetchWikipedia(m, p, dir, deps),
   },
   {
     name: "official-stats",

@@ -535,7 +535,7 @@ describe("softwareReleases deep sourceUrl", () => {
     }
   });
 
-  it("falls back to milestone then release-tag deep links", async () => {
+  it("falls back to release-tag deep links when no version matches a milestone", async () => {
     const m = kubeMarket();
     const p = { ...matchSoftwareRelease(m)!, version: null };
     stubGithub({
@@ -551,8 +551,10 @@ describe("softwareReleases deep sourceUrl", () => {
     try {
       const dir = mkdtempSync(join(tmpdir(), "swrel-"));
       const res = await fetchSoftwareRelease(m, p, dir);
+      // Version is unknown: the milestone title can't back the claim, so the
+      // deep link lands on the latest release tag instead.
       expect(res[0]!.sourceUrl).toBe(
-        "https://github.com/kubernetes/kubernetes/milestone/42",
+        "https://github.com/kubernetes/kubernetes/releases/tag/v1.36.0",
       );
     } finally {
       vi.unstubAllGlobals();

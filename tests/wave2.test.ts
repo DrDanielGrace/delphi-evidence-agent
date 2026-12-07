@@ -139,9 +139,8 @@ describe("H6 speed", () => {
     db.upsertMarket(market);
     const pageHtml =
       `<html><body><article>` +
-      "official council record: the harbor lease decision was approved and published. ".repeat(
-        12,
-      ) +
+      `Primary official council record dated ${fresh.slice(0, 10)}: ` +
+      "the harbor lease decision was approved and published. ".repeat(12) +
       `</article></body></html>`;
     const fetchMock = vi.fn(async (input: unknown) => {
       const u = String(input);

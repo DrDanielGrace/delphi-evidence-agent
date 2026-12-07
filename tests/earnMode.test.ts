@@ -444,13 +444,13 @@ describe("direction confidence + multi-note", () => {
       remainingSlotsOnMarket: 3,
       existingSubmissionsOnMarket: 1, // isolate score math from the +200k blitz boost
     };
-    // 75/25 odds -> conf 0.7, oddsDistance 0.5:
-    // 20 * 0.7 * 72 * 0.5 * 1.35 = 680.4
+    // 75/25 odds -> contested 1.8x, oddsDistance 0.5, cat focus 1.1:
+    // 20 * 72 * 1.8 * 0.5 * 1.1 * 1.35 = 1924.56
     const r = scoreMarketForRanking(
       makeMarket({ odds: { yes: 0.75, no: 0.25 } }),
       baseCtx,
     );
-    expect(r.score).toBeCloseTo(20 * 0.7 * 72 * 0.5 * 1.35, 0);
+    expect(r.score).toBeCloseTo(20 * 72 * 1.8 * 0.5 * 1.1 * 1.35, 0);
   });
 
   it("high-confidence multi-note softens the resubmit discount to 0.85", () => {
@@ -464,15 +464,16 @@ describe("direction confidence + multi-note", () => {
       multiNoteEnabled: true,
       existingSubmissionsOnMarket: 1,
     };
-    // conf 0.964 >= 0.7 -> 0.85x discount, not 0.7x.
+    // conf 0.964 >= 0.7 -> 0.85x discount, not 0.7x. 97/3 odds: contested
+    // 0.35x & oddsDistance 0.06, cat focus 1.1.
     const hi = scoreMarketForRanking(
       makeMarket({ odds: { yes: 0.97, no: 0.03 } }),
       ctx,
     );
-    expect(hi.score).toBeCloseTo(20 * 0.964 * 72 * 0.06 * 0.85 * 1.35, 0);
-    // 50/50 -> conf 0.4 -> standard 0.7x.
+    expect(hi.score).toBeCloseTo(20 * 72 * 0.35 * 0.06 * 1.1 * 0.85 * 1.35, 0);
+    // 50/50 -> conf 0.4 -> standard 0.7x; base 2851.2.
     const lo = scoreMarketForRanking(makeMarket(), ctx);
-    expect(lo.score).toBeCloseTo(576 * 0.7 * 1.35, 0);
+    expect(lo.score).toBeCloseTo(2851.2 * 0.7 * 1.35, 0);
   });
 
   it("sameDirectionOnly blocks the opposite side via chosen AND estimated locks", () => {
@@ -554,7 +555,8 @@ describe("followThroughToOfficialSource", () => {
           );
         }
         return new Response(
-          "Christie's evening sale realised million pounds results announced",
+          ("Christie's evening sale realised million pounds results announced. " +
+            "The sale set new records across categories. ").repeat(6),
           { status: 200, headers: { "content-type": "text/plain" } },
         );
       }),
@@ -567,7 +569,7 @@ describe("followThroughToOfficialSource", () => {
       },
       { db, cfg: testCfg() } as never,
     );
-    expect(res).toEqual({ url: OFFICIAL, verifiedPrimary: true });
+    expect(res).toMatchObject({ url: OFFICIAL, verifiedPrimary: true });
   });
 
   it("returns null when no official page backs the claim", async () => {

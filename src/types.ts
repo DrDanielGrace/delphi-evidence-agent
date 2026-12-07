@@ -161,6 +161,9 @@ export interface EvidenceCandidate {
   sourceLanguage?: string;
   /** Post-publication update stamp (Last-Modified/dateModified, ISO UTC). */
   updatedAtUtc?: string | null;
+  /** A NEW material event (threshold crossing, >=5% shift, new official
+   *  alert) — exempts the 6h same-market cooldown. */
+  materialDelta?: boolean;
 }
 
 export interface OfficialApiResult {
@@ -184,6 +187,9 @@ export interface OfficialApiResult {
    * must not unshift it as a synthetic candidate.
    */
   contextOnly?: boolean;
+  /** A NEW material event (threshold crossing, >=5% shift, new official
+   *  alert) — emitted non-contextOnly so it clears the cooldown gates. */
+  materialDelta?: boolean;
 }
 
 /**

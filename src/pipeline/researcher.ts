@@ -8,6 +8,7 @@ import {
 } from "../config/prompts.js";
 import {
   DEFAULT_QUALITY_GATE,
+  expectedMoveNats,
   isRhinePegelonlineMarket,
   RESERVE_RELEASE_MINUTE_UTC,
   scoreOddsOpportunity,
@@ -19,6 +20,8 @@ import { nextGeminiResetMs } from "../llm/providerRouter.js";
 import { parseMarketRules } from "./rulesParser.js";
 import {
   checkNeutralWording,
+  failsNoteIntegrityCheck,
+  isErrorOrBlockPageText,
   isNearDuplicateText,
   sanitizeScrapedText,
   trimNoteToSentence,
@@ -31,6 +34,7 @@ import {
 } from "../sources/officialApis.js";
 import {
   detectNativeLanguage,
+  inferSourceLanguage,
   matchLocalPrimary,
   type LocalPrimaryPlan,
 } from "../sources/recipes/localPrimary.js";
@@ -47,6 +51,8 @@ import {
   failsAbsenceAsProofCheck,
   failsReleaseMarketCheck,
   failsMinimumValueDeterministic,
+  failsFreshnessGate,
+  failsSameMarketCooldown,
   sameDirectionOnly,
   type FactCheckName,
 } from "./factChecks.js";
@@ -268,6 +274,13 @@ export async function rebuildFreshBeforeSubmit(
   // 0. Hard dead-market gate (incl. past_evidence_cutoff).
   const deadReason = deadMarketBlockReason(market);
   if (deadReason) return { ok: false, official, reason: deadReason };
+
+  // Note-integrity lock — a queued note with fetch-error admissions or
+  // site-chrome text can never reach the wire.
+  const preIntegrity = failsNoteIntegrityCheck(candidate.note);
+  if (preIntegrity) {
+    return { ok: false, official, reason: `noteIntegrity:${preIntegrity}` };
+  }
 
   // 1. Live entry-state + limits re-check.
   let entry:
@@ -537,10 +550,6 @@ export interface SampleNote {
   officialApiUsed?: string;
   /** Passed the DeepSeek adversarial-scorer quality gate. */
   gatePassed?: boolean;
-  /** Independent second-opinion scores (provider + pass/fail). */
-  secondOpinion?: ScoreCandidate;
-  secondOpinionProvider?: string;
-  secondOpinionPassed?: boolean;
 }
 
 export interface ResearchCycleResult {
@@ -572,7 +581,6 @@ interface NoteResponse {
 
 const MAX_MARKETS_PER_CYCLE = 20;
 /** Diversity: at least this many slots per cycle go to non-river markets. */
-const MIN_NON_RIVER_PER_CYCLE = 2;
 const MAX_QUERIES_PER_MARKET = 3;
 const MAX_PAGES_PER_MARKET = 4;
 const MAX_CANDIDATES_PER_MARKET = 2;
@@ -757,12 +765,10 @@ export async function gatherPrimaryContent(
       opts.urlTexts?.set(r.url, text);
       if (deps.db.isUrlRejected(r.url, hash)) return;
     }
-    // JS-shell pages ("RPEX"-style stubs) carry no evidence — fall back to
-    // the search snippet instead of feeding the model a 4-char page.
-    if (text.length >= 120) {
+    // Only real readable bodies enter extraction — dead/474/JS-shell URLs
+    // carry no evidence and must never appear as citable [PAGE] sources.
+    if (text.length >= 250 && !isErrorOrBlockPageText(text)) {
       parts.push(`[PAGE ${r.url}]\n${text.slice(0, 8000)}`);
-    } else if (r.snippet) {
-      parts.push(`[SNIPPET ${r.url}]\n${sanitizeScrapedText(r.snippet)}`);
     }
   });
   return parts.join("\n\n---\n\n").slice(0, 30_000);
@@ -780,7 +786,7 @@ export async function followThroughToOfficialSource(
   market: CompetitionMarket,
   candidate: Pick<EvidenceCandidate, "claim" | "sourceUrl">,
   deps: ResearchDeps,
-): Promise<{ url: string; verifiedPrimary: boolean } | null> {
+): Promise<{ url: string; verifiedPrimary: boolean; text: string } | null> {
   const hostOf = (u: string | null | undefined): string | null => {
     try {
       return u
@@ -850,10 +856,14 @@ export async function followThroughToOfficialSource(
       } catch {
         text = "";
       }
-      const hay = `${r.snippet ?? ""} ${text}`.toLowerCase();
+      // A snippet can NEVER verify the swap — only a real fetched body
+      // (>=250 chars, HTTP 200 guaranteed by fetchSanitizedPage) whose
+      // tokens overlap the claim upgrades the candidate's sourceUrl.
+      if (text.length < 250 || isErrorOrBlockPageText(text)) continue;
+      const hay = text.toLowerCase();
       const overlap = words.filter((w) => hay.includes(w)).length;
       if (overlap >= Math.max(2, Math.ceil(words.length / 2))) {
-        return { url: r.url, verifiedPrimary: true };
+        return { url: r.url, verifiedPrimary: true, text };
       }
     }
   }
@@ -1059,36 +1069,10 @@ function pendingCard(
  * stops after that many fully-scored sample notes and returns them without
  * submitting (the Delphi client independently hard-blocks submits in dry-run).
  */
-/** Distinct markets where BOTH DeepSeek and the second opinion pass. */
-function countDualGatePassers(samples: SampleNote[]): number {
-  const addresses = new Set(
-    samples
-      .filter(
-        (s) =>
-          s.scores.overall >= 8 &&
-          s.scores.novelty >= 7 &&
-          s.scores.relevance >= 7 &&
-          s.scores.sourceStrength >= 7 &&
-          s.scores.safetyPassed === true &&
-          s.secondOpinionPassed === true &&
-          s.secondOpinion !== undefined &&
-          s.secondOpinion.overall >= 8 &&
-          s.secondOpinion.novelty >= 7 &&
-          s.secondOpinion.relevance >= 7 &&
-          s.secondOpinion.sourceStrength >= 7 &&
-          s.secondOpinion.safetyPassed === true &&
-          s.secondOpinion.direction === s.scores.direction,
-      )
-      .map((s) => s.marketAddress),
-  );
-  return addresses.size;
-}
-
 export interface ResearchCycleOpts {
   collectSamples?: number;
   sampleMinOverall?: number;
   /** Early-stop counts only DISTINCT markets passing DS + second opinion. */
-  requireSecondOpinion?: boolean;
   maxMarkets?: number;
   limits?: { submitsLeftThisHour: number; submitsPerHour: number };
   /**
@@ -1138,29 +1122,13 @@ export async function runResearchCycle(
   const available = ranked.filter(
     (r) => !deps.db.hasActiveApproval(r.market.address),
   );
-  // Diversity: preserve ranked order for the top slots, then append the
-  // best non-river markets until at least MIN_NON_RIVER_PER_CYCLE are in
-  // the batch (rivers otherwise dominate via priority/freshness boosts).
   const batch = available.slice(0, maxMarkets);
-  const nonRiverInBatch = batch.filter(
-    (r) => officialApiMatchName(r.market) !== "rivers",
-  ).length;
-  if (nonRiverInBatch < MIN_NON_RIVER_PER_CYCLE) {
-    const needed = MIN_NON_RIVER_PER_CYCLE - nonRiverInBatch;
-    const extras = available
-      .slice(maxMarkets)
-      .filter((r) => officialApiMatchName(r.market) !== "rivers")
-      .slice(0, needed);
-    batch.push(...extras);
-  }
 
   const sampleLimitHit = () =>
     !!opts.collectSamples &&
-    (opts.requireSecondOpinion
-      ? countDualGatePassers(out.samples) >= opts.collectSamples
-      : out.samples.filter(
-          (s) => s.scores.overall >= (opts.sampleMinOverall ?? 0),
-        ).length >= opts.collectSamples);
+    out.samples.filter(
+      (s) => s.scores.overall >= (opts.sampleMinOverall ?? 0),
+    ).length >= opts.collectSamples;
 
   // Release/new-listing sniper passes may dip into each provider's 50%
   // sniper reserve; background sweeps stop at the background cap.
@@ -1449,10 +1417,17 @@ export async function runResearchCycle(
           lp?.sourceType ??
           official.find((o) => o.sourceUrl === c.sourceUrl)?.fetcher ??
           "web_search";
-        c.sourceLanguage ??=
-          lp?.sourceLanguage ?? (c.isLocalLanguage ? plan.localLanguage : undefined) ??
-          native?.lang ??
-          "en";
+        // Real-source language inference beats any tag the extractor or
+        // the market's jurisdiction guessed — an English article on a
+        // foreign institution is "en" (the Knesset/ja mis-tag fix).
+        c.sourceLanguage = inferSourceLanguage(
+          c.sourceUrl,
+          urlTexts.get(c.sourceUrl) ?? c.originalQuote ?? c.englishQuote,
+          c.sourceLanguage ??
+            lp?.sourceLanguage ??
+            (c.isLocalLanguage ? plan.localLanguage : undefined) ??
+            native?.lang,
+        );
       }
       // Anti-ban: 4-gram near-duplicate of any note WE already submitted on
       // this market is blocked before it ever reaches the pre-check.
@@ -1493,11 +1468,12 @@ export async function runResearchCycle(
       out.candidatesExtracted += candidates.length;
 
       for (const candidate of candidates.slice(0, MAX_CANDIDATES_PER_MARKET)) {
-        // Attach the best official-API CSV when the candidate's source matches.
+        // Strict source-URL match only — Source A's CSV/summary must never
+        // attach to a candidate citing Source B's URL.
         const matchedOfficial = official.find(
-          (o) => o.csvPath && (candidate.sourceUrl === o.sourceUrl || candidate.mathSummary),
+          (o) => candidate.sourceUrl === o.sourceUrl,
         );
-        const csvPath = matchedOfficial?.csvPath ?? official.find((o) => o.csvPath)?.csvPath;
+        const csvPath = matchedOfficial?.csvPath;
         const csvPreview = csvPreviewFor(csvPath);
 
         // 5b. Fast deterministic checks FIRST (zero-cost) — never spend
@@ -1537,6 +1513,15 @@ export async function runResearchCycle(
               : null;
           if (ft?.verifiedPrimary) {
             candidate.sourceUrl = ft.url;
+            // The checker + downstream pipeline must see the exact fetched
+            // body of the upgraded URL — seed both maps now.
+            urlTexts.set(ft.url, ft.text);
+            urlHashes.set(
+              ft.url,
+              createHash("sha256")
+                .update(ft.text.slice(0, 20_000))
+                .digest("hex"),
+            );
           }
         }
         if (failsProjectionCheck(market, candidate)) {
@@ -1555,6 +1540,18 @@ export async function runResearchCycle(
         }
         if (failsAbsenceAsProofCheck(market, candidate)) {
           detFailed.push("noAbsenceAsProof");
+        }
+        if (failsSameMarketCooldown(deps.db, market, candidate)) {
+          detFailed.push("sameMarketCooldown");
+        }
+        if (
+          failsFreshnessGate(market, candidate, {
+            marketSubmissionsCount: deps.db.totalSubmissionsOnMarket(
+              market.address,
+            ),
+          })
+        ) {
+          detFailed.push("publishedAfterMarketOpened");
         }
         if (!sameDirectionOnly(deps.db, market, candidate.direction ?? "yes")) {
           detFailed.push("sameDirectionOnly");
@@ -1581,6 +1578,66 @@ export async function runResearchCycle(
         // the note writer / 6-check fact-checks, so this cycle found
         // actionable (possibly new) evidence.
         foundNewEvidence = true;
+
+        // SOURCE EXCERPT — the exact fetched body behind the cited URL is
+        // what the checker's source_supports_fact must verify against. A
+        // candidate whose source we cannot read can never be checked, so
+        // it is dropped here before burning a writer/checker call.
+        // Official-API candidates are backed by the fetcher's own structured
+        // summary (often ~220 chars — never a fetched page body), so they get
+        // a lighter readability bar and never a page refetch.
+        const isOfficialApiBacked =
+          !!matchedOfficial &&
+          candidate.sourceUrl === matchedOfficial.sourceUrl;
+        let sourceExcerpt = isOfficialApiBacked
+          ? [matchedOfficial.title, matchedOfficial.summary, matchedOfficial.mathSummary]
+              .filter(Boolean)
+              .join(" | ")
+          : (candidate.sourceUrl
+              ? urlTexts.get(candidate.sourceUrl)
+              : undefined) ?? null;
+        const excerptMin = isOfficialApiBacked ? 40 : 250;
+        if (
+          !isOfficialApiBacked &&
+          (!sourceExcerpt ||
+            sourceExcerpt.length < excerptMin ||
+            isErrorOrBlockPageText(sourceExcerpt)) &&
+          candidate.sourceUrl &&
+          /^https?:/i.test(candidate.sourceUrl)
+        ) {
+          try {
+            sourceExcerpt =
+              (await fetchSanitizedPage(candidate.sourceUrl, deps.db, {
+                artifactsDir: deps.cfg.artifactsDir,
+              })) || null;
+            if (sourceExcerpt) {
+              urlTexts.set(candidate.sourceUrl, sourceExcerpt);
+            }
+          } catch {
+            sourceExcerpt = null;
+          }
+        }
+        if (
+          !sourceExcerpt ||
+          sourceExcerpt.length < excerptMin ||
+          isErrorOrBlockPageText(sourceExcerpt)
+        ) {
+          deps.db.insertCandidate({
+            marketAddress: market.address,
+            claim: candidate.claim,
+            sourceUrl: candidate.sourceUrl,
+            sourceTitle: candidate.sourceTitle,
+            status: "rejected_factcheck",
+            attachmentPath: csvPath,
+            sourceType: candidate.sourceType,
+            sourceLanguage: candidate.sourceLanguage,
+            blockReason: "source_unreadable",
+          });
+          note(
+            `[${market.address}] dropped: source_unreadable (${candidate.sourceUrl ?? "no-url"})`,
+          );
+          continue;
+        }
 
         // 6. Note writer (deepseek, thinking disabled).
         const noteRes = await writerJson<NoteResponse>(
@@ -1611,6 +1668,23 @@ export async function runResearchCycle(
           );
           continue;
         }
+        // Note-integrity lock — fetch-error admissions / site-chrome leaks
+        // can NEVER be submitted as evidence.
+        const integrity = failsNoteIntegrityCheck(noteText);
+        if (integrity) {
+          deps.db.insertCandidate({
+            marketAddress: market.address,
+            claim: candidate.claim,
+            sourceUrl: candidate.sourceUrl,
+            sourceTitle: candidate.sourceTitle,
+            status: "rejected_factcheck",
+            sourceType: candidate.sourceType,
+            sourceLanguage: candidate.sourceLanguage,
+            blockReason: `noteIntegrity:${integrity}`,
+          });
+          note(`[${market.address}] note-integrity dropped: ${integrity}`);
+          continue;
+        }
 
         // 7. FACT CHECKS — deterministic/factual binary gates replace all
         //    AI 1-10 scoring, second opinions, and 8.5/8.0 gates. ALL must
@@ -1637,14 +1711,11 @@ export async function runResearchCycle(
             sourceType: candidate.sourceType,
             note: noteText,
             updatedAtUtc: candidate.updatedAtUtc,
+            materialDelta: candidate.materialDelta,
+            sourceLanguage: candidate.sourceLanguage,
             // Fetched page text (or official-API summary) behind the cited
             // URL — powers the HARD source_supports_fact fabrication check.
-            sourceExcerpt:
-              (candidate.sourceUrl
-                ? urlTexts.get(candidate.sourceUrl)
-                : undefined) ??
-              matchedOfficial?.summary ??
-              null,
+            sourceExcerpt,
           },
         );
         const direction: Direction = factRes.direction;
@@ -1660,12 +1731,35 @@ export async function runResearchCycle(
             market,
             { claim: candidate.claim, note: noteText },
           ));
-        // Contrarian facts sort first in the submit queue (+100) — a
+        // Contrarian facts sort first in the submit queue (+250) — a
         // priority hint, never a gate. Odds-opportunity value adds up to
         // +500 so big-shift facts jump above priced-in confirmations.
+        const candFactMs = Math.max(
+          Date.parse(candidate.dateUtc ?? "") || 0,
+          Date.parse(candidate.updatedAtUtc ?? "") || 0,
+        );
+        const candAgeMs = Number.isFinite(candFactMs) ? Date.now() - candFactMs : Infinity;
+        const isNichePrimary =
+          (candidate.sourceLanguage && candidate.sourceLanguage !== "en") ||
+          isOfficialPrimaryDomain(candidate.sourceUrl, market);
+        const breakingBoost =
+          isNichePrimary && candAgeMs < 4 * 3600e3
+            ? 400
+            : isNichePrimary && candAgeMs < 6 * 3600e3
+              ? 250
+              : 0;
         const queuePriority =
           ranking.score +
-          (factRes.contrarian ? 100 : 0) +
+          (factRes.contrarian ? 250 : 0) +
+          Math.min(
+            600,
+            Math.round(
+              expectedMoveNats(
+                market.odds.yes,
+                direction === "no" ? 0.15 : 0.85,
+              ) * 1500,
+            ),
+          ) +
           Math.min(
             500,
             scoreOddsOpportunity({
@@ -1679,6 +1773,7 @@ export async function runResearchCycle(
           (candidate.sourceLanguage && candidate.sourceLanguage !== "en"
             ? 300
             : 0) +
+          breakingBoost +
           (opts.sniper || ranking.isNewMarket ? 1000 : 0) +
           ranking.judgementRemainingUsd;
         const scores: ScoreCandidate = {
@@ -1689,6 +1784,11 @@ export async function runResearchCycle(
           direction,
           contradictsStrongOdds: factRes.contrarian,
           safetyPassed: true,
+          // Persist the event-delta flag so drainSubmitQueue's same-market
+          // cooldown can exempt a real new event on a 6h-covered market.
+          rationale: JSON.stringify({
+            materialDelta: candidate.materialDelta === true,
+          }),
         };
         const candidateId = deps.db.insertCandidate({
           marketAddress: market.address,
@@ -1736,6 +1836,8 @@ export async function runResearchCycle(
               JSON.stringify({
                 writerProvider: noteRes.provider,
                 dateUtc: candidate.dateUtc ?? null,
+                sourceExcerpt: (sourceExcerpt ?? "").slice(0, 2500),
+                materialDelta: candidate.materialDelta === true,
               }),
             );
             note(
@@ -1791,7 +1893,7 @@ export async function runResearchCycle(
         deps.db.updateCandidateStatus(candidateId, "queued_ready");
         note(
           `[${market.address}] queued_ready (all 6 checks pass` +
-            `${factRes.contrarian ? ", contrarian +100" : ""}, priority ${queuePriority.toFixed(0)})`,
+            `${factRes.contrarian ? ", contrarian +250" : ""}, priority ${queuePriority.toFixed(0)})`,
         );
         // Dispatch in seconds, not on the 3-minute timer — the in-flight
         // guard inside drainSubmitQueue keeps concurrent triggers safe.
@@ -1862,7 +1964,11 @@ export async function drainAwaitingChecker(deps: ResearchDeps): Promise<number> 
       );
       continue;
     }
-    let meta: { writerProvider?: string; dateUtc?: string | null } = {};
+    let meta: {
+      writerProvider?: string;
+      dateUtc?: string | null;
+      sourceExcerpt?: string;
+    } = {};
     try {
       meta = JSON.parse(c.rationale ?? "{}");
     } catch {
@@ -1882,7 +1988,9 @@ export async function drainAwaitingChecker(deps: ResearchDeps): Promise<number> 
         direction: c.direction,
         sourceUrl: c.sourceUrl,
         sourceType: c.sourceType,
+        sourceLanguage: c.sourceLanguage ?? undefined,
         note: c.note,
+        sourceExcerpt: meta.sourceExcerpt ?? null,
       },
     );
     if (fc.checkerUnavailable) continue; // still down — retry next cycle
@@ -1918,6 +2026,7 @@ export async function watchdogStuckCandidates(
       writerProvider?: string;
       dateUtc?: string | null;
       watchdogRequeues?: number;
+      sourceExcerpt?: string;
     } = {};
     try {
       meta = JSON.parse(c.rationale ?? "{}");
@@ -1955,7 +2064,9 @@ export async function watchdogStuckCandidates(
         direction: c.direction ?? undefined,
         sourceUrl: c.sourceUrl,
         sourceType: c.sourceType,
+        sourceLanguage: c.sourceLanguage ?? undefined,
         note: c.note,
+        sourceExcerpt: meta.sourceExcerpt ?? null,
       },
     );
     if (fc.pass) {
@@ -2119,8 +2230,33 @@ async function drainSubmitQueueInner(
       files,
       artifactsDir: deps.cfg.artifactsDir,
     });
+    if (readable.check?.blockedErrorPage) {
+      deps.db.updateCandidateStatus(c.id, "blocked", "source_blocked_error_page");
+      continue;
+    }
     note = readable.note;
     const finalFiles = readable.files;
+    // Same-market 6h cooldown right before the wire — two queued candidates
+    // can NEVER submit 8 minutes apart without a material delta.
+    if (market && failsSameMarketCooldown(deps.db, market, {
+      claim: c.claim ?? undefined,
+      direction: c.direction ?? undefined,
+      sourceUrl: c.sourceUrl,
+      note,
+      materialDelta: c.rationale?.includes('"materialDelta":true')
+        ? true
+        : undefined,
+    })) {
+      deps.db.updateCandidateStatus(c.id, "blocked", "sameMarketCooldown");
+      continue;
+    }
+    // Note-integrity lock — fetch-error admissions / site-chrome leaks can
+    // NEVER be submitted as evidence, even from a rebuilt/queued note.
+    const drainIntegrity = failsNoteIntegrityCheck(note);
+    if (drainIntegrity) {
+      deps.db.updateCandidateStatus(c.id, "blocked", `noteIntegrity:${drainIntegrity}`);
+      continue;
+    }
     // Belt-and-suspenders: a pre-written draft that never got its verified
     // values filled can NEVER reach the submit API under any circumstance.
     if (containsUnfilledPlaceholder(note)) {
@@ -2311,6 +2447,9 @@ export async function handleReleaseRaceTrigger(
       sourceType:
         event.kind === "non_github_release" ? "official_page" : "github_api",
       note,
+      // A sniper event is a material delta by definition — the 6h same-market
+      // cooldown must not block e.g. release_published minutes after tag_only.
+      materialDelta: true,
     },
   );
   const candidateId = deps.db.insertCandidate({
@@ -2329,6 +2468,10 @@ export async function handleReleaseRaceTrigger(
       direction: factRes.direction,
       contradictsStrongOdds: factRes.contrarian,
       safetyPassed: true,
+      // A sniper event (tag pushed / release published / new listing) is a
+      // material delta by definition — it may legitimately submit minutes
+      // after a prior note on the same market.
+      rationale: JSON.stringify({ materialDelta: true }),
     },
     queuePriority: 100_000,
     queueFlag: "sniper",

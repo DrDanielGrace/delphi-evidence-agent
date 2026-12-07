@@ -209,9 +209,11 @@ describe("qualify daily cap in drainSubmitQueue", () => {
       evidenceCutoffAt: "2026-12-15T00:00:00.000Z",
     });
     db.upsertMarket(market);
-    // 6 qualify submits already used today.
+    // 6 qualify submits already used today — spread across distinct markets
+    // so the normal candidate on `market.address` isn't caught by the 6h
+    // same-market cooldown.
     for (let i = 0; i < QUALIFY_DAILY_CAP; i++) {
-      pendingSubmission(db, market.address, true);
+      pendingSubmission(db, `0x${(i + 1).toString(16).repeat(40)}`, true);
     }
     expect(db.qualifySubmitsToday()).toBe(QUALIFY_DAILY_CAP);
     const scores = {
@@ -293,7 +295,7 @@ describe("qualify mode relaxes ONLY external yield gates", () => {
       listedAt: new Date(Date.now() - 48 * 3600e3).toISOString(),
     });
 
-  it("relaxes raced-feed staleness + dataSources novelty; strict mode still fails both", async () => {
+  it("relaxes dataSources novelty; strict mode still fails it", async () => {
     const m = bunMarket();
     const relIso = new Date(Date.now() - 2 * 3600e3).toISOString().slice(0, 10);
     const cand = {
@@ -308,7 +310,6 @@ describe("qualify mode relaxes ONLY external yield gates", () => {
         `Direct quote: "bun-v1.4.6 ${relIso}".`,
     };
     const strict = await runFactChecks(passDeps(), m, cand);
-    expect(strict.failed).toContain("notStalePublicFeed");
     expect(strict.failed).toContain("notAlreadyKnown");
     const relaxed = await runFactChecks(
       { ...passDeps(), qualifyMode: true },
@@ -331,10 +332,10 @@ describe("qualify mode relaxes ONLY external yield gates", () => {
     };
     const qm = { ...passDeps(), qualifyMode: true, db };
 
-    // 1. Non-official domain -> isOfficialPrimarySource.
+    // 1. Junk domain -> isOfficialPrimarySource.
     let r = await runFactChecks(qm, m, {
       ...base,
-      sourceUrl: "https://randomblog.example.com/post",
+      sourceUrl: "https://medium.com/@x/bun-v1-4-6",
     });
     expect(r.failed).toContain("isOfficialPrimarySource");
 

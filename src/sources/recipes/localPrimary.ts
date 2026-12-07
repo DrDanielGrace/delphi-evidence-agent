@@ -31,6 +31,9 @@ interface Recipe {
   sourceLanguage: string;
   hl: string;
   gl: string;
+  /** Resolve {sourceLanguage,hl,gl} from detectNativeLanguage at match time —
+   *  a multi-jurisdiction recipe can NEVER hardcode one language. */
+  dynamicLanguage?: boolean;
   match: RegExp;
   queries: (m: CompetitionMarket, text: string) => string[];
   hint: string;
@@ -197,22 +200,6 @@ const RECIPES: Recipe[] = [
     hint:
       "Compute the IPC-Fipe first-four-week (quadrissemana) reading vs the IPCA-15 spread — BCB SGS series 7478 (IPCA-15) and 433 (IPCA) allow an exact spread calculation. Quote the Portuguese release verbatim + English translation.",
   },
-  // 6. Rhine Kaub / Pegelonline (de) — DISABLED: gauge projections are
-  // synthetic extrapolations that repeatedly earned $0. Never matches.
-  {
-    sourceType: "pegelonline_de",
-    sourceLanguage: "de",
-    hl: "de",
-    gl: "de",
-    match: /$^/,
-    queries: () => [
-      `site:elwis.de Wasserstandsvorhersage`,
-      `site:bafg.de Wasserstand Prognose`,
-      `pegelonline Wasserstand Vorhersage`,
-    ],
-    hint:
-      "REQUIRED: a cross-source calculation or upstream-wave discrepancy (upstream gauges propagating downstream, or BfG/ELWIS bulletin vs pegelonline reading) — NEVER a plain single gauge reading or public forecast restatement.",
-  },
   // 6b. FOMC + Bank of Canada speeches / deliberations (en) — dissent math.
   {
     sourceType: "central_bank_speeches",
@@ -243,9 +230,10 @@ const RECIPES: Recipe[] = [
   // 7. National stats offices & parliaments (ja/fr/et/uk/es/zh/ko/he).
   {
     sourceType: "national_stats_and_parliaments",
-    sourceLanguage: "ja",
-    hl: "ja",
-    gl: "jp",
+    sourceLanguage: "en", // resolved per-market via dynamicLanguage
+    hl: "en",
+    gl: "us",
+    dynamicLanguage: true,
     match:
       /esri|mof\.go|法人企業統計|sangiin|shugiin|diet|senat\.fr|assemblée nationale|assemblee-nationale|riigikogu|1037 se|rada\.gov|verkhovna|inegi|inpc|stats\.gov\.cn|ppi|likms|assembly\.go|knesset/i,
     queries: (_m, text) => {
@@ -305,11 +293,14 @@ export function matchLocalPrimary(
   const text = haystack(m);
   for (const r of RECIPES) {
     if (r.match.test(text)) {
+      const lang = r.dynamicLanguage
+        ? (detectNativeLanguage(m) ?? { lang: "en", hl: "en", gl: "us" })
+        : { lang: r.sourceLanguage, hl: r.hl, gl: r.gl };
       return {
         sourceType: r.sourceType,
-        sourceLanguage: r.sourceLanguage,
-        hl: r.hl,
-        gl: r.gl,
+        sourceLanguage: lang.lang,
+        hl: lang.hl,
+        gl: lang.gl,
         queries: r.queries(m, text),
         hint: r.hint,
       };
@@ -353,4 +344,90 @@ export function detectNativeLanguage(
     if (j.match.test(text)) return { lang: j.lang, hl: j.hl, gl: j.gl };
   }
   return null;
+}
+
+// ---------------------------------------------------------------------------
+// Source-language inference — stamps c.sourceLanguage from REAL signals
+// (script in the fetched text, URL TLD/known domain) instead of the
+// market's jurisdiction guess, which wrongly tagged English articles on
+// foreign institutions (al-monitor on the Knesset is "en", not "he").
+// ---------------------------------------------------------------------------
+
+const ENGLISH_DOMAINS =
+  /(^|\.)(al-monitor\.com|jpost\.com|timesofisrael\.com|reuters\.com|bbc\.(?:co\.uk|com)|github\.com|apnews\.com|theguardian\.com|haaretz\.com)$/i;
+
+/** English-edition hosts/paths override the TLD (en.yna.co.kr, /en/ paths). */
+const EN_EDITION_RE = /(^|\.)en\.|\/en(?:\/|$)/i;
+
+const TLD_LANGS: [RegExp, string][] = [
+  [/\.il$/i, "he"],
+  [/\.jp$/i, "ja"],
+  [/\.kr$/i, "ko"],
+  [/\.cn$/i, "zh"],
+  [/\.fr$/i, "fr"],
+  [/\.(?:de|at|ch)$/i, "de"],
+  [/\.ee$/i, "et"],
+  [/\.ua$/i, "uk"],
+  [/\.br$/i, "pt"],
+  [/\.(?:mx|es)$/i, "es"],
+  [/\.nl$/i, "nl"],
+  [/\.it$/i, "it"],
+  [/\.pl$/i, "pl"],
+  [/\.si$/i, "sl"],
+];
+
+/**
+ * Infer the language of a cited source: non-Latin script in the fetched
+ * text wins first (Hebrew/Japanese/Korean/Cyrillic/CJK), then the URL's
+ * TLD / known domain, then fallbackLang, finally "en". English-edition
+ * domains and ASCII text always resolve to "en".
+ */
+export function inferSourceLanguage(
+  url: string | null | undefined,
+  text?: string | null,
+  fallbackLang?: string | null,
+): string {
+  const t = (text ?? "").slice(0, 5000);
+  // Script detection — a page rendered in a non-Latin script is the
+  // strongest signal and beats any TLD.
+  if (/[\u0590-\u05FF]/.test(t)) return "he";
+  if (/[\u3040-\u30FF]/.test(t)) return "ja";
+  if (/[\uAC00-\uD7AF]/.test(t)) return "ko";
+  if (/[\u0400-\u04FF]/.test(t)) return "uk";
+  // Kanji-only text is ambiguous (Japanese vs Chinese) — the URL's TLD
+  // disambiguates: .jp hosts are Japanese, everything else is Chinese.
+  if (/[\u4E00-\u9FFF]/.test(t)) {
+    try {
+      const h = url ? new URL(url).hostname.toLowerCase() : "";
+      return h.endsWith(".jp") ? "ja" : "zh";
+    } catch {
+      return "zh";
+    }
+  }
+
+  let host = "";
+  let pathname = "";
+  try {
+    const u = url ? new URL(url) : null;
+    host = u?.hostname.toLowerCase() ?? "";
+    pathname = u?.pathname.toLowerCase() ?? "";
+  } catch {
+    host = "";
+  }
+  // English-edition hosts/paths and known English outlets on a foreign
+  // TLD (en.yna.co.kr, /en/ paths, al-monitor/jpost) are still English
+  // evidence when the body is ASCII/English.
+  const mostlyAscii = t.length === 0 || /^[\x00-\x7F\s]*$/.test(t);
+  if (
+    mostlyAscii &&
+    (ENGLISH_DOMAINS.test(host) ||
+      EN_EDITION_RE.test(host) ||
+      EN_EDITION_RE.test(pathname))
+  ) {
+    return "en";
+  }
+  for (const [re, lang] of TLD_LANGS) {
+    if (re.test(host)) return lang;
+  }
+  return fallbackLang ?? "en";
 }

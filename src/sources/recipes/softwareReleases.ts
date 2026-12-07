@@ -932,16 +932,22 @@ export async function fetchSoftwareRelease(
   const top = versionIssues[0] as
     | { number: number; pull_request?: unknown; updated_at?: string; created_at?: string }
     | undefined;
+  // A milestone URL is only citable when its title names the target
+  // version — milestone[0] can be an unrelated roadmap entry, and citing it
+  // for a release/tag claim is a link-to-fact mismatch.
+  const matchingMilestone = p.version
+    ? milestones.find((ms) => ms.title.includes(p.version!))
+    : undefined;
   const deepSourceUrl =
     targetTagExists === true && targetTagName
       ? `https://github.com/${p.owner}/${p.repo}/releases/tag/${targetTagName}`
       : top
         ? `https://github.com/${p.owner}/${p.repo}/${top.pull_request ? "pull" : "issues"}/${top.number}`
-        : milestones.length > 0
-          ? `https://github.com/${p.owner}/${p.repo}/milestone/${milestones[0].number}`
+        : matchingMilestone
+          ? `https://github.com/${p.owner}/${p.repo}/milestone/${matchingMilestone.number}`
           : dates.length > 0
             ? `https://github.com/${p.owner}/${p.repo}/releases/tag/${dates.at(-1)!.tag}`
-            : `https://github.com/${p.owner}/${p.repo}`;
+            : `https://github.com/${p.owner}/${p.repo}/releases`;
   const deepUpdatedAt = top?.updated_at ?? top?.created_at;
 
   // --- CSV: pipeline summary rows 1-10, then newest releases first ----------
@@ -1044,11 +1050,7 @@ export async function fetchSoftwareRelease(
     (targetTagExists === true &&
       (targetTagAt === null ||
         !Number.isFinite(listedMs) ||
-        targetTagAt > listedMs)) ||
-    [...blockers, ...versionIssues].some((i) => {
-      const ts = Date.parse(i.updated_at ?? i.created_at ?? "");
-      return Number.isFinite(ts) && nowMs - ts <= FRESH_MS;
-    });
+        targetTagAt > listedMs));
 
   return [
     {

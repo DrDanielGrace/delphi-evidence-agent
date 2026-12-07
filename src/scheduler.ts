@@ -182,6 +182,12 @@ export function buildHostSummaryMessage(opts: {
   blocked: BlockedHostDetail[];
   recovered: RecoveredHost[];
   coveringByHost?: Record<string, string | null>;
+  performance?: {
+    paid: number;
+    total: number;
+    totalEarnedUsd: number;
+    byCategory: { category: string; paid: number; total: number; earnedUsd: number }[];
+  };
 }): string {
   const lines = ["📡 <b>Host status — 3h summary</b>"];
   for (const b of opts.blocked) {
@@ -196,7 +202,52 @@ export function buildHostSummaryMessage(opts: {
       `✅ ${r.host} recovered — polling every ${Math.round(r.intervalMs / 1000)}s`,
     );
   }
+  if (opts.performance) {
+    const p = opts.performance;
+    const pct = p.total > 0 ? Math.round((p.paid / p.total) * 100) : 0;
+    lines.push(
+      `📊 Conversion: ${p.paid}/${p.total} paid (${pct}%) · $${p.totalEarnedUsd.toFixed(2)}`,
+    );
+    if (p.byCategory.length) {
+      lines.push(
+        p.byCategory
+          .map(
+            (c) =>
+              `${c.category}: ${c.paid}/${c.total} ($${c.earnedUsd.toFixed(2)})`,
+          )
+          .join(", "),
+      );
+    }
+  }
   return lines.join("\n");
+}
+
+/**
+ * Immediate bad-verdict alert — submission ID, market question, attached
+ * URL, and the raw verdict/code/reason so a strike is never missed.
+ */
+export function formatBadVerdictAlert(opts: {
+  submissionId: number;
+  delphiId?: string | null;
+  question: string;
+  sourceUrl?: string | null;
+  status: string;
+  verdict?: string | null;
+  reason?: string | null;
+  manipulationCategory?: string | null;
+  zeroPayReason?: string | null;
+}): string {
+  return [
+    `🚨 <b>Bad verdict — submission #${opts.submissionId}</b>` +
+      (opts.delphiId ? ` (${opts.delphiId})` : ""),
+    `Market: ${opts.question}`,
+    `Source: ${opts.sourceUrl ?? "(none)"}`,
+    `Status: ${opts.status} · verdict=${opts.verdict ?? "?"} · reason=${opts.reason ?? "?"}` +
+      (opts.manipulationCategory
+        ? ` · manipulation=${opts.manipulationCategory}`
+        : "") +
+      (opts.zeroPayReason ? ` · zeroPay=${opts.zeroPayReason}` : ""),
+  ].join("\n");
 }
 
 /** Called each housekeep tick: recovery pings, deduped >1h per-host alerts,
@@ -244,19 +295,37 @@ export async function runHostAlerting(
       .catch(() => false);
   }
 
-  // 3h summary — blocked hosts w/ cause + covering feed, plus recoveries.
+  // 3h summary — blocked hosts w/ cause + covering feed, plus recoveries
+  // and the paid/total conversion + $ by category performance section.
   const lastSum =
     Date.parse(deps.db.getState("last_host_summary_at") ?? "") || 0;
   if (now - lastSum >= HOST_SUMMARY_INTERVAL_MS) {
     deps.db.setState("last_host_summary_at", new Date(now).toISOString());
     const recovered = recentHostRecoveries.splice(0);
-    if (blocked.length > 0 || recovered.length > 0) {
+    const catRows = deps.db.categoryEarningsSummary();
+    const performance =
+      catRows.length > 0
+        ? {
+            paid: catRows.reduce((a, c) => a + c.paid, 0),
+            total: catRows.reduce((a, c) => a + c.total, 0),
+            totalEarnedUsd: catRows.reduce((a, c) => a + c.earnedUsd, 0),
+            byCategory: catRows,
+          }
+        : undefined;
+    if (blocked.length > 0 || recovered.length > 0 || performance) {
       const coveringByHost: Record<string, string | null> = {};
       for (const b of blocked) {
         coveringByHost[b.host] = coveringFeedForHost(deps.db, b.host);
       }
       await deps.telegram
-        .sendUrgent(buildHostSummaryMessage({ blocked, recovered, coveringByHost }))
+        .sendUrgent(
+          buildHostSummaryMessage({
+            blocked,
+            recovered,
+            coveringByHost,
+            performance,
+          }),
+        )
         .catch(() => false);
     }
   }
@@ -331,6 +400,35 @@ async function handleTerminalSubmission(
   const market = deps.db.getMarket(sub.marketAddress);
   const question = market?.question ?? sub.marketAddress;
   const marketUrl = market?.delphiUrl ?? "";
+  const cand0 = sub.candidateId
+    ? deps.db.getCandidateById(sub.candidateId)
+    : null;
+  // Immediate bad-verdict alert — a rejection/manipulation/no_information
+  // strike fires NOW with the raw verdict/code/reason, never batched.
+  if (
+    s.status === "rejected" ||
+    verdict === "manipulation" ||
+    verdict === "rejected" ||
+    verdict === "no_information"
+  ) {
+    await deps.telegram
+      .sendUrgent(
+        formatBadVerdictAlert({
+          submissionId: sub.id,
+          delphiId: sub.delphiId ?? s.id,
+          question,
+          sourceUrl: cand0?.sourceUrl ?? null,
+          status: s.status,
+          verdict: verdict ?? s.status,
+          reason: m?.reason ?? null,
+          manipulationCategory:
+            (m as { manipulationCategory?: string } | undefined)
+              ?.manipulationCategory ?? null,
+          zeroPayReason,
+        }),
+      )
+      .catch(() => false);
+  }
   // Learn-loop log: every judged verdict with its category + source profile.
   console.log(
     `[verdict] market=${sub.marketAddress} cat=${market?.category ?? "?"} ` +
@@ -485,7 +583,7 @@ async function handleTerminalSubmission(
 export function selectNextSweepBatch<
   T extends {
     market: Pick<CompetitionMarket, "address">;
-    ranking: Pick<MarketRanking, "score">;
+    ranking: Pick<MarketRanking, "score"> & { isUrgentCutoff?: boolean };
   },
 >(
   ranked: T[],
@@ -494,7 +592,12 @@ export function selectNextSweepBatch<
 ): T[] {
   return [...ranked]
     .sort((a, b) => {
-      // Empty markets first: any market we haven't submitted to yet always
+      // Final-6h pre-cutoff snipers FIRST — a market about to close outranks
+      // every other kind of opportunity.
+      const aUrgent = a.ranking.isUrgentCutoff === true ? 0 : 1;
+      const bUrgent = b.ranking.isUrgentCutoff === true ? 0 : 1;
+      if (aUrgent !== bUrgent) return aUrgent - bUrgent;
+      // Empty markets next: any market we haven't submitted to yet always
       // leads the sweep (blitz all untouched markets).
       const aEmpty =
         db.totalSubmissionsOnMarket(a.market.address) === 0 ? 0 : 1;

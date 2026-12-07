@@ -2,8 +2,14 @@ import type { CompetitionMarket, Direction } from "../types.js";
 import type { DelphiDb } from "../db/sqlite.js";
 import type { ProviderRouter, QuotaMode } from "../llm/providerRouter.js";
 import { CheckerUnavailableError } from "../llm/providerRouter.js";
-import { isAllowedEvidenceDomain } from "../sources/search.js";
-import { isNearDuplicateText } from "../utils/sanitize.js";
+import {
+  isAllowedEvidenceDomain,
+  isOfficialPrimaryDomain,
+} from "../sources/search.js";
+import {
+  failsNoteIntegrityCheck,
+  isNearDuplicateText,
+} from "../utils/sanitize.js";
 import { isPrecisionMode } from "./qualifyMode.js";
 import {
   parseSemver,
@@ -33,6 +39,8 @@ export type FactCheckName =
   | "notProjectionOrOwnMath"
   | "matchesTargetStatPeriod"
   | "notNonEvent"
+  | "noteIntegrity"
+  | "sameMarketCooldown"
   | "sourceSupportsFact"
   | "checkerUnavailable";
 
@@ -60,6 +68,9 @@ export interface FactCheckCandidate {
   direction?: Direction | null;
   sourceUrl?: string | null;
   sourceType?: string | null;
+  /** ISO language of the cited source — local-language primary sources are
+   *  exempt from the 12h English-mainstream freshness gate. */
+  sourceLanguage?: string | null;
   note?: string | null;
   /**
    * Post-publication update timestamp on the source page (Last-Modified /
@@ -70,6 +81,9 @@ export interface FactCheckCandidate {
   /** Fetched page text (or official-API summary) behind sourceUrl — fed to
    *  the checker so source_supports_fact can catch fabricated quotes/data. */
   sourceExcerpt?: string | null;
+  /** True when the evidence is a NEW material event (threshold crossing,
+   *  >=5% shift, new official alert) — exempts the 6h same-market cooldown. */
+  materialDelta?: boolean;
 }
 
 export interface FactCheckDeps {
@@ -451,9 +465,32 @@ const EVENT_ASSERT_RE =
  * changed, no release/tag exists yet, zero blockers, or still pending.
  */
 export function failsNonEventCheck(candidate: FactCheckCandidate): boolean {
+  if (failsReleaseCalendarOnlyCheck(candidate)) return true;
   const blob = `${candidate.claim ?? ""} ${candidate.note ?? ""}`;
   if (!NON_EVENT_RE.test(blob)) return false;
   return !EVENT_ASSERT_RE.test(blob);
+}
+
+/** A scheduled release/publication date — a calendar entry is not an outcome. */
+const CALENDAR_ONLY_RE =
+  /\b(scheduled\s+for|release\s+calendar\s+lists?|due\s+to\s+be\s+(?:released|published|announced)|will\s+be\s+(?:released|published|announced)\s+on|publication\s+date\s+(?:is\s+)?confirmed|next\s+release\s+date|publication\s+(?:is\s+)?scheduled|release\s+(?:is\s+)?scheduled\s+(?:for|on)|expected\s+to\s+be\s+(?:released|published)\s+on)\b/i;
+
+/** Real outcome-value indicators — an actual reported figure or a completed
+ *  publication/tag/ruling/passage/postponement rescues the note. */
+const OUTCOME_VALUE_RE =
+  /\b\d[\d,]*(?:\.\d+)?\s*(?:%(?!\d)|percent|mw|gwh|votes?|seats?|points?|basis\s+points?|usd|eur|\$|million|billion|trillion)|\b(?:was|has\s+been|is)\s+(?:released|published|tagged|rul(?:ed|ing)|passed|adopted|approved|postponed|cancelled|canceled|revised|rejected|defeated|withdrawn)\b|\b(?:released|published|tagged|ruling|passed|postponed|cancelled|revised|rejected|defeated|withdrawn)\b[^\n]{0,60}\bv?\d+\.\d+|\b(?:docket|agenda|order\s+paper|plenary\s+schedule|committee)\b[^\n]{0,60}\b(?:lists?|sets?|shows?|scheduled)\b/i;
+
+/**
+ * Release-calendar-only gate — notes whose ONLY substance is a scheduled
+ * release/publication date ("scheduled for Dec 10", "will be published on")
+ * carry zero outcome value; a "confirmed" schedule date is still no event.
+ */
+export function failsReleaseCalendarOnlyCheck(
+  candidate: FactCheckCandidate,
+): boolean {
+  const blob = `${candidate.claim ?? ""} ${candidate.note ?? ""}`;
+  if (!CALENDAR_ONLY_RE.test(blob)) return false;
+  return !OUTCOME_VALUE_RE.test(blob);
 }
 
 /**
@@ -711,6 +748,9 @@ export function failsExactSubjectDeterministic(
   const blob = `${candidate.claim ?? ""} ${candidate.note ?? ""}`;
   if (NO_FACT_ADMISSION_RE.test(blob)) return true;
   if (CHROME_QUOTE_RE.test(blob)) return true;
+  // Fetch-error admissions + site chrome in a note/claim are never evidence.
+  if (failsNoteIntegrityCheck(candidate.note) !== null) return true;
+  if (failsNoteIntegrityCheck(candidate.claim) !== null) return true;
   const ids = questionIdentifiers(market);
   if (!ids.length) return false;
   const norm = normText(blob);
@@ -1330,7 +1370,7 @@ function buildConsolidatedCheckPrompt(
     `IMPORTANT FOR OPEN MARKETS BEFORE RESOLUTION: Most Delphi markets close evidence BEFORE the final event occurs. A fresh, dated official update, quantitative measurement, monitoring notice (e.g. USGS tiltmeter reading, central bank data, official TSO demand), committee referral/vote, mid-match official score (e.g. Game 10 of 14), or NEW procedural step (bill status "Beschlossen", filing, new reading) from the exact named authority about the exact named subject IS a valid, high-value leading fact (matches_resolution_criteria >= 0.55, adds_new_fact=true, likely_duplicate=false, adds_material_value=true) even before the final resolution event occurs. NEVER score low just because the final resolution event has not occurred yet.`,
     `A NEW procedural step (committee vote, plenary referral, new reading, new dated measurement/status update) is NOT a duplicate of earlier background context (adds_new_fact=true, likely_duplicate=false).`,
     `Evaluate ALL checks below in ONE JSON response.`,
-    `1) source_supports_fact (HARD YES/NO — MUST BE true): Does the cited source/excerpt actually state this specific dated fact, figure, or quote without fabrication, hallucination, or distortion? Answer false if fabricated, misquoted, or unsupported.`,
+    `1) source_supports_fact (HARD YES/NO — MUST BE true): Verify the SUBMITTED NOTE ONLY against the SOURCE EXCERPT (the exact fetched body text of the attached URL). Does that excerpt actually state this specific dated fact, figure, or quote without fabrication, hallucination, or distortion? Answer false if the excerpt does not contain it, is fabricated, misquoted, unsupported, or is an error/block page.`,
     `2) exact_entity_match (boolean — MUST BE true): Is this about the right entity/country/bill/match/project named in the market (NOT a completely unrelated bill, scrutin, or version)?`,
     `3) matches_resolution_criteria (0.0-1.0 — pass >= 0.55): how directly does this dated fact bear on the exact resolution criteria? A dated development/measurement/procedural step that shifts the outcome probability qualifies even pre-resolution.`,
     `4) adds_new_fact / likely_duplicate: likely_duplicate is true ONLY if the exact same fact/date is already in KNOWN NOTES. A new procedural step, new date, or new figure is false.`,
@@ -1340,6 +1380,115 @@ function buildConsolidatedCheckPrompt(
   ]
     .join("\n")
     .slice(0, 8000);
+}
+
+// ---------------------------------------------------------------------------
+// Freshness gate — English mainstream news, GitHub/software releases, and
+// sports/chess scores older than 12h are always zero-value trash (a
+// competitor already submitted them). Local-language primary sources and
+// brand-new markets (<2h listed, 0 submissions) are exempt.
+// ---------------------------------------------------------------------------
+
+const FRESHNESS_MAX_AGE_MS = 12 * 3600 * 1000;
+const NEW_MARKET_WINDOW_MS = 2 * 3600 * 1000;
+
+const GITHUB_HOST = /(^|\.)github\.com$/i;
+const SPORTS_CHESS_RE =
+  /\b(chess|fide|carlsen|nakamura|world\s+championship\s+game|match\s+score|game\s+\d+\s+of\s+\d+|grandmaster|football|soccer|nba|nfl|mlb|nhl|cricket|tennis|olympics?)\b/i;
+
+export function failsFreshnessGate(
+  market: CompetitionMarket,
+  candidate: FactCheckCandidate,
+  opts: { nowMs?: number; marketSubmissionsCount?: number } = {},
+): boolean {
+  const nowMs = opts.nowMs ?? Date.now();
+  const dateMs = Date.parse(candidate.dateUtc ?? "");
+  const updMs = Date.parse(candidate.updatedAtUtc ?? "");
+  const factMs = Math.max(
+    ...(Number.isFinite(dateMs) ? [dateMs] : []),
+    ...(Number.isFinite(updMs) ? [updMs] : []),
+  );
+  if (!Number.isFinite(factMs)) return false;
+  // Future-dated fixtures are not stale — only positive age fails.
+  if (nowMs - factMs <= FRESHNESS_MAX_AGE_MS) return false;
+
+  // Brand-new market (<2h listed) with zero submissions: even an "old"
+  // page is the first submission — let the novelty gates judge it.
+  const listedMs = Date.parse(market.listedAt);
+  if (
+    Number.isFinite(listedMs) &&
+    nowMs - listedMs < NEW_MARKET_WINDOW_MS &&
+    (opts.marketSubmissionsCount ?? 0) === 0
+  ) {
+    return false;
+  }
+
+  // Local-language primary sources are exempt — niche-language official
+  // pages stay valuable long after English coverage moves on.
+  const lang = (candidate.sourceLanguage ?? "en").toLowerCase();
+  if (lang !== "en" && lang !== "") return false;
+
+  let host = "";
+  try {
+    host = candidate.sourceUrl
+      ? new URL(candidate.sourceUrl).hostname.toLowerCase()
+      : "";
+  } catch {
+    host = "";
+  }
+  const sType = (candidate.sourceType ?? "").toLowerCase();
+  const blob = `${market.question} ${market.resolutionCriteria ?? ""} ${candidate.claim ?? ""}`;
+
+  const isGithub =
+    GITHUB_HOST.test(host) ||
+    /github|release|tag|version|changelog/.test(sType) ||
+    sType === "github_api";
+  const isSportsChess = SPORTS_CHESS_RE.test(blob) || /chess|sports?/.test(sType);
+  // English: ANY non-official source (news, press, blog, aggregator) goes
+  // stale in 12h — only .gov/parliament/court/stats/organizer domains stay
+  // exempt (unless GitHub/release/sports above).
+  const isNonOfficialSource = !isOfficialPrimaryDomain(
+    candidate.sourceUrl,
+    market,
+  );
+
+  return isGithub || isSportsChess || isNonOfficialSource;
+}
+
+// ---------------------------------------------------------------------------
+// Same-market 6h cooldown — two submissions on ONE market inside 6 hours is
+// a wasted slot UNLESS the new evidence is a material delta: a fresh
+// threshold reading, a tag-pushed event, or a distinct newer procedural
+// step than the last submission carried.
+// ---------------------------------------------------------------------------
+
+export const SAME_MARKET_COOLDOWN_MS = 6 * 3600 * 1000;
+
+export function failsSameMarketCooldown(
+  db: Pick<DelphiDb, "lastSubmissionForMarket"> | undefined,
+  market: CompetitionMarket,
+  candidate: FactCheckCandidate,
+  nowMs = Date.now(),
+): boolean {
+  const lastSub = db?.lastSubmissionForMarket?.(market.address) ?? null;
+  if (!lastSub) return false;
+  const lastMs = Date.parse(lastSub.createdAt);
+  if (!Number.isFinite(lastMs) || nowMs - lastMs >= SAME_MARKET_COOLDOWN_MS) {
+    return false;
+  }
+  const blob = `${candidate.claim ?? ""} ${candidate.note ?? ""}`;
+  if (candidate.materialDelta === true) return false;
+  if (TAG_PUSHED_POSITIVE_RE.test(blob)) return false;
+  if (isDistinctProceduralStep(blob, [lastSub.note ?? ""])) {
+    // The new step must be strictly newer than the last submission's
+    // own event — a restated same-date step stays blocked.
+    const candMs = Math.max(
+      Date.parse(candidate.dateUtc ?? "") || 0,
+      Date.parse(candidate.updatedAtUtc ?? "") || 0,
+    );
+    if (Number.isFinite(candMs) && candMs > lastMs) return false;
+  }
+  return true;
 }
 
 /** Exact-subject gate: deterministic fast-fails + LLM entity/event match. */
@@ -1548,6 +1697,27 @@ export async function runFactChecks(
   // A deterministic rejection NEVER spends a checker call.
   if (!publishedAfterMarketOpened(market, candidate)) {
     failed.push("publishedAfterMarketOpened");
+  }
+  // 12h freshness gate — same recorded name (it is a staleness rejection).
+  if (
+    failsFreshnessGate(market, candidate, {
+      nowMs,
+      marketSubmissionsCount:
+        deps.db?.totalSubmissionsOnMarket?.(market.address) ?? 0,
+    })
+  ) {
+    failed.push("publishedAfterMarketOpened");
+  }
+  // Same-market 6h cooldown — never burn two slots on one market.
+  if (failsSameMarketCooldown(deps.db, market, candidate, nowMs)) {
+    failed.push("sameMarketCooldown");
+  }
+  // Note-integrity lock — fetch-error admissions / site-chrome leaks.
+  if (
+    failsNoteIntegrityCheck(candidate.note) !== null ||
+    failsNoteIntegrityCheck(candidate.claim) !== null
+  ) {
+    failed.push("noteIntegrity");
   }
   // Junk-source ban: official domains, organizers AND credible press all
   // pass — ONLY social/blog/wiki/prediction-market/aggregator/forecast junk

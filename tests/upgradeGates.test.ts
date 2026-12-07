@@ -346,8 +346,6 @@ describe("local DRY_RUN default (live only when explicitly enabled)", () => {
 // ---------------------------------------------------------------------------
 
 import {
-  FIRST_PAY_AUTO_MIN_OVERALL,
-  FIRST_PAY_HOLD_MIN_OVERALL,
   hasCalculationEvidence,
   isBorderlineBand,
 } from "../src/config/scoring.js";
@@ -378,16 +376,13 @@ describe("yield guard primitives (pre-first-pay)", () => {
     ).toBe(false);
   });
 
-  it("pre-first-pay bars: auto 8.5, hold 7.5; post-first-pay: auto 8.0, hold 7.0", () => {
-    expect(FIRST_PAY_AUTO_MIN_OVERALL).toBe(8.5);
-    expect(FIRST_PAY_HOLD_MIN_OVERALL).toBe(7.5);
-    // Hold band at the pre-first-pay 7.5 floor.
+  it("isBorderlineBand: pillar floor + safety gate", () => {
     const c75 = { ...strongScore(), overall: 7.5, novelty: 6, relevance: 7, sourceStrength: 6 };
-    expect(isBorderlineBand(c75, FIRST_PAY_HOLD_MIN_OVERALL)).toBe(true);
-    // 7.0 is NOT inside the pre-first-pay band.
+    expect(isBorderlineBand(c75, 7.5)).toBe(true);
+    // 7.0 is NOT inside a 7.5-floor band.
     const c70 = { ...strongScore(), overall: 7.0, novelty: 6, relevance: 7, sourceStrength: 6 };
-    expect(isBorderlineBand(c70, FIRST_PAY_HOLD_MIN_OVERALL)).toBe(false);
-    // ...but IS inside the post-first-pay 7.0 band.
+    expect(isBorderlineBand(c70, 7.5)).toBe(false);
+    // ...but IS inside the default 7.0 band.
     expect(isBorderlineBand(c70)).toBe(true);
   });
 
@@ -485,7 +480,12 @@ describe("verifyJudgeReadability", () => {
       keyTerms: [],
       artifactsDir: dir,
       fetchFn: (async () => htmlRes(403, "blocked")) as typeof fetch,
-      screenshotFn: async () => ({ text: "captured text snippet", screenshotPath: shotPath }),
+      screenshotFn: async () => ({
+      text:
+        "The council approved the measure in its December session by unanimous " +
+        "vote, with all 124 members recorded in favour of the motion.",
+      screenshotPath: shotPath,
+    }),
     });
     expect(r.needsScreenshot).toBe(true);
     expect(r.reason).toBe("http_403");
@@ -538,7 +538,9 @@ describe("applyJudgeReadability — payload enforcement", () => {
       artifactsDir: dir,
       fetchFn: (async () => htmlRes(403, "blocked")) as typeof fetch,
       screenshotFn: async () => ({
-        text: "The council approved the measure in its December session by unanimous vote.",
+        text:
+          "The council approved the measure in its December session by unanimous " +
+          "vote, with all 124 members recorded in favour of the motion.",
         screenshotPath: shotPath,
       }),
     });

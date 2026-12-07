@@ -40,31 +40,11 @@ export const COMPETITION_DEADLINE_MS = Date.parse("2026-12-11T17:00:00Z");
 export const BORDERLINE_MIN_OVERALL = 7;
 export const BORDERLINE_MIN_PILLAR = 6;
 /** Leader Spy ranking boosts (hour-over-hour leader earnings x pot drops). */
-export const LEADER_SPY_MARKET_BOOST = 140;
-export const LEADER_SPY_CATEGORY_BOOST = 15;
 /** Re-research cooldown per market (unless new/sniper/drop/cutoff window). */
 export const RESEARCH_COOLDOWN_MS = 90 * 60 * 1000;
-export const CATEGORY_WEIGHTS: Record<string, number> = {
-  local_language: 28,
-  votes_government: 28,
-  cities_local: 28,
-  official_statistics: 22,
-  releases_standards: 20,
-  weather_energy_crops: 8,
-  controls: 4,
-  niche_communities: 4,
-};
 
 const MS_PER_HOUR = 60 * 60 * 1000;
-const NEW_MARKET_LISTED_WINDOW_MS = 1 * MS_PER_HOUR;
-const NEW_MARKET_POT_FULLNESS = 0.95;
-/** Competition settlement deadline — final-day push targets this window. */
-export const FINAL_SETTLEMENT_DEADLINE_MS = Date.parse("2026-12-11T17:00:00Z");
-const FRESHNESS_RANK_BOOST = 150;
-const FINAL_DAY_BOOST = 30;
 
-/** Dropping-pot boost: another entrant is earning -> find a different angle. */
-const POT_DROPPING_BOOST = 120;
 const POT_DROP_24H_MIN_USD = 0.5;
 const POT_TOTAL_DROP_MIN_USD = 1.5;
 const POT_DROPPING_MIN_REMAINING_USD = 4.0;
@@ -87,7 +67,6 @@ export function isRhinePegelonlineMarket(m: CompetitionMarket): boolean {
  * official data available, a 2nd same-direction submission becomes valuable
  * inside the last ~5h before evidence cutoff.
  */
-const CUTOFF_REFRESH_BOOST = 220;
 const CUTOFF_REFRESH_MIN_H = 0.5;
 const CUTOFF_REFRESH_MAX_H = 5;
 
@@ -121,6 +100,31 @@ export function settlementEdgeBoost(edge: number): number {
  * direction counts, and its live page enforces a real rMinNats floor of
  * 0.02 nats.
  */
+/**
+ * 50/50 settlement multiplier — a contested market pays BOTH the $20
+ * judgment AND the $30 settlement bounty, so odds near 0.50 dominate
+ * runaway 0.95 markets even though the settlement edge is smaller.
+ */
+export function contestedOddsMultiplier(oddsYes: number): number {
+  if (oddsYes >= 0.25 && oddsYes <= 0.75) return 1.8;
+  if ((oddsYes >= 0.15 && oddsYes < 0.25) || (oddsYes > 0.75 && oddsYes <= 0.85))
+    return 1.0;
+  return 0.35;
+}
+
+/** Category-focus multipliers — proven payer categories outrank controls. */
+export const CATEGORY_FOCUS_MULTIPLIERS: Record<string, number> = {
+  local_language: 1.7,
+  votes_government: 1.6,
+  cities_local: 1.5,
+  niche_communities: 1.4,
+  weather_energy_crops: 1.2,
+  official_statistics: 1.1,
+};
+const CATEGORY_FOCUS_RELEASES_SNIPER = 1.5;
+const CATEGORY_FOCUS_RELEASES_IDLE = 0.7;
+const CATEGORY_FOCUS_DEFAULT = 0.6;
+
 export function expectedMoveNats(
   baselineProbYes: number,
   ourProbYes: number,
@@ -175,9 +179,9 @@ export function expectedMoveBoost(nats: number): number {
  * Yield Guard (pre-first-pay): while `paidCount() === 0`, auto-submit needs
  * BOTH models at this bar plus an official-primary source with calculation.
  */
-export const FIRST_PAY_AUTO_MIN_OVERALL = 8.5;
+
 /** Pre-first-pay HOLD band: 7.5–8.4 dual-model -> Send/Skip approval. */
-export const FIRST_PAY_HOLD_MIN_OVERALL = 7.5;
+
 
 /**
  * Concrete arithmetic evidence: an attached CSV always counts; otherwise the
@@ -293,11 +297,16 @@ export function scoreMarketForRanking(
     Math.min(market.odds.yes, market.odds.no) * 2,
   );
   const learnMultiplier = ctx.learnMultiplier ?? 1;
+  const catMult =
+    market.category === "releases_standards"
+      ? sniperActive
+        ? CATEGORY_FOCUS_RELEASES_SNIPER
+        : CATEGORY_FOCUS_RELEASES_IDLE
+      : (CATEGORY_FOCUS_MULTIPLIERS[market.category ?? ""] ??
+        CATEGORY_FOCUS_DEFAULT);
   const sourceFocusMultiplier = isLocalLanguageOfficialMarket(market)
-    ? 1.6
-    : market.category === "releases_standards" && !sniperActive
-      ? 0.45
-      : 1.0;
+    ? Math.max(catMult, 1.7)
+    : catMult;
   // Pot multiplier: untouched big pots rank first; falling pots demote
   // (competitors already took the obvious fact) unless a snipe window is on.
   const potMultiplier = !potPriority
@@ -330,14 +339,16 @@ export function scoreMarketForRanking(
       : 1;
   const score =
     (judgementRemainingUsd *
-      directionConfidence *
       Math.max(1, Math.min(120, Math.max(0, hoursToCutoff))) *
+      contestedOddsMultiplier(market.odds.yes) *
       oddsDistance *
       learnMultiplier *
       sourceFocusMultiplier +
       (brandNew ? 100_000 : 0) +
       (sniperActive ? 50_000 : 0) +
-      (preCutoffRush ? 25_000 : 0) +
+      // Final-6h pre-cutoff sniper: beats untouched-market blitz (+200k)
+      // every time — a closing market always jumps to the queue front.
+      (preCutoffRush ? 250_000 : 0) +
       // Empty-market blitz: a market with ZERO of our submissions always
       // outranks one we already covered — untouched markets lead the sweep.
       ((ctx.existingSubmissionsOnMarket ?? 0) === 0 ? 200_000 : 0)) *

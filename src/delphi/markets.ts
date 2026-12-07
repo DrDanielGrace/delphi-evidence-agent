@@ -1,17 +1,16 @@
 import type { Config } from "../config/env.js";
 import type { DelphiDb, MarketRow } from "../db/sqlite.js";
-import {
-  LEADER_SPY_CATEGORY_BOOST,
-  LEADER_SPY_MARKET_BOOST,
-  scoreMarketForRanking,
-} from "../config/scoring.js";
+import { scoreMarketForRanking } from "../config/scoring.js";
 import type { CompetitionMarket, MarketRanking } from "../types.js";
 import {
   hasOfficialApiMatch,
   isUsNwsRiverMarket,
   officialApiMatchName,
 } from "../sources/officialApis.js";
-import { matchLocalPrimary } from "../sources/recipes/localPrimary.js";
+import {
+  detectNativeLanguage,
+  matchLocalPrimary,
+} from "../sources/recipes/localPrimary.js";
 
 export interface MarketsFetchResult {
   markets: CompetitionMarket[];
@@ -73,7 +72,8 @@ export function rankOpenMarkets(
       const lp = matchLocalPrimary(market);
       const expectedSourceType =
         lp?.sourceType ?? officialApiMatchName(market);
-      const expectedLang = lp?.sourceLanguage ?? "en";
+      const expectedLang =
+        detectNativeLanguage(market)?.lang ?? lp?.sourceLanguage ?? "en";
       const firstHttpDataSource =
         (market.dataSources ?? []).find((u) => /^https?:/i.test(u)) ?? null;
       const ranking = scoreMarketForRanking(market, {

@@ -160,7 +160,6 @@ const RECIPE_OFFICIAL_URL: Record<string, string> = {
   german_gov_court: "https://www.bundestag.de/",
   eu_curia: "https://eur-lex.europa.eu/",
   brazil_fipe_pt: "https://www.fipe.org.br/",
-  pegelonline_de: "https://www.elwis.de/",
   central_bank_speeches: "https://www.federalreserve.gov/newsevents/speeches.htm",
   national_stats_and_parliaments: "https://www.esri.cao.go.jp/en/",
 };

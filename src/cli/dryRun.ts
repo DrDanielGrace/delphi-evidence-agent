@@ -38,10 +38,6 @@ function code(o: unknown): string {
   return "```json\n" + JSON.stringify(o, null, 2) + "\n```";
 }
 
-function secondOpinionLabel(s: SampleNote): string {
-  return s.secondOpinionPassed === false ? "not run / unavailable" : "not run";
-}
-
 function sampleSection(i: number, s: SampleNote): string {
   const sc = s.scores;
   return [
@@ -61,13 +57,7 @@ function sampleSection(i: number, s: SampleNote): string {
     `**DeepSeek score:** overall=${sc.overall} novelty=${sc.novelty} relevance=${sc.relevance} sourceStrength=${sc.sourceStrength} ` +
       `· contradictsStrongOdds=${sc.contradictsStrongOdds} · safetyPassed=${sc.safetyPassed} · verdict=${sc.verdictPrediction}`,
     "",
-    s.secondOpinion
-      ? `**Second opinion (${s.secondOpinionProvider ?? "?"}):** overall=${s.secondOpinion.overall} ` +
-        `novelty=${s.secondOpinion.novelty} relevance=${s.secondOpinion.relevance} sourceStrength=${s.secondOpinion.sourceStrength} ` +
-        `· direction=${s.secondOpinion.direction} · safetyPassed=${s.secondOpinion.safetyPassed} ` +
-        `· dual-gate ${s.secondOpinionPassed ? "PASSED" : "FAILED"}`
-      : `**Second opinion:** ${secondOpinionLabel(s)}`,
-    "",
+
     `**Rationale:** ${sc.rationale ?? "—"}`,
     s.csvPreview
       ? `\n<details><summary>CSV preview</summary>\n\n\`\`\`csv\n${s.csvPreview}\n\`\`\`\n</details>`
@@ -203,36 +193,32 @@ async function main(): Promise<void> {
   }, {
     collectSamples: REBOOT ? 5 : 3,
     sampleMinOverall: 8,
-    requireSecondOpinion: true,
     maxMarkets: MAX_DRY_RUN_MARKETS,
   });
 
   // Show the 3 highest-scoring samples, preferring distinct evidence
   // categories (fetcher used or web-search) so the preview is diverse.
-  const dual = (s: SampleNote) =>
-    s.scores.overall >= 8 && s.secondOpinionPassed === true;
   const ranked = [...research.samples].sort(
-    (a, b) =>
-      Number(dual(b)) - Number(dual(a)) || b.scores.overall - a.scores.overall,
+    (a, b) => b.scores.overall - a.scores.overall,
   );
   const TOP_N = REBOOT ? 5 : 3;
   const samples: SampleNote[] = [];
   const seenMarket = new Set<string>();
   const seenCategory = new Set<string>();
-  // Prefer distinct markets that passed BOTH gates.
+  // Prefer distinct markets + distinct evidence categories.
   for (const s of ranked) {
     if (samples.length >= TOP_N) break;
-    if (!dual(s) || seenMarket.has(s.marketAddress)) continue;
+    if (seenMarket.has(s.marketAddress)) continue;
     const cat = s.officialApiUsed ?? "web-search";
     if (seenCategory.has(cat) && samples.length < TOP_N) continue;
     samples.push(s);
     seenMarket.add(s.marketAddress);
     seenCategory.add(cat);
   }
-  // Backfill with distinct-market dual-passers, then best-scored others.
+  // Backfill with distinct-market samples, then best-scored others.
   for (const s of ranked) {
     if (samples.length >= TOP_N) break;
-    if (!samples.includes(s) && dual(s) && !seenMarket.has(s.marketAddress)) {
+    if (!samples.includes(s) && !seenMarket.has(s.marketAddress)) {
       samples.push(s);
       seenMarket.add(s.marketAddress);
     }
@@ -358,8 +344,6 @@ async function main(): Promise<void> {
     direction: (first?.direction as "yes" | "no") ?? "yes",
     keyFact: (first?.summaryOneLine ?? first?.note ?? "").slice(0, 240),
     dsOverall: first?.scores.overall ?? 0,
-    soOverall: first?.secondOpinion?.overall,
-    soProvider: first?.secondOpinionProvider,
     minutesLeft: 45,
   });
   const tgTop = formatTopHtml({
@@ -390,7 +374,6 @@ async function main(): Promise<void> {
     "",
     `Showing top ${samples.length} of ${research.samples.length} scored sample(s) ` +
       `(${research.samples.filter((s) => s.scores.overall >= 8).length} at DS overall>=8, ` +
-      `${research.samples.filter((s) => s.secondOpinionPassed).length} dual-gate passers, ` +
       `${research.marketsConsidered} markets evaluated).`,
     "",
     // Reboot top-5 table: market, primary source + URL, language, why novel,
@@ -404,7 +387,7 @@ async function main(): Promise<void> {
           ...samples.map((s, i) =>
             `| ${i + 1} | ${s.marketQuestion.slice(0, 60)} | ` +
             `${s.candidate.sourceType ?? "web"} · ${s.candidate.sourceLanguage ?? "en"} · ${s.candidate.sourceUrl.slice(0, 60)} | ` +
-            `${s.scores.overall} | ${s.secondOpinion ? s.secondOpinion.overall : "—"} | ` +
+            `${s.scores.overall} | — | ` +
             `${(s.scores.rationale ?? "").slice(0, 90)} |`,
           ),
           "",

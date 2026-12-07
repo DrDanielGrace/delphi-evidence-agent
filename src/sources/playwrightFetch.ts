@@ -29,6 +29,8 @@ export interface PageContent {
   text: string;
   rendered: "http" | "playwright";
   screenshotPath?: string;
+  /** HTTP status code from fetch/Playwright navigation (200 = ok). */
+  httpStatus?: number;
   /** Last-Modified / article:modified_time / JSON-LD dateModified (ISO UTC). */
   updatedAtUtc?: string;
 }
@@ -163,7 +165,7 @@ async function renderInContext(
   });
   try {
     const page = await context.newPage();
-    await page.goto(url, {
+    const resp = await page.goto(url, {
       waitUntil: "domcontentloaded",
       timeout: opts.timeoutMs ?? 30_000,
     });
@@ -183,6 +185,7 @@ async function renderInContext(
       text: text.slice(0, MAX_TEXT_CHARS),
       rendered: "playwright",
       screenshotPath,
+      httpStatus: resp?.status(),
     };
   } finally {
     await context.close().catch(() => undefined);
@@ -241,6 +244,7 @@ export async function fetchPageContent(
           contentType: ct,
           text: text.slice(0, MAX_TEXT_CHARS),
           rendered: "http",
+          httpStatus: res.status,
           updatedAtUtc: lastMod,
         };
       }
@@ -259,6 +263,7 @@ export async function fetchPageContent(
             contentType: ct,
             text: text.slice(0, MAX_TEXT_CHARS),
             rendered: "http",
+            httpStatus: res.status,
             updatedAtUtc: extractModifiedTime(html) ?? lastMod,
           };
         }

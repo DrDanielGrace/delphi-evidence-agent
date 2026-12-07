@@ -6,6 +6,7 @@
  */
 import { readFileSync } from "node:fs";
 import { fetchPageContent } from "./playwrightFetch.js";
+import { isErrorOrBlockPageText } from "../utils/sanitize.js";
 
 const UA = "Mozilla/5.0 (compatible; DelphiJudgeCheck/1.0)";
 const TIMEOUT_MS = 12_000;
@@ -23,6 +24,8 @@ export interface JudgeReadability {
   screenshotPath?: string;
   extractedSnippet?: string;
   reason: string;
+  /** Rendered page is an error/block wall — abort the submit entirely. */
+  blockedErrorPage?: boolean;
 }
 
 /**
@@ -123,10 +126,21 @@ export async function verifyJudgeReadability(args: {
   const capture = async (reason: string): Promise<JudgeReadability> => {
     let screenshotPath: string | undefined;
     let extractedSnippet: string | undefined;
+    let blockedErrorPage = false;
     try {
       const page = await screenshotFn(args.url, args.artifactsDir);
-      screenshotPath = page.screenshotPath;
-      extractedSnippet = extractCleanSnippet(page.text, args.keyTerms);
+      // A Playwright-rendered error/block wall (Access Denied, HTTP 474,
+      // Cloudflare interstitial) is NOT a readable page — flag it so the
+      // submit is aborted rather than attaching a screenshot of an error.
+      if (
+        (page.text ?? "").length < 120 ||
+        isErrorOrBlockPageText(page.text)
+      ) {
+        blockedErrorPage = true;
+      } else {
+        screenshotPath = page.screenshotPath;
+        extractedSnippet = extractCleanSnippet(page.text, args.keyTerms);
+      }
     } catch {
       /* screenshot unavailable — flag still stands, note keeps its links */
     }
@@ -136,6 +150,7 @@ export async function verifyJudgeReadability(args: {
       needsScreenshot: true,
       screenshotPath,
       extractedSnippet,
+      blockedErrorPage: blockedErrorPage || undefined,
       reason,
     };
   };

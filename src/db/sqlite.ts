@@ -1467,6 +1467,7 @@ export class DelphiDb {
     direction: Direction | null;
     sourceUrl: string | null;
     sourceType: string | null;
+    sourceLanguage: string | null;
     note: string | null;
     status: string;
     blockReason: string | null;
@@ -1477,7 +1478,7 @@ export class DelphiDb {
     const rows = this.db
       .prepare(
         `SELECT id, market_address, claim, direction, source_url, source_type,
-                note, status, block_reason, rationale, created_at
+                source_language, note, status, block_reason, rationale, created_at
          FROM candidates
          WHERE status IN ('awaiting_checker', 'drafting') AND created_at <= ?
          ORDER BY created_at ASC LIMIT ?`,
@@ -1490,6 +1491,7 @@ export class DelphiDb {
       direction: (r.direction as Direction) ?? null,
       sourceUrl: (r.source_url as string) ?? null,
       sourceType: (r.source_type as string) ?? null,
+      sourceLanguage: (r.source_language as string) ?? null,
       note: (r.note as string) ?? null,
       status: r.status as string,
       blockReason: (r.block_reason as string) ?? null,
@@ -1728,6 +1730,7 @@ export class DelphiDb {
     direction: Direction | null;
     sourceUrl: string | null;
     sourceType: string | null;
+    sourceLanguage: string | null;
     note: string | null;
     blockReason: string | null;
     rationale: string | null;
@@ -1735,7 +1738,7 @@ export class DelphiDb {
     const rows = this.db
       .prepare(
         `SELECT id, market_address, claim, direction, source_url, source_type,
-                note, block_reason, rationale
+                source_language, note, block_reason, rationale
            FROM candidates WHERE status = 'awaiting_checker'
            ORDER BY id LIMIT ?`,
       )
@@ -1747,6 +1750,7 @@ export class DelphiDb {
       direction: (r.direction as Direction) ?? null,
       sourceUrl: (r.source_url as string) ?? null,
       sourceType: (r.source_type as string) ?? null,
+      sourceLanguage: (r.source_language as string) ?? null,
       note: (r.note as string) ?? null,
       blockReason: (r.block_reason as string) ?? null,
       rationale: (r.rationale as string) ?? null,
@@ -1812,13 +1816,14 @@ export class DelphiDb {
       .run(so.provider, so.overall, so.json ?? null, id);
   }
 
-  getCandidateById(id: number): { scores: ScoreCandidate; direction: Direction | null } | null {
+  getCandidateById(id: number): { scores: ScoreCandidate; direction: Direction | null; sourceUrl: string | null } | null {
     const r = this.db
       .prepare("SELECT * FROM candidates WHERE id = ?")
       .get(id) as Record<string, unknown> | undefined;
     if (!r) return null;
     return {
       direction: (r.direction as Direction) ?? null,
+      sourceUrl: (r.source_url as string) ?? null,
       scores: {
         novelty: (r.novelty as number) ?? 0,
         relevance: (r.relevance as number) ?? 0,
@@ -1840,9 +1845,11 @@ export class DelphiDb {
   getQueuedReserveCandidates(limit = 10): {
     id: number;
     marketAddress: string;
+    claim: string | null;
     direction: Direction | null;
     sourceUrl: string | null;
     note: string | null;
+    rationale: string | null;
     queuePriority: number;
     createdAt: string;
     attachmentPath: string | null;
@@ -1863,11 +1870,13 @@ export class DelphiDb {
     return rows.map((r) => ({
       id: r.id as number,
       marketAddress: r.market_address as string,
+      claim: (r.claim as string) ?? null,
       direction: (r.direction as Direction) ?? null,
       sourceUrl: (r.source_url as string) ?? null,
       sourceType: (r.source_type as string) ?? null,
       sourceLanguage: (r.source_language as string) ?? null,
       note: (r.note as string) ?? null,
+      rationale: (r.rationale as string) ?? null,
       queuePriority: (r.queue_priority as number) ?? 0,
       createdAt: (r.created_at as string) ?? "",
       attachmentPath: (r.attachment_path as string) ?? null,
@@ -2328,6 +2337,46 @@ export class DelphiDb {
       .prepare("SELECT * FROM submissions WHERE id = ?")
       .get(id) as Record<string, unknown> | undefined;
     return row ? this.rowToSubmission(row) : null;
+  }
+
+  /** Latest real submission on a market — same-market cooldown gate input. */
+  lastSubmissionForMarket(marketAddress: string): SubmissionRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM submissions WHERE market_address = ?
+         AND status NOT IN ('dry_run_preview')
+         ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(marketAddress) as Record<string, unknown> | undefined;
+    return row ? this.rowToSubmission(row) : null;
+  }
+
+  /** Per-category conversion + earned USD — 3h performance summary input. */
+  categoryEarningsSummary(): {
+    category: string;
+    paid: number;
+    total: number;
+    earnedUsd: number;
+  }[] {
+    const rows = this.db
+      .prepare(
+        `SELECT COALESCE(NULLIF(s.market_category,''), m.category, 'uncategorized') AS cat,
+                SUM(CASE WHEN CAST(COALESCE(s.bounty_amount,'0') AS REAL) > 0 THEN 1 ELSE 0 END) AS paid,
+                COUNT(*) AS total,
+                COALESCE(SUM(CAST(COALESCE(s.bounty_amount,'0') AS REAL)), 0) / 1000000.0 AS earned
+         FROM submissions s
+         LEFT JOIN markets m ON m.address = s.market_address
+         WHERE s.status NOT IN ('dry_run_preview')
+         GROUP BY cat
+         ORDER BY earned DESC, cat ASC`,
+      )
+      .all() as { cat: string; paid: number; total: number; earned: number }[];
+    return rows.map((r) => ({
+      category: r.cat,
+      paid: r.paid,
+      total: r.total,
+      earnedUsd: r.earned,
+    }));
   }
 
   /** All our submissions on a market — used to decide whether a settled

@@ -4,7 +4,10 @@ import type { CompetitionMarket } from "../types.js";
 import type { ProviderRouter, QuotaMode } from "../llm/providerRouter.js";
 import { fetchPageContent } from "./playwrightFetch.js";
 import { matchSoftwareRelease } from "./recipes/softwareReleases.js";
-import { sanitizeScrapedText } from "../utils/sanitize.js";
+import {
+  isErrorOrBlockPageText,
+  sanitizeScrapedText,
+} from "../utils/sanitize.js";
 
 const UA = "cg-research-miner/1.0";
 /** Search-result cache: 20 min — markets move hourly; 6h results are stale. */
@@ -844,6 +847,14 @@ export async function fetchSanitizedPage(
     fetchFn: opts.fetchFn,
   });
   const text = sanitizeScrapedText(page.text);
+  // Error/block pages (403/404/429/474/5xx, Cloudflare walls, captchas) are
+  // NOT evidence — return empty and NEVER cache the error body in url_cache.
+  if (
+    (page.httpStatus !== undefined && page.httpStatus !== 200) ||
+    isErrorOrBlockPageText(text)
+  ) {
+    return "";
+  }
   // A page published before the market listed but UPDATED inside the
   // window is fresh evidence — the extractor/candidate carries this stamp
   // so publishedAfterMarketOpened can honor it.
