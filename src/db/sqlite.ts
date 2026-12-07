@@ -2030,6 +2030,17 @@ export class DelphiDb {
     return row.n;
   }
 
+  /** Submissions created in the current UTC hour. */
+  submitsThisHourUtc(): number {
+    const hour = nowIso().slice(0, 13);
+    const row = this.db
+      .prepare(
+        "SELECT COUNT(*) AS n FROM submissions WHERE substr(created_at,1,13) = ?",
+      )
+      .get(hour) as { n: number };
+    return row.n;
+  }
+
   /** Top blocked/rejected candidates today — for the qualifier-pace alert. */
   blockedToday(limit = 3): {
     marketAddress: string;

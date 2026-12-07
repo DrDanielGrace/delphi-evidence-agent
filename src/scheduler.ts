@@ -58,6 +58,7 @@ import {
   formatVerdictV2,
   uiV2Enabled,
   upsertDiscordDashboard,
+  upsertTelegramDashboard,
 } from "./notify/uiV2.js";
 
 export interface SchedulerDeps extends ResearchDeps {
@@ -77,6 +78,7 @@ const SEARCH_SWEEP_INTERVAL_MS = 8 * 60 * 1000; // 8m periodic refresh
 const MASTER_TICK_MS = 5 * 1000; // ONE master tick for every scheduled task
 const MAX_WORKER_CONCURRENCY = 10; // market workers never block each other
 const BLOCKED_HOST_ALERT_MS = 6 * 3600e3; // max 1 alert per blocked host per 6h
+const HOST_RECOVERY_ALERT_COOLDOWN_MS = 6 * 3600e3; // max 1 recovery ping per host per 6h
 const HOST_SUMMARY_INTERVAL_MS = 3 * 3600e3; // one host status summary per 3h
 /** Recoveries accumulated between 3h host summaries (singleton scheduler). */
 const recentHostRecoveries: RecoveredHost[] = [];
@@ -141,8 +143,15 @@ export async function runHostAlerting(
   const now = Date.now();
 
   // Recovery alerts — a previously blocked host just served a clean response.
+  // Deduped to ONE ping per host per 6h — an oscillating broken-page/healthy-
+  // API host must never spam repeated "Host recovered" alerts (the 3h
+  // summary still lists every recovery event).
   for (const r of guard.drainRecoveredHosts()) {
     recentHostRecoveries.push(r);
+    const key = `host_recovery_alert_${r.host}`;
+    const last = Date.parse(deps.db.getState(key) ?? "") || 0;
+    if (now - last < HOST_RECOVERY_ALERT_COOLDOWN_MS) continue;
+    deps.db.setState(key, new Date(now).toISOString());
     await deps.telegram
       .sendUrgent(
         `✅ Host recovered: ${r.host} (now polling every ${Math.round(r.intervalMs / 1000)}s)`,
@@ -249,6 +258,10 @@ async function handleTerminalSubmission(
   // 3-strike auto-stop: this verdict may have just counted as a strike —
   // at >=3 in 24h auto-submit pauses and ONE urgent alert fires.
   await updateStrikeCount(deps);
+
+  // Verdict just landed — refresh the pinned Telegram dashboard NOW so it
+  // never sits stale at an old judged count until the next housekeep.
+  await upsertTelegramDashboard(deps.db, deps.telegram).catch(() => {});
 
   const market = deps.db.getMarket(sub.marketAddress);
   const question = market?.question ?? sub.marketAddress;
@@ -945,6 +958,8 @@ export function startScheduler(deps: SchedulerDeps): () => void {
     if (uiV2Enabled()) {
       await upsertDiscordDashboard(deps.db, deps.discord).catch(() => {});
     }
+    // Pinned Telegram status — edits send zero notification pings.
+    await upsertTelegramDashboard(deps.db, deps.telegram).catch(() => {});
 
     // 8:00 AM WAT daily re-ping of held approvals (once per WAT day).
     const nowWat = new Date();
@@ -1081,6 +1096,7 @@ export function startScheduler(deps: SchedulerDeps): () => void {
   // drafts see the ranked set right away instead of waiting 3h).
   void (async () => {
     await pollMarkets().catch((e) => reportTaskError("marketsPoll", e));
+    await upsertTelegramDashboard(deps.db, deps.telegram).catch(() => {});
     await rebuildCalendar().catch((e) => reportTaskError("calendarRebuild", e));
     lastRun.set("leaderboard", Date.now() - LEADERBOARD_INTERVAL_MS); // due now
     tick();

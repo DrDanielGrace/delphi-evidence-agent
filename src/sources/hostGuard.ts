@@ -121,7 +121,8 @@ const API_MIN_INTERVAL_MS = 30_000; // APIs/feeds may speed up to 30s
 const CLEAN_PROMOTE_MS = 30 * 60_000; // 30m clean before stepping faster
 const SLOWDOWN_HOLD_MS = 30 * 60_000; // 30m hold after trouble before promoting
 const MAX_HOST_INTERVAL_MS = 1_800_000; // 30 min max
-const SLOW_RESPONSE_MS = 6_000; // response slower than this counts as trouble
+const SLOW_RESPONSE_MS = 10_000; // response slower than this counts as trouble
+                                 // (transatlantic gov APIs take 6-7s normally)
 const BURST_TOLERANT_INTERVAL_MS = 12_000; // 12s inside a burst window
 const FEED_KINDS = new Set(["api", "json", "rss", "atom"]);
 /** Documented slower floors observed live (strict per-host rate limits). */
@@ -260,6 +261,15 @@ export class HostGuard {
     now: number,
   ): void {
     if (st.firstBlockedAt !== null) {
+      // True recovery: step the interval back DOWN toward safe speed —
+      // a host stuck at 960s/1800s after one 403 must never stay there.
+      // <=4min resets straight to the 2min initial; anything slower halves.
+      st.intervalMs =
+        st.intervalMs <= 240_000
+          ? INITIAL_HOST_INTERVAL_MS
+          : Math.max(INITIAL_HOST_INTERVAL_MS, Math.round(st.intervalMs / 2));
+      st.holdUntilMs = 0;
+      st.cleanSinceMs = now; // 30m clean from here continues stepping down
       this.recoveredHosts.push({
         host,
         intervalMs: st.intervalMs,

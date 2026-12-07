@@ -112,12 +112,12 @@ describe("adaptive per-host pacing", () => {
     expect(g2.effectivePollIntervalMs(waf, "page", true)).not.toBe(12_000);
     expect(db.getHostPacing("waf.example")?.last_cause).toBe("waf_block");
 
-    // --- slow (>6s) 200 → also doubles ---
+    // --- slow (>10s) 200 → also doubles (6-7s transatlantic APIs are normal) ---
     const slow = "https://slow.example/x";
     const g3 = guard(
       undefined,
       vi.fn(async () => {
-        nowMs += 7_000;
+        nowMs += 11_000;
         return okRes();
       }),
     );
@@ -362,5 +362,182 @@ describe("cleanup regression", () => {
       }
     }
     expect(offenders).toEqual([]);
+  });
+});
+
+describe("recovery step-down (Bug 1)", () => {
+  it("a recovered host's interval steps back DOWN, clears the hold, and keeps promoting every 30m clean", async () => {
+    const db = new DelphiDb(":memory:");
+    const fetchFn = vi.fn(async () => new Response("no", { status: 403 }));
+    const g = guard(db, fetchFn);
+    const api = "https://oscillate.example/api/data";
+    const iv = () => g.effectivePollIntervalMs(api, "api", false);
+
+    // Three 403 episodes stair-step the learned interval 120s → 960s.
+    await g.fetch(api, {}, { kind: "api" }); // blocked 15m
+    nowMs += 20 * 60_000;
+    await g.fetch(api, {}, { kind: "api" }); // blocked 30m
+    nowMs += 35 * 60_000;
+    await g.fetch(api, {}, { kind: "api" }); // blocked 60m
+    expect(iv()).toBe(960_000);
+
+    // Clean 200 past blockedUntil → RECOVERY: 960s halves to 480s, hold
+    // cleared, cleanSince restarted — never stuck at the inflated interval.
+    nowMs += 65 * 60_000;
+    fetchFn.mockResolvedValueOnce(okRes());
+    const r = await g.fetch(api, {}, { kind: "api" });
+    expect(r.ok).toBe(true);
+    expect(iv()).toBe(480_000);
+    const rec = g.drainRecoveredHosts();
+    expect(rec).toHaveLength(1);
+    expect(rec[0]!.host).toBe("oscillate.example");
+    const pacing = db.getHostPacing("oscillate.example")!;
+    expect(pacing.interval_ms).toBe(480_000);
+    expect(pacing.hold_until_ms).toBe(0);
+    expect(pacing.clean_since_ms).toBe(nowMs);
+
+    // 30m clean keeps stepping it down toward the 30s API floor.
+    fetchFn.mockResolvedValue(okRes()); // host stays clean from here
+    nowMs += 31 * 60_000;
+    await g.fetch(api, {}, { kind: "api" });
+    expect(iv()).toBe(240_000);
+    nowMs += 31 * 60_000;
+    await g.fetch(api, {}, { kind: "api" });
+    expect(iv()).toBe(120_000);
+    nowMs += 31 * 60_000;
+    await g.fetch(api, {}, { kind: "api" });
+    expect(iv()).toBe(60_000);
+
+    // A host slowed only to 240s resets straight to the 120s initial.
+    const p2 = "https://mild.example/page";
+    fetchFn.mockResolvedValueOnce(new Response("no", { status: 403 }));
+    await g.fetch(p2, {}, { kind: "page" }); // 120 → 240, blocked 15m
+    nowMs += 20 * 60_000;
+    fetchFn.mockResolvedValueOnce(okRes());
+    await g.fetch(p2, {}, { kind: "page" });
+    expect(g.effectivePollIntervalMs(p2, "page", false)).toBe(120_000);
+  });
+
+  it("a 6-7s transatlantic response is NOT flagged as server_down", async () => {
+    const fetchFn = vi.fn(async () => {
+      nowMs += 6_500; // aviationweather.gov / IBGE / USDA latency
+      return okRes();
+    });
+    const g = guard(undefined, fetchFn);
+    const u = "https://slowgov.example/api/x";
+    const r = await g.fetch(u, {}, { kind: "api" });
+    expect(r.ok).toBe(true);
+    // Clean — interval stays at the 120s initial instead of doubling to 240s.
+    expect(g.effectivePollIntervalMs(u, "api", false)).toBe(120_000);
+  });
+});
+
+describe("healthy feed protects same-host page (Bug 1)", () => {
+  const mk = (db: DelphiDb) => {
+    const m = makeMarket();
+    db.upsertMarket(m);
+    db.upsertWatchedSource({
+      marketAddress: m.address,
+      url: "https://avwx.example/api/data/metar",
+      kind: "api",
+    });
+    db.upsertWatchedSource({
+      marketAddress: m.address,
+      url: "https://avwx.example/metar/data",
+      kind: "page",
+    });
+    const apiRow = db
+      .listWatchedSourcesForMarket(m.address)
+      .find((r) => r.kind === "api")!;
+    db.updateWatchedSourceCheck(apiRow.id, { hash: "h1" }); // proved healthy
+    return m;
+  };
+
+  it("a market with a healthy feed never fetches its HTML page rows", async () => {
+    const db = new DelphiDb(":memory:");
+    const m = mk(db);
+    const fetchMock = vi.fn(async (url: string) =>
+      url.includes("/metar/data")
+        ? { ok: false, status: 403, blocked: true, reason: "waf_block" }
+        : { ok: true, status: 200, text: "{}", headers: new Headers() });
+    const g = {
+      fetch: fetchMock,
+      isHostCooling: vi.fn(() => false),
+      effectivePollIntervalMs: vi.fn(() => 0),
+    } as never;
+    await pollWatchedSources(db, [m], {
+      cfg: { dryRun: true } as Config,
+      guard: g,
+      nowMs: Date.now(), // last_checked_at was stamped with real time
+    });
+    const fetched = fetchMock.mock.calls.map((c) => c[0] as string);
+    expect(fetched).toContain("https://avwx.example/api/data/metar");
+    expect(fetched).not.toContain("https://avwx.example/metar/data");
+  });
+
+  it("a 403 page row self-deletes while a same-host feed stays healthy", async () => {
+    const db = new DelphiDb(":memory:");
+    const m = mk(db);
+    // Host cooling → hasHealthyFeed false → the page still gets polled (the
+    // live aviationweather case); its 403 must delete it, not re-block the API.
+    const g = {
+      fetch: vi.fn(async (url: string) =>
+        url.includes("/metar/data")
+          ? { ok: false, status: 403, blocked: true, reason: "waf_block" }
+          : { ok: false, skipped: "host_blocked" }),
+      isHostCooling: vi.fn(() => true),
+      effectivePollIntervalMs: vi.fn(() => 0),
+    } as never;
+    await pollWatchedSources(db, [m], {
+      cfg: { dryRun: true } as Config,
+      guard: g,
+      nowMs: Date.now(), // last_checked_at was stamped with real time
+    });
+    const urls = db
+      .listWatchedSourcesForMarket(m.address)
+      .map((r) => r.url);
+    expect(urls).toContain("https://avwx.example/api/data/metar");
+    expect(urls).not.toContain("https://avwx.example/metar/data");
+  });
+});
+
+describe("recovery alert dedupe (Bug 1)", () => {
+  it("oscillating block→clean→block→clean sends only ONE Host recovered alert per 6h", async () => {
+    const db = new DelphiDb(":memory:");
+    const sendUrgent = vi.fn(async (_m: string) => true);
+    const deps = { db, telegram: { sendUrgent } } as never;
+    const fetchFn = vi.fn(async () => okRes());
+    const g = guard(db, fetchFn);
+    const url = "https://flipflop.example/x";
+    const block = async () => {
+      fetchFn.mockResolvedValueOnce(new Response("no", { status: 403 }));
+      await g.fetch(url, {}, { kind: "page" });
+    };
+    const recover = async () => {
+      fetchFn.mockResolvedValueOnce(okRes());
+      await g.fetch(url, {}, { kind: "page" });
+    };
+
+    // Episode 1: blocked 15m → recover → first (and only) alert.
+    await block();
+    nowMs += 20 * 60_000;
+    await recover();
+    await runHostAlerting(deps, g);
+    // Episode 2: re-blocked 30m → recover → inside the 6h cooldown → deduped.
+    await block();
+    nowMs += 35 * 60_000;
+    await recover();
+    await runHostAlerting(deps, g);
+    // Episode 3: re-blocked 60m → recover → still deduped.
+    await block();
+    nowMs += 65 * 60_000;
+    await recover();
+    await runHostAlerting(deps, g);
+
+    const rec = sendUrgent.mock.calls
+      .map((c) => c[0] as string)
+      .filter((m) => m.includes("Host recovered"));
+    expect(rec).toHaveLength(1);
+    expect(rec[0]).toContain("flipflop.example");
   });
 });

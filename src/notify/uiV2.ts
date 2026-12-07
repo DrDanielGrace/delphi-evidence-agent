@@ -53,8 +53,9 @@ export function renderDashboardHtml(
 
   const head =
     `<b>CG Research · Delphi Arena</b>\n` +
-    `${bar(judged / 10)} <b>${judged}/10</b> judged · markets ${markets}/3\n` +
-    `${snap?.ourRank ? `#${snap.ourRank}` : "rank —"} · ` +
+    `${bar(judged / 10)} <b>${judged}/10</b> judged · markets ${markets}/3` +
+    (judged >= 10 && markets >= 3 ? " <b>✅ Qualified</b>" : "") +
+    `\n${snap?.ourRank ? `#${snap.ourRank}` : "rank —"} · ` +
     `$${(Number(snap?.ourJudgementBounties ?? 0) / 1e6).toFixed(2)} J · ` +
     `$${(Number(snap?.ourSettlementBounties ?? 0) / 1e6).toFixed(2)} S\n`;
 
@@ -64,9 +65,11 @@ export function renderDashboardHtml(
     dayStart.setUTCHours(0, 0, 0, 0);
     const u = db.usageCountsSince(dayStart.toISOString());
     const ds = db.deepseekSpendUsd();
+    const cov = db.coverageStats();
+    const submitsThisHour = opts.submitsThisHour ?? db.submitsThisHourUtc();
     const top = (snap?.top ?? []).slice(0, 3);
     body =
-      `submits this hour: ${opts.submitsThisHour ?? 0}/5 · ${paused ? "⏸ paused" : "▶ live"}\n` +
+      `submits this hour: ${submitsThisHour}/5 · ${paused ? "⏸ paused" : "▶ live"}\n` +
       `deadline ${formatHumanWat(new Date(COMPETITION_DEADLINE_MS))} ` +
       `(${Math.max(0, Math.round((COMPETITION_DEADLINE_MS - Date.now()) / 3600e3))}h left)\n\n` +
       `<b>Top 3</b>\n` +
@@ -78,9 +81,10 @@ export function renderDashboardHtml(
             )
             .join("\n")
         : "no leaderboard snapshot yet") +
-      `\n\n<b>Spend</b>\nDeepSeek ${bar(ds / 2, 8)} $${ds.toFixed(2)}/2.00\n` +
-      `Tavily ${bar(db.tavilyCountToday() / 150, 8)} ${db.tavilyCountToday()}/150\n` +
-      `serper ${u.serper ?? 0} · lite ${u.gemini_lite ?? 0} · gnd ${u.gemini_grounding ?? 0}`;
+      `\n\n<b>Spend</b>\n` +
+      `SubQ ${u.subq ?? 0} · DeepSeek ${bar(ds / 2, 8)} $${ds.toFixed(2)}/2.00\n` +
+      `G.Lite ${u.gemini_lite ?? 0} · SearXNG ${u.searxng ?? 0} · serper ${u.serper ?? 0}\n` +
+      `Coverage ${cov.researchedMarkets}/${cov.openMarkets} open markets`;
   } else if (tab === "queue") {
     const approvals = db.getActiveApprovals();
     const queued = db.getQueuedReserveCandidates(5);
@@ -154,13 +158,15 @@ export async function handleDashCallback(
       .editMessageText(msgId, renderDashboardHtml(db, tab), dashKeyboard(paused))
       .catch(() => false);
   } else {
-    await upsertPinnedDashboard(db, telegram, tab);
+    await upsertTelegramDashboard(db, telegram, tab);
   }
   return true;
 }
 
-/** Send+pin the dashboard once, then editMessageText every 5 min. */
-export async function upsertPinnedDashboard(
+/** Send+pin the dashboard once, then editMessageText every 5 min. Adopts an
+ *  already-pinned status message (e.g. VPS #46) via getChat instead of
+ *  pinning a duplicate when `tg_dashboard_msg_id` was never saved. */
+export async function upsertTelegramDashboard(
   db: DelphiDb,
   telegram: TelegramNotifier,
   tab: DashTab = "overview",
@@ -169,7 +175,14 @@ export async function upsertPinnedDashboard(
   const paused = db.getState("paused") === "1" || db.getState("auto_submit_paused") === "1";
   const html = renderDashboardHtml(db, tab);
   const kb = dashKeyboard(paused);
-  const existing = db.getState("tg_dashboard_msg_id");
+  let existing = db.getState("tg_dashboard_msg_id");
+  if (!existing) {
+    const pinned = await telegram.getPinnedMessageId?.().catch(() => null);
+    if (pinned) {
+      db.setState("tg_dashboard_msg_id", pinned);
+      existing = pinned;
+    }
+  }
   if (existing) {
     const ok = await telegram.editMessageText(existing, html, kb).catch(() => false);
     if (ok) return;

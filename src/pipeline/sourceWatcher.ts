@@ -488,6 +488,36 @@ interface DueSource {
   headers: Record<string, string>;
 }
 
+/** Hostname for same-host comparisons ("" when the URL won't parse). */
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+/** A `page` row that keeps tripping the WAF (403/blocked) while the SAME
+ *  market has a healthy structured feed on the SAME host is pure poison —
+ *  every failed HTML poll re-blocks the host the healthy API relies on.
+ *  (Live: aviationweather.gov `/metar/data` 403 vs `/api/data/metar` 200.) */
+function poisonedPageRow(
+  src: WatchedSourceRow,
+  sources: WatchedSourceRow[],
+  res: GuardFetchResult,
+): boolean {
+  if (src.kind !== "page") return false;
+  if (res.status !== 403 && res.blocked !== true) return false;
+  const srcHost = hostOf(src.url);
+  return sources.some(
+    (s) =>
+      s.id !== src.id &&
+      FEED_KINDS.has(s.kind) &&
+      s.last_hash !== null &&
+      hostOf(s.url) === srcHost,
+  );
+}
+
 /** Poll one due source; alternates are tried in the SAME pass when the
  *  primary host is blocked. Returns any triggers it fired. */
 async function pollOneSource(
@@ -506,6 +536,10 @@ async function pollOneSource(
     return out;
   }
   if (res.blocked || res.skipped === "host_blocked") {
+    if (poisonedPageRow(src, sources, res)) {
+      db.deleteWatchedSource(src.id); // never poison the healthy sibling API
+      return out;
+    }
     // Host blocked — try the market's alternates in this same pass.
     db.updateWatchedSourceCheck(src.id, {});
     const alternates = sources.filter((s) => s.id !== src.id);
@@ -539,6 +573,10 @@ async function pollOneSource(
     return out;
   }
   if (!res.ok || res.text === undefined) {
+    if (poisonedPageRow(src, sources, res)) {
+      db.deleteWatchedSource(src.id); // naiveGuard path: plain 403, no flag
+      return out;
+    }
     db.updateWatchedSourceCheck(src.id, {});
     return out;
   }
@@ -636,7 +674,8 @@ export async function pollWatchedSources(
       isInBurstWindow(entry, cutoffMs, nowMs);
 
     // Feeds/APIs are checked FIRST; a market with at least one healthy
-    // feed/API never wastes polls on a blocked HTML backup.
+    // feed/API never wastes polls on an HTML backup — cooling or not
+    // (a healthy `/api/data/metar` must stop `/metar/data` ever fetching).
     const sources = db
       .listWatchedSourcesForMarket(market.address)
       .sort(
@@ -650,12 +689,8 @@ export async function pollWatchedSources(
     );
 
     for (const src of sources) {
-      if (
-        hasHealthyFeed &&
-        !FEED_KINDS.has(src.kind) &&
-        (guard.isHostCooling?.(src.url, nowMs) ?? false)
-      ) {
-        continue; // cooling HTML backup — the healthy feed covers this market
+      if (hasHealthyFeed && !FEED_KINDS.has(src.kind)) {
+        continue; // HTML backup — the healthy feed covers this market
       }
       const lastChecked = src.last_checked_at
         ? Date.parse(src.last_checked_at)

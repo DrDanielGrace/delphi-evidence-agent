@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DelphiDb } from "../src/db/sqlite.js";
 import {
   approvalCardKeyboard,
@@ -10,6 +10,7 @@ import {
   formatApprovalResolvedHtml,
   formatVerdictV2,
   renderDashboardHtml,
+  upsertTelegramDashboard,
 } from "../src/notify/uiV2.js";
 import { formatHumanWat, formatHumanWatSmart } from "../src/utils/wat.js";
 
@@ -108,5 +109,75 @@ describe("UI v2 dashboard + cards", () => {
     const strike = formatVerdictV2({ question: "Q", direction: "yes", bountyUsd: 0, strike: true, verdict: "rejected" });
     expect(strike.silent).toBe(false);
     expect(strike.html).toContain("🚫");
+  });
+});
+
+describe("pinned Telegram dashboard (Bug 2)", () => {
+  it("adopts the existing pinned message and edits it in place with live stats", async () => {
+    const prev = process.env.UI_REDESIGN_ENABLED;
+    process.env.UI_REDESIGN_ENABLED = "1";
+    try {
+      const db = tmpDb();
+      // 10 judged across 3 markets → ✅ Qualified.
+      for (let i = 0; i < 10; i++) {
+        const addr = `0x${(i % 3).toString(16)}${"0".repeat(39)}`;
+        db.recordSubmission({
+          delphiId: `d${i}`,
+          marketAddress: addr,
+          status: "judging",
+        });
+        db.updateSubmissionByDelphiId(`d${i}`, {
+          judged: true,
+          verdict: "accepted",
+          status: "judged",
+        });
+      }
+      const edits: { id: string; html: string }[] = [];
+      const tg = {
+        getPinnedMessageId: vi.fn(async () => "46"),
+        editMessageText: vi.fn(async (id: string, html: string) => {
+          edits.push({ id, html });
+          return true;
+        }),
+        sendWithKeyboard: vi.fn(async () => "99"),
+        pinChatMessage: vi.fn(async () => true),
+        clearChatMenuButton: vi.fn(async () => true),
+      };
+
+      await upsertTelegramDashboard(db, tg as never);
+
+      expect(tg.getPinnedMessageId).toHaveBeenCalledTimes(1);
+      expect(db.getState("tg_dashboard_msg_id")).toBe("46");
+      expect(tg.sendWithKeyboard).not.toHaveBeenCalled(); // adopted, no dup pin
+      expect(edits).toHaveLength(1);
+      expect(edits[0]!.id).toBe("46");
+      expect(edits[0]!.html).toContain("10/10");
+      expect(edits[0]!.html).toContain("markets 3/3");
+      expect(edits[0]!.html).toContain("✅ Qualified");
+      expect(edits[0]!.html).toContain(
+        `submits this hour: ${db.submitsThisHourUtc()}/5`,
+      );
+      expect(edits[0]!.html).toContain("SubQ");
+      expect(edits[0]!.html).toContain("Coverage");
+
+      // A new judged verdict → next upsert edits the SAME message live.
+      db.recordSubmission({
+        delphiId: "d10",
+        marketAddress: `0x${"0".repeat(40)}`,
+        status: "judging",
+      });
+      db.updateSubmissionByDelphiId("d10", {
+        judged: true,
+        verdict: "accepted",
+        status: "judged",
+      });
+      await upsertTelegramDashboard(db, tg as never);
+      expect(edits).toHaveLength(2);
+      expect(edits[1]!.id).toBe("46");
+      expect(edits[1]!.html).toContain("11/10");
+    } finally {
+      if (prev === undefined) delete process.env.UI_REDESIGN_ENABLED;
+      else process.env.UI_REDESIGN_ENABLED = prev;
+    }
   });
 });

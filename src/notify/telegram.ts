@@ -346,6 +346,22 @@ export class TelegramNotifier {
     return res.ok;
   }
 
+  /** Current pinned message id via getChat — lets the dashboard adopt an
+   *  already-pinned status message instead of pinning a duplicate. */
+  async getPinnedMessageId(): Promise<string | null> {
+    const chatId = this.getChatId();
+    if (!chatId || !this.token) return null;
+    const res = await this.api("getChat", { chat_id: chatId }).catch(
+      () => null,
+    );
+    if (!res?.ok) return null;
+    const json = (await res.json().catch(() => null)) as {
+      result?: { pinned_message?: { message_id?: number } };
+    } | null;
+    const id = json?.result?.pinned_message?.message_id;
+    return id !== undefined ? String(id) : null;
+  }
+
   /** Reset the chat menu button to Telegram's default (no Mini App link). */
   async clearChatMenuButton(): Promise<boolean> {
     const chatId = this.getChatId();
