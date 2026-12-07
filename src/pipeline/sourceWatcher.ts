@@ -18,11 +18,12 @@ import { namedReleaseUrls } from "../sources/recipes/softwareReleases.js";
 import { sanitizeScrapedText } from "../utils/sanitize.js";
 import {
   defaultHostGuard,
+  HONEST_BOT_HEADERS,
+  INITIAL_HOST_INTERVAL_MS,
   type GuardFetchResult,
   type HostGuard,
 } from "../sources/hostGuard.js";
 
-export const WATCH_NORMAL_INTERVAL_MS = 60_000;
 export const WATCH_BURST_INTERVAL_MS = 12_000;
 export const BURST_LEAD_MS = 10 * 60_000;
 export const BURST_TAIL_MS = 30 * 60_000;
@@ -70,7 +71,7 @@ function sameDomain(a: string, b: string): boolean {
 
 /** Rotating news/wiki/social portals — never worth polling every 60s. */
 const NON_OFFICIAL_WATCH_RE =
-  /(?:^|\.)(?:bbc\.(?:com|co\.uk)|lemonde\.fr|nzz\.ch|reuters\.com|apnews\.com|bloomberg\.com|cnn\.com|nytimes\.com|wsj\.com|ft\.com|theguardian\.com|wikipedia\.org|wikimedia\.org|globalnews\.ca|cbc\.ca|timesofisrael\.com|japantimes\.co\.jp|swissinfo\.ch|news\.cn|xinhuanet\.com|nippon\.com|koreajoongangdaily\.joins\.com|reddit\.com|x\.com|twitter\.com|youtube\.com)$/i;
+  /(?:^|\.)(?:bbc\.(?:com|co\.uk)|lemonde\.fr|nzz\.ch|reuters\.com|apnews\.com|bloomberg\.com|cnn\.com|nytimes\.com|wsj\.com|ft\.com|theguardian\.com|wikipedia\.org|wikimedia\.org|globalnews\.ca|cbc\.ca|timesofisrael\.com|japantimes\.co\.jp|swissinfo\.ch|news\.cn|xinhuanet\.com|nippon\.com|koreajoongangdaily\.joins\.com|reddit\.com|x\.com|twitter\.com|youtube\.com|mutualart\.com|liquipedia\.net|err\.ee)$/i;
 
 export function isNoisyMediaHost(url: string): boolean {
   try {
@@ -80,21 +81,128 @@ export function isNoisyMediaHost(url: string): boolean {
   }
 }
 
+/** Kinds that are cheap structured data — always polled before HTML pages. */
+const FEED_KINDS = new Set(["api", "json", "rss", "atom"]);
+
+/**
+ * General domain→official-data-API upgrades (verified live). Given a blocked
+ * HTML page or a dataSource URL, return the institution's official API/feed
+ * endpoints worth polling instead — purely domain/pattern-driven, never
+ * market-name-driven.
+ */
+export function officialFeedsForUrl(
+  url: string,
+  market?: CompetitionMarket,
+): { url: string; kind: string }[] {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return [];
+  }
+  const host = u.hostname.toLowerCase();
+  const q = `${market?.question ?? ""} ${market?.resolutionCriteria ?? ""}`;
+  const out: { url: string; kind: string }[] = [];
+  const add = (url: string, kind: string) => {
+    if (!out.some((o) => o.url === url)) out.push({ url, kind });
+  };
+
+  if (/(^|\.)ibge\.gov\.br$/.test(host)) {
+    add("https://servicodados.ibge.gov.br/api/v3/noticias/?qtd=10", "api");
+    if (/ipca|inflation|cpi/i.test(q)) {
+      add(
+        "https://servicodados.ibge.gov.br/api/v3/agregados/7060/periodos/-3/variaveis/63?localidades=N1[all]",
+        "api",
+      );
+    }
+  }
+  if (/(^|\.)aviationweather\.gov$/.test(host)) {
+    const icao = /\b(?:K[A-Z]{3}|E[A-Z]{3}|C[A-Z]{3}|L[A-Z]{3}|R[A-Z]{3})\b/.exec(
+      q,
+    )?.[0];
+    if (icao) {
+      add(
+        `https://aviationweather.gov/api/data/metar?ids=${icao}&format=json`,
+        "api",
+      );
+    }
+  }
+  if (/(^|\.)usda\.gov$/.test(host)) {
+    add("https://www.nass.usda.gov/rss/news.xml", "rss");
+    if (/wasde|crop|wheat|corn|soy/i.test(q)) {
+      add(
+        "https://esmis.nal.usda.gov/publication/world-agricultural-supply-and-demand-estimates",
+        "page",
+      );
+    }
+  }
+  if (/(^|\.)riigikogu\.ee$/.test(host)) {
+    const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+    add(
+      `https://api.riigikogu.ee/api/votings?startDate=${day(Date.now() - 7 * 86400e3)}&endDate=${day(Date.now())}`,
+      "api",
+    );
+  }
+  if (/(^|\.)toronto\.ca$/.test(host)) {
+    add("https://www.toronto.ca/feed/", "rss");
+    add(
+      "https://ckan0.cf.opendata.inter.prod-toronto.ca/api/3/action/package_search?q=council&rows=5",
+      "api",
+    );
+  }
+  if (/(^|\.)legifrance\.gouv\.fr$/.test(host)) {
+    add("https://www.senat.fr/dossiers-legislatifs.html", "page");
+  }
+  if (/(^|\.)securitycouncilreport\.org$/.test(host)) {
+    add("https://press.un.org/en/rss.xml", "rss");
+  }
+  if (/(^|\.)go\.dev$/.test(host)) {
+    add("https://go.dev/dl/?mode=json", "json");
+  }
+  if (/(^|\.)nodejs\.org$/.test(host)) {
+    add("https://nodejs.org/dist/index.json", "json");
+  }
+  if (/(^|\.)parlament\.ch$/.test(host)) {
+    add("https://ws-old.parlament.ch/affairs?format=json&pageNumber=1", "api");
+  }
+  const gh = host === "github.com" ? /^\/([^/]+)\/([^/]+)/.exec(u.pathname) : null;
+  if (gh) {
+    add(
+      `https://api.github.com/repos/${gh[1]}/${gh[2]}/releases?per_page=5`,
+      "api",
+    );
+  }
+  return out;
+}
+
 /**
  * Register the official URLs worth polling for a market: dataSources,
- * officialUrlFor (recipe homes), named release feeds. First URL is primary;
- * the rest go into every row's alternate_urls_json so a blocked host fails
- * over in the same pass. At most MAX_WATCHED_SOURCES_PER_MARKET are kept.
+ * officialUrlFor (recipe homes), named release feeds — with each URL's
+ * official API/feed upgrades promoted AHEAD of the HTML pages (structured
+ * data is cheaper and less WAF-protected). HTML pages remain as secondary
+ * backups. The rest go into every row's alternate_urls_json so a blocked
+ * host fails over in the same pass. At most MAX_WATCHED_SOURCES_PER_MARKET
+ * are kept.
  */
 export function discoverWatchedSourcesForMarket(
   market: CompetitionMarket,
   db: DelphiDb,
 ): string[] {
-  const urls: string[] = [];
+  const feeds: { url: string; kind: string }[] = [];
+  const pages: { url: string; kind: string }[] = [];
+  const seen = new Set<string>();
   const push = (u: string | null | undefined) => {
-    if (u && /^https?:\/\//i.test(u) && !isNoisyMediaHost(u) && !urls.includes(u)) {
-      urls.push(u);
+    if (!u || !/^https?:\/\//i.test(u) || isNoisyMediaHost(u) || seen.has(u)) {
+      return;
     }
+    seen.add(u);
+    for (const f of officialFeedsForUrl(u, market)) {
+      if (!seen.has(f.url) && !isNoisyMediaHost(f.url)) {
+        seen.add(f.url);
+        feeds.push(f);
+      }
+    }
+    pages.push({ url: u, kind: classifySourceKind(u) });
   };
   for (const u of market.dataSources ?? []) push(u);
   push(officialUrlFor(market));
@@ -102,16 +210,16 @@ export function discoverWatchedSourcesForMarket(
   const lp = matchLocalPrimary(market);
   if (lp) push(officialUrlFor(market));
 
-  const kept = urls.slice(0, MAX_WATCHED_SOURCES_PER_MARKET);
-  for (const url of kept) {
+  const kept = [...feeds, ...pages].slice(0, MAX_WATCHED_SOURCES_PER_MARKET);
+  for (const s of kept) {
     db.upsertWatchedSource({
       marketAddress: market.address,
-      url,
-      kind: classifySourceKind(url),
-      alternateUrls: kept.filter((u) => u !== url),
+      url: s.url,
+      kind: s.kind,
+      alternateUrls: kept.map((k) => k.url).filter((u) => u !== s.url),
     });
   }
-  return kept;
+  return kept.map((k) => k.url);
 }
 
 // ---------------------------------------------------------------------------
@@ -295,7 +403,20 @@ export function watcherActiveForMarket(
 }
 
 interface GuardLike {
-  fetch(url: string, init?: RequestInit): Promise<GuardFetchResult>;
+  fetch(
+    url: string,
+    init?: RequestInit,
+    opts?: { kind?: string },
+  ): Promise<GuardFetchResult>;
+  /** Learned per-host cadence — adaptive pacing when hostLimiter is on. */
+  effectivePollIntervalMs?(
+    urlOrHost: string,
+    kind: string,
+    inBurst: boolean,
+    nowMs?: number,
+  ): number;
+  /** True when the host is blocked / circuit-open / backed-off. */
+  isHostCooling?(urlOrHost: string, nowMs?: number): boolean;
 }
 
 /** Un-guarded fallback when cfg.hostLimiterEnabled is off — direct fetch. */
@@ -304,6 +425,10 @@ const naiveGuard: GuardLike = {
     try {
       const res = await fetch(url, {
         ...init,
+        headers: {
+          ...HONEST_BOT_HEADERS,
+          ...((init?.headers ?? {}) as Record<string, string>),
+        },
         signal: init?.signal ?? AbortSignal.timeout(15_000),
       });
       const text =
@@ -313,10 +438,14 @@ const naiveGuard: GuardLike = {
         status: res.status,
         text,
         headers: res.headers,
+        reason: res.status === 404 || res.status === 410 ? "wrong_url" : undefined,
       };
     } catch (e) {
       return { ok: false, reason: e instanceof Error ? e.message : String(e) };
     }
+  },
+  effectivePollIntervalMs(_u, _k, inBurst) {
+    return inBurst ? WATCH_BURST_INTERVAL_MS : INITIAL_HOST_INTERVAL_MS;
   },
 };
 
@@ -340,7 +469,7 @@ async function pollOneSource(
 ): Promise<WatchTrigger[]> {
   const { market, src, entry, inBurst, headers } = item;
   const out: WatchTrigger[] = [];
-  const res = await guard.fetch(src.url, { headers });
+  const res = await guard.fetch(src.url, { headers }, { kind: src.kind });
   if (res.status === 304) {
     db.updateWatchedSourceCheck(src.id, {});
     return out;
@@ -350,9 +479,7 @@ async function pollOneSource(
     db.updateWatchedSourceCheck(src.id, {});
     const alternates = sources.filter((s) => s.id !== src.id);
     for (const alt of alternates) {
-      const altRes = await guard.fetch(alt.url, {
-        headers: { "User-Agent": "cg-research-miner/1.0", Accept: "*/*" },
-      });
+      const altRes = await guard.fetch(alt.url, {}, { kind: alt.kind });
       if (!altRes.ok || altRes.status === 304 || !altRes.text) {
         db.updateWatchedSourceCheck(alt.id, {
           etag: altRes.headers?.get("etag"),
@@ -374,6 +501,12 @@ async function pollOneSource(
     }
     return out; // alternates consumed this pass — next cycle re-checks.
   }
+  // Dead URL (404/410) — auto-rediscover an official feed and drop the row.
+  if (res.status === 404 || res.status === 410 || res.reason === "wrong_url") {
+    await rediscoverDeadSource(db, market, src, guard);
+    db.updateWatchedSourceCheck(src.id, {});
+    return out;
+  }
   if (!res.ok || res.text === undefined) {
     db.updateWatchedSourceCheck(src.id, {});
     return out;
@@ -392,6 +525,46 @@ async function pollOneSource(
   );
   if (fired) out.push(fired);
   return out;
+}
+
+/** A watched URL went 404/410 — swap in a live official feed: first try the
+ *  domain's official API upgrades, then `<link rel="alternate">` feeds on the
+ *  origin root. Only a live 200 replacement gets registered before the dead
+ *  row is deleted. */
+async function rediscoverDeadSource(
+  db: DelphiDb,
+  market: CompetitionMarket,
+  src: WatchedSourceRow,
+  guard: GuardLike,
+): Promise<void> {
+  const tryLive = async (url: string): Promise<boolean> => {
+    const r = await guard.fetch(url, {}, { kind: classifySourceKind(url) });
+    if (r.ok && r.status !== 304 && r.text !== undefined) {
+      db.upsertWatchedSource({
+        marketAddress: market.address,
+        url,
+        kind: classifySourceKind(url, r.headers?.get("content-type") ?? ""),
+        alternateUrls: [src.url],
+      });
+      db.deleteWatchedSource(src.id);
+      return true;
+    }
+    return false;
+  };
+  for (const f of officialFeedsForUrl(src.url, market)) {
+    if (await tryLive(f.url)) return;
+  }
+  let origin: string;
+  try {
+    origin = new URL(src.url).origin + "/";
+  } catch {
+    return;
+  }
+  const root = await guard.fetch(origin, {}, { kind: "page" });
+  if (!root.ok || !root.text) return;
+  for (const f of discoverAlternateFeeds(root.text, origin)) {
+    if (await tryLive(f)) return;
+  }
 }
 
 const WATCH_PARALLEL_WORKERS = 8;
@@ -430,19 +603,37 @@ export async function pollWatchedSources(
       opts.cfg.burstModeEnabled !== false &&
       !!entry &&
       isInBurstWindow(entry, cutoffMs, nowMs);
-    const interval = inBurst
-      ? WATCH_BURST_INTERVAL_MS
-      : WATCH_NORMAL_INTERVAL_MS;
 
-    for (const src of db.listWatchedSourcesForMarket(market.address)) {
+    // Feeds/APIs are checked FIRST; a market with at least one healthy
+    // feed/API never wastes polls on a blocked HTML backup.
+    const sources = db
+      .listWatchedSourcesForMarket(market.address)
+      .sort(
+        (a, b) => Number(FEED_KINDS.has(b.kind)) - Number(FEED_KINDS.has(a.kind)),
+      );
+    const hasHealthyFeed = sources.some(
+      (s) =>
+        FEED_KINDS.has(s.kind) &&
+        s.last_hash !== null &&
+        !(guard.isHostCooling?.(s.url, nowMs) ?? false),
+    );
+
+    for (const src of sources) {
+      if (
+        hasHealthyFeed &&
+        !FEED_KINDS.has(src.kind) &&
+        (guard.isHostCooling?.(src.url, nowMs) ?? false)
+      ) {
+        continue; // cooling HTML backup — the healthy feed covers this market
+      }
       const lastChecked = src.last_checked_at
         ? Date.parse(src.last_checked_at)
         : 0;
+      const interval =
+        guard.effectivePollIntervalMs?.(src.url, src.kind, inBurst, nowMs) ??
+        (inBurst ? WATCH_BURST_INTERVAL_MS : INITIAL_HOST_INTERVAL_MS);
       if (nowMs - lastChecked < interval) continue;
-      const headers: Record<string, string> = {
-        "User-Agent": "cg-research-miner/1.0",
-        Accept: "*/*",
-      };
+      const headers: Record<string, string> = {};
       if (src.etag) headers["If-None-Match"] = src.etag;
       if (src.last_modified) headers["If-Modified-Since"] = src.last_modified;
       due.push({ market, src, entry, inBurst, headers });

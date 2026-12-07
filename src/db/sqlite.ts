@@ -152,6 +152,17 @@ CREATE TABLE IF NOT EXISTS watched_sources (
   created_at TEXT NOT NULL,
   UNIQUE(market_address, url)
 );
+CREATE TABLE IF NOT EXISTS host_pacing (
+  host TEXT PRIMARY KEY,
+  interval_ms INTEGER NOT NULL DEFAULT 120000,
+  clean_since_ms INTEGER,
+  hold_until_ms INTEGER DEFAULT 0,
+  burst_tolerant INTEGER NOT NULL DEFAULT 0,
+  last_cause TEXT,
+  first_blocked_at INTEGER,
+  recovered_at INTEGER,
+  updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS prewritten_drafts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   market_address TEXT NOT NULL,
@@ -300,6 +311,18 @@ export interface WatchedSourceRow {
   change_count: number;
   active: number;
   created_at: string;
+}
+
+export interface HostPacingRow {
+  host: string;
+  interval_ms: number;
+  clean_since_ms: number | null;
+  hold_until_ms: number;
+  burst_tolerant: number;
+  last_cause: string | null;
+  first_blocked_at: number | null;
+  recovered_at: number | null;
+  updated_at: string;
 }
 
 export interface PrewrittenDraftRow {
@@ -2908,6 +2931,66 @@ export class DelphiDb {
         u.active === undefined ? null : u.active ? 1 : 0,
         id,
       );
+  }
+
+  /** Permanently delete a dead watched-source row (404/410 rediscovery). */
+  deleteWatchedSource(id: number): void {
+    this.db.prepare("DELETE FROM watched_sources WHERE id = ?").run(id);
+  }
+
+  // ---------- host_pacing (adaptive per-host speed) ----------
+
+  getHostPacing(host: string): HostPacingRow | null {
+    return (
+      (this.db
+        .prepare("SELECT * FROM host_pacing WHERE host = ?")
+        .get(host) as HostPacingRow | undefined) ?? null
+    );
+  }
+
+  upsertHostPacing(r: {
+    host: string;
+    intervalMs: number;
+    cleanSinceMs: number | null;
+    holdUntilMs: number;
+    burstTolerant: boolean;
+    lastCause: string | null;
+    firstBlockedAt: number | null;
+    recoveredAt: number | null;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO host_pacing
+           (host, interval_ms, clean_since_ms, hold_until_ms, burst_tolerant,
+            last_cause, first_blocked_at, recovered_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(host) DO UPDATE SET
+           interval_ms = excluded.interval_ms,
+           clean_since_ms = excluded.clean_since_ms,
+           hold_until_ms = excluded.hold_until_ms,
+           burst_tolerant = excluded.burst_tolerant,
+           last_cause = excluded.last_cause,
+           first_blocked_at = excluded.first_blocked_at,
+           recovered_at = excluded.recovered_at,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        r.host,
+        Math.round(r.intervalMs),
+        r.cleanSinceMs,
+        r.holdUntilMs,
+        r.burstTolerant ? 1 : 0,
+        r.lastCause,
+        r.firstBlockedAt,
+        r.recoveredAt,
+        nowIso(),
+      );
+  }
+
+  listHostPacing(): HostPacingRow[] {
+    return this.db
+      .prepare("SELECT * FROM host_pacing ORDER BY host")
+      .all() as HostPacingRow[];
   }
 
   /** Deactivate watchers whose market is no longer supplied. */

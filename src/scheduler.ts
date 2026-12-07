@@ -26,7 +26,13 @@ import {
   discoverWatchedSourcesForMarket,
   pollWatchedSources,
 } from "./pipeline/sourceWatcher.js";
-import { defaultHostGuard, guardedFetch } from "./sources/hostGuard.js";
+import {
+  defaultHostGuard,
+  guardedFetch,
+  type BlockedHostDetail,
+  type HostGuard,
+  type RecoveredHost,
+} from "./sources/hostGuard.js";
 import { preparePrewrittenDraftsForMarket } from "./pipeline/prewrittenNotes.js";
 import { FeatureGuard } from "./utils/featureGuard.js";
 import { rebuildSnipeCalendar } from "./pipeline/releaseCalendar.js";
@@ -70,10 +76,116 @@ const SOURCE_WATCH_INTERVAL_MS = 10 * 1000; // 10s watcher tick (12s burst insid
 const SEARCH_SWEEP_INTERVAL_MS = 8 * 60 * 1000; // 8m periodic refresh
 const MASTER_TICK_MS = 5 * 1000; // ONE master tick for every scheduled task
 const MAX_WORKER_CONCURRENCY = 10; // market workers never block each other
-const BLOCKED_HOST_ALERT_MS = 24 * 3600e3; // 1 alert per blocked host per 24h
+const BLOCKED_HOST_ALERT_MS = 6 * 3600e3; // max 1 alert per blocked host per 6h
+const HOST_SUMMARY_INTERVAL_MS = 3 * 3600e3; // one host status summary per 3h
+/** Recoveries accumulated between 3h host summaries (singleton scheduler). */
+const recentHostRecoveries: RecoveredHost[] = [];
 
 export function isPaused(db: DelphiDb): boolean {
   return db.getState("paused") === "1";
+}
+
+// ---------------------------------------------------------------------------
+// Host-blocked alerting — individual >1h alerts (deduped 6h), recovery alerts,
+// and one 3h summary with cause + covering official feed per blocked host.
+// ---------------------------------------------------------------------------
+
+/** A live alternate watched source covering a blocked host's market. */
+function coveringFeedForHost(db: DelphiDb, host: string): string | null {
+  for (const r of db.listActiveWatchedSources()) {
+    let h = "";
+    try {
+      h = new URL(r.url).host;
+    } catch {
+      continue;
+    }
+    if (h !== host) continue;
+    const alt = db
+      .listWatchedSourcesForMarket(r.market_address)
+      .find(
+        (s) => s.id !== r.id && !defaultHostGuard.isHostCooling(s.url),
+      );
+    if (alt) return alt.url;
+  }
+  return null;
+}
+
+/** Pure formatter — one concise Telegram message for the 3h host summary. */
+export function buildHostSummaryMessage(opts: {
+  blocked: BlockedHostDetail[];
+  recovered: RecoveredHost[];
+  coveringByHost?: Record<string, string | null>;
+}): string {
+  const lines = ["📡 <b>Host status — 3h summary</b>"];
+  for (const b of opts.blocked) {
+    const cover = opts.coveringByHost?.[b.host];
+    lines.push(
+      `🚫 ${b.host} — ${b.cause ?? "unknown"}` +
+        (cover ? ` · covered by ${cover}` : " · no alternate covering"),
+    );
+  }
+  for (const r of opts.recovered) {
+    lines.push(
+      `✅ ${r.host} recovered — polling every ${Math.round(r.intervalMs / 1000)}s`,
+    );
+  }
+  return lines.join("\n");
+}
+
+/** Called each housekeep tick: recovery pings, deduped >1h per-host alerts,
+ *  and the 3h blocked/recovered summary. Exported for unit tests. */
+export async function runHostAlerting(
+  deps: Pick<SchedulerDeps, "db" | "telegram">,
+  guard: HostGuard = defaultHostGuard,
+): Promise<void> {
+  const now = Date.now();
+
+  // Recovery alerts — a previously blocked host just served a clean response.
+  for (const r of guard.drainRecoveredHosts()) {
+    recentHostRecoveries.push(r);
+    await deps.telegram
+      .sendUrgent(
+        `✅ Host recovered: ${r.host} (now polling every ${Math.round(r.intervalMs / 1000)}s)`,
+      )
+      .catch(() => false);
+  }
+
+  const blocked = guard.getBlockedDetails();
+
+  // Individual "blocked >1h" alerts — at most 1 per host per 6h.
+  for (const b of blocked) {
+    if (now - b.blockedSinceMs <= 3_600_000) continue;
+    const key = `host_block_alert_${b.host}`;
+    const last = deps.db.getState(key);
+    if (last && now - Date.parse(last) < BLOCKED_HOST_ALERT_MS) continue;
+    deps.db.setState(key, new Date(now).toISOString());
+    const cover = coveringFeedForHost(deps.db, b.host);
+    await deps.telegram
+      .sendUrgent(
+        `🚫 Host blocked >1h: ${b.host} (${b.cause ?? "unknown"}) — ` +
+          (cover
+            ? `covered by ${cover}`
+            : "watcher is failing over to alternates"),
+      )
+      .catch(() => false);
+  }
+
+  // 3h summary — blocked hosts w/ cause + covering feed, plus recoveries.
+  const lastSum =
+    Date.parse(deps.db.getState("last_host_summary_at") ?? "") || 0;
+  if (now - lastSum >= HOST_SUMMARY_INTERVAL_MS) {
+    deps.db.setState("last_host_summary_at", new Date(now).toISOString());
+    const recovered = recentHostRecoveries.splice(0);
+    if (blocked.length > 0 || recovered.length > 0) {
+      const coveringByHost: Record<string, string | null> = {};
+      for (const b of blocked) {
+        coveringByHost[b.host] = coveringFeedForHost(deps.db, b.host);
+      }
+      await deps.telegram
+        .sendUrgent(buildHostSummaryMessage({ blocked, recovered, coveringByHost }))
+        .catch(() => false);
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -504,6 +616,8 @@ export function startScheduler(deps: SchedulerDeps): () => void {
     db: deps.db,
     telegram: deps.telegram,
   });
+  // Learned per-host poll speeds survive restarts via the host_pacing table.
+  defaultHostGuard.attachDb(deps.db);
   const guardedHttp =
     deps.cfg.hostLimiterEnabled !== false
       ? guardedFetch(defaultHostGuard)
@@ -847,21 +961,9 @@ export function startScheduler(deps: SchedulerDeps): () => void {
       protectedPaths: deps.db.protectedArtifactPaths(),
     });
 
-    // Host-blocked >1h — ONE urgent alert per host per 24h.
+    // Host alerting — recovery pings, deduped >1h blocks, 3h summary.
     if (deps.cfg.hostLimiterEnabled !== false) {
-      for (const host of defaultHostGuard.hostsBlockedOver(3_600_000)) {
-        const key = `host_block_alert_${host}`;
-        const last = deps.db.getState(key);
-        if (last && Date.now() - Date.parse(last) < BLOCKED_HOST_ALERT_MS) {
-          continue;
-        }
-        deps.db.setState(key, new Date().toISOString());
-        await deps.telegram
-          .sendUrgent(
-            `🚫 Host blocked >1h: ${host} — watcher is failing over to alternates.`,
-          )
-          .catch(() => false);
-      }
+      await runHostAlerting(deps).catch(() => undefined);
     }
 
     // Watcher telemetry snapshot for the admin panel + prunes.
@@ -871,6 +973,15 @@ export function startScheduler(deps: SchedulerDeps): () => void {
       JSON.stringify({
         ...deps.db.watchedSourcesStats(since24),
         ...defaultHostGuard.getStats(),
+        blockedDetails: defaultHostGuard.getBlockedDetails(),
+        hostPacing: deps.db
+          .listHostPacing()
+          .map((r) => ({
+            host: r.host,
+            intervalMs: r.interval_ms,
+            burstTolerant: r.burst_tolerant === 1,
+            lastCause: r.last_cause,
+          })),
         disabledFeatures: featureGuard.disabledFeatures(),
       }),
     );

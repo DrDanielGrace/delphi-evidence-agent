@@ -4,6 +4,7 @@ import { DelphiDb } from "../src/db/sqlite.js";
 import { fetchAndStoreMarkets } from "../src/delphi/markets.js";
 import {
   HostGuard,
+  INITIAL_HOST_INTERVAL_MS,
   parseRetryAfterMs,
   backoffMs,
 } from "../src/sources/hostGuard.js";
@@ -13,7 +14,6 @@ import {
   normalizeForChangeHash,
   pollWatchedSources,
   watcherActiveForMarket,
-  WATCH_NORMAL_INTERVAL_MS,
 } from "../src/pipeline/sourceWatcher.js";
 import {
   containsUnfilledPlaceholder,
@@ -156,7 +156,7 @@ describe("source watcher change detection", () => {
       Date.parse(
         db.listWatchedSourcesForMarket(m.address)[0]!.last_checked_at!,
       );
-    // Not yet due (60s cadence from the stamped check time).
+    // Not yet due (adaptive 120s cadence from the stamped check time).
     expect(
       await pollWatchedSources(db, [m], { ...o, nowMs: checkedAt() + 10_000 }),
     ).toHaveLength(0);
@@ -170,7 +170,7 @@ describe("source watcher change detection", () => {
     expect(
       await pollWatchedSources(db, [m], {
         ...o,
-        nowMs: checkedAt() + WATCH_NORMAL_INTERVAL_MS + 1,
+        nowMs: checkedAt() + INITIAL_HOST_INTERVAL_MS + 1,
       }),
     ).toHaveLength(0);
     // Real change → trigger with the fetched text.
@@ -182,7 +182,7 @@ describe("source watcher change detection", () => {
     } as never);
     const trig = await pollWatchedSources(db, [m], {
       ...o,
-      nowMs: checkedAt() + WATCH_NORMAL_INTERVAL_MS + 1,
+      nowMs: checkedAt() + INITIAL_HOST_INTERVAL_MS + 1,
     });
     expect(trig).toHaveLength(1);
     expect(trig[0]!.marketAddress).toBe(m.address);
