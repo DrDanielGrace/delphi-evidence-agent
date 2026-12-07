@@ -8,6 +8,11 @@ import {
 } from "../sources/search.js";
 import { isNearDuplicateText } from "../utils/sanitize.js";
 import { isPrecisionMode } from "./qualifyMode.js";
+import {
+  parseSemver,
+  versionMatchesTarget,
+  FULL_VERSION_TOKEN_RE,
+} from "../sources/recipes/softwareReleases.js";
 import { createHash } from "node:crypto";
 
 // ---------------------------------------------------------------------------
@@ -687,7 +692,7 @@ const TARGET_ID_RES: RegExp[] = [
   /\b[A-Z]{1,3}-\d+\/\d+\b/g, // T-57/24
   /\b\d{2,5}\/\d{3,6}\b/g, // 21/7570
   /\b\d{3,5}\s+[A-Z]{2,4}\b/g, // 1037 SE
-  /(?:^|[^\w.])(v?\d+\.\d+\.\d+)\b/gi, // semver v26.14.0
+  /(?:^|[^\w.])(v?\d+\.\d+\.\d+(?:-[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)?)(?![A-Za-z0-9.-])/gi, // semver v26.14.0, v1.38.0-rc.1
 ];
 
 function normText(s: string): string {
@@ -716,7 +721,7 @@ export function questionIdentifiers(
 /** Doc-family references ("scrutin n°145", "bill 21/7570", other semvers). */
 const DOC_REF_RES: RegExp[] = [
   /\b(?:scrutin|bill|projet\s+de\s+loi|proposal|proposition|motion|amendment|amendement|docket|case|dossier|loi|decree|d[ée]cret|arr[êe]t|r[ée]solution|measure|act|vote)\s*(?:n[°o]\.?|no\.?|number|num[eé]ro|#|:)\s*[A-Z0-9][\w./-]{0,20}/gi,
-  /(?:^|[^\w.])(v?\d+\.\d+\.\d+)\b/gi,
+  /(?:^|[^\w.])(v?\d+\.\d+\.\d+(?:-[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)?)(?![A-Za-z0-9.-])/gi,
 ];
 
 /** Doc identifiers cited inside a blob that are NOT any of the target ids. */
@@ -774,6 +779,18 @@ const NO_LISTING_YET_RE =
   /\b(not\s+(?:yet\s+)?(?:listed|published|appears?|shown|present)|no\s+(?:entry|listing|mention|appearance)\s+(?:yet|found|on)|absence\s+(?:of|from)|does\s+not\s+(?:appear|show|list)|nothing\s+(?:yet|new)\b|still\s+(?:unlisted|awaiting|absent|not))\b/i;
 
 /**
+ * Tag-pushed positive evidence — "Git tag v1.38.0-rc.1 was pushed at
+ * 2026-…T…" is a REAL upstream event (positive release-pipeline proof), so
+ * its honest "GitHub release not yet published" disclaimer must be stripped
+ * before absence matching. Pure absence notes (no tag pushed at all) still
+ * fail both absence gates.
+ */
+export const TAG_PUSHED_POSITIVE_RE =
+  /\b(?:git\s+)?tag\s+[A-Za-z0-9._-]*\d+\.\d+(?:\.\d+)?(?:-[A-Za-z0-9.]+)?\s+(?:was\s+)?pushed\s+at\s+20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}/i;
+
+const GH_RELEASE_NOT_YET_RE = /github\s+release\s+not\s+yet\s+published/gi;
+
+/**
  * Deterministic absence-as-proof check. Before the deadline an absence
  * claim needs explicit positive proof (official cancellation/defeat/
  * postponement/published final figure); after the deadline, absence on the
@@ -787,7 +804,10 @@ export function failsAbsenceAsProofCheck(
   const deadlineMs =
     Date.parse(market.closesAt) || Date.parse(market.evidenceCutoffAt);
   if (!Number.isFinite(deadlineMs) || nowMs >= deadlineMs) return false;
-  const blob = `${candidate.claim ?? ""} ${candidate.note ?? ""}`;
+  let blob = `${candidate.claim ?? ""} ${candidate.note ?? ""}`;
+  if (TAG_PUSHED_POSITIVE_RE.test(blob)) {
+    blob = blob.replace(GH_RELEASE_NOT_YET_RE, "");
+  }
   const absence =
     ABSENCE_RE.test(blob) ||
     (candidate.direction === "no" && NO_LISTING_YET_RE.test(blob));
@@ -803,9 +823,10 @@ export function failsAbsenceAsProofCheck(
 // standing in for the release feed).
 // ---------------------------------------------------------------------------
 
-/** Version-shaped tokens: v26.14.0, go1.27.5, v1.37, version 1.37. */
+/** Version-shaped tokens (prerelease preserved): v26.14.0, go1.27.5,
+ *  v1.38.0-rc.1, v1.37, version 1.37. */
 const VERSION_TOKEN_RE =
-  /\b(?:[a-z]{1,8}-?v?\d+\.\d+\.\d+|v\d+\.\d+|go\d+\.\d+|version\s+v?\d+\.\d+)\b/i;
+  /\b(?:[a-z]{1,8}-?v?\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?|v\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?|go\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?|version\s+v?\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?)\b/i;
 
 /** True when this market asks whether a version will be released/listed. */
 export function isReleaseMarket(market: CompetitionMarket): boolean {
@@ -817,33 +838,19 @@ export function isReleaseMarket(market: CompetitionMarket): boolean {
   );
 }
 
-function semverNums(v: string): number[] {
-  return v
-    .replace(/^[a-z-]*v?/i, "")
-    .split(".")
-    .map((n) => Number(n));
-}
-
-function semverGte(a: number[], b: number[]): boolean {
-  for (let i = 0; i < 3; i++) {
-    const x = a[i] ?? 0;
-    const y = b[i] ?? 0;
-    if (x !== y) return x > y;
-  }
-  return true;
-}
-
+/** Version tokens in `text` satisfying the target — exact semver equality
+ *  (incl. prerelease) or semver-or-later via the shared comparator, so
+ *  v1.38.0-rc.1 never satisfies v1.38.0-rc.10 or plain v1.38.0. */
 function versionsSatisfying(
   text: string,
-  targetNums: number[],
+  targetTok: string,
   orLater: boolean,
 ): string[] {
+  const t = parseSemver(targetTok.replace(/^version\s+/i, ""));
+  if (!t) return [];
   const out: string[] = [];
-  for (const m of text.matchAll(/\bv?\d+\.\d+(?:\.\d+)?\b/g)) {
-    const nums = semverNums(m[0]);
-    if (orLater ? semverGte(nums, targetNums) : nums.every((n, i) => n === targetNums[i]) && nums.length === targetNums.length) {
-      out.push(m[0]);
-    }
+  for (const m of text.matchAll(FULL_VERSION_TOKEN_RE)) {
+    if (versionMatchesTarget(m[0], t.raw, orLater)) out.push(m[0]);
   }
   return out;
 }
@@ -969,21 +976,28 @@ export function failsReleaseMarketCheck(
   candidate: FactCheckCandidate,
 ): boolean {
   if (!isReleaseMarket(market)) return false;
-  const blob = `${candidate.claim ?? ""} ${candidate.note ?? ""}`;
+  let blob = `${candidate.claim ?? ""} ${candidate.note ?? ""}`;
   const q = `${market.question} ${market.resolutionCriteria ?? ""}`;
   const targetTok = new RegExp(VERSION_TOKEN_RE.source, "i").exec(q)?.[0];
-  const targetNums = targetTok ? semverNums(targetTok) : null;
   const orLater =
     /\bor\s+(?:later|higher|newer)|>=|≥|at\s+least|plus\b/i.test(q);
 
+  // Tag-pushed positive evidence: the honest "GitHub release not yet
+  // published" disclaimer is stripped ONLY when a real tag-push with an
+  // API timestamp is claimed — pure absence still fails everything.
+  const tagPushedPositive = TAG_PUSHED_POSITIVE_RE.test(blob);
+  if (tagPushedPositive) {
+    blob = blob.replace(GH_RELEASE_NOT_YET_RE, "");
+  }
+
   // 1. Positive confirmation of the version's release (never absence).
   if (ABSENCE_RE.test(blob)) return true;
-  if (targetNums) {
-    const hits = versionsSatisfying(blob, targetNums, orLater);
+  if (targetTok) {
+    const hits = versionsSatisfying(blob, targetTok, orLater);
     if (!hits.length) return true;
     const positive =
-      /\b(?:is|was|has\s+been|are|now)\s+(?:listed|published|released|tagged|available|live|out)\b|\b(?:listed|published|released|tagged|available)\s+(?:on|in|at|as|per)\b|lists?\s+v?\d|entry\s+(?:for|of)|shows?\s+v?\d+\./i;
-    if (!positive.test(blob)) return true;
+      /\b(?:is|was|has\s+been|are|now)\s+(?:listed|published|released|tagged|available|live|out)\b|\b(?:listed|published|released|tagged|available)\s+(?:on|in|at|as|per)\b|lists?\s+v?\d|entry\s+(?:for|of)|shows?\s+v?\d+\.|pushed\s+at\s+20\d{2}/i;
+    if (!positive.test(blob) && !tagPushedPositive) return true;
   }
 
   // 2. Official release page citation when the market names one.
@@ -1009,14 +1023,14 @@ export function failsReleaseMarketCheck(
   if (!inWindow) return true;
 
   // 4. Verbatim quote containing BOTH version AND date, never chrome.
-  if (targetNums) {
+  if (targetTok) {
     const quotes = [...blob.matchAll(/["“«]([^"”»]{8,600})["”»]/g)].map(
       (m) => m[1],
     );
     const quoteOk = quotes.some((qt) => {
       ISO_OR_MONTH_DATE_RE.lastIndex = 0;
       return (
-        versionsSatisfying(qt, targetNums, orLater).length > 0 &&
+        versionsSatisfying(qt, targetTok, orLater).length > 0 &&
         ISO_OR_MONTH_DATE_RE.test(qt) &&
         !CHROME_QUOTE_RE.test(qt)
       );

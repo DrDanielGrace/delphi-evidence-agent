@@ -15,7 +15,12 @@ import {
 } from "./releaseCalendar.js";
 import { matchLocalPrimary } from "../sources/recipes/localPrimary.js";
 import { marketOrganizerSlugs } from "../sources/search.js";
-import { namedReleaseUrls } from "../sources/recipes/softwareReleases.js";
+import {
+  matchSoftwareRelease,
+  namedReleaseUrls,
+  parseReleaseTarget,
+} from "../sources/recipes/softwareReleases.js";
+import { isReleaseMarket } from "./factChecks.js";
 import { sanitizeScrapedText } from "../utils/sanitize.js";
 import {
   defaultHostGuard,
@@ -29,6 +34,15 @@ export const WATCH_BURST_INTERVAL_MS = 12_000;
 export const BURST_LEAD_MS = 10 * 60_000;
 export const BURST_TAIL_MS = 30 * 60_000;
 export const MAX_WATCHED_SOURCES_PER_MARKET = 4;
+/** Release markets get 6 watched slots — the 4 GitHub race endpoints plus
+ *  the named page + an alternate feed still fit side by side. */
+export const MAX_WATCHED_SOURCES_PER_RELEASE_MARKET = 6;
+
+export function maxWatchedForMarket(market: CompetitionMarket): number {
+  return isReleaseMarket(market)
+    ? MAX_WATCHED_SOURCES_PER_RELEASE_MARKET
+    : MAX_WATCHED_SOURCES_PER_MARKET;
+}
 
 export interface WatchTrigger {
   marketAddress: string;
@@ -188,10 +202,28 @@ export function officialFeedsForUrl(
   if (/(^|\.)caiso\.com$/.test(host)) {
     add("https://www.caiso.com/outlook/SP/demand.csv", "api");
   }
-  const gh = host === "github.com" ? /^\/([^/]+)\/([^/]+)/.exec(u.pathname) : null;
+  const gh =
+    host === "github.com"
+      ? /^\/([^/]+)\/([^/]+)/.exec(u.pathname)
+      : host === "api.github.com"
+        ? /^\/repos\/([^/]+)\/([^/]+)/.exec(u.pathname)
+        : null;
   if (gh) {
+    // Release-race endpoint set — tags (exact semver), published releases,
+    // the atom mirror, and recently-closed PRs (leading release signals).
+    const [owner, repo] = [gh[1], gh[2]];
+    const target = market ? parseReleaseTarget(market) : null;
     add(
-      `https://api.github.com/repos/${gh[1]}/${gh[2]}/releases?per_page=5`,
+      `https://api.github.com/repos/${owner}/${repo}/git/matching-refs/tags/${target?.tagPrefix ?? "v"}`,
+      "api",
+    );
+    add(
+      `https://api.github.com/repos/${owner}/${repo}/releases?per_page=10`,
+      "api",
+    );
+    add(`https://github.com/${owner}/${repo}/releases.atom`, "atom");
+    add(
+      `https://api.github.com/repos/${owner}/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=10`,
       "api",
     );
   }
@@ -233,6 +265,24 @@ export function discoverWatchedSourcesForMarket(
   const lp = matchLocalPrimary(market);
   if (lp) push(officialUrlFor(market));
 
+  // Release race — a repo named ONLY inside the question/criteria text
+  // ("kubernetes/kubernetes on GitHub", no full URL in dataSources) still
+  // registers its GitHub race endpoints.
+  const sr = matchSoftwareRelease(market);
+  if (sr) push(`https://github.com/${sr.owner}/${sr.repo}`);
+
+  // Baseline pot snapshot — the release-race late-skip needs the pre-event
+  // pot to know whether someone already drained it after the event.
+  if (
+    isReleaseMarket(market) &&
+    !db.getState(`release_pot_baseline_${market.address}`)
+  ) {
+    db.setState(
+      `release_pot_baseline_${market.address}`,
+      String(Number(market.potsRemaining.judgement) / 1e6),
+    );
+  }
+
   // Organizer-domain fallback — a market whose only listed source was an
   // aggregator (filtered out above) still gets watched on the event
   // organizer's own domain derived from the question's brand slug.
@@ -241,7 +291,7 @@ export function discoverWatchedSourcesForMarket(
     if (slug) push(`https://www.${slug}.com/`);
   }
 
-  const kept = [...feeds, ...pages].slice(0, MAX_WATCHED_SOURCES_PER_MARKET);
+  const kept = [...feeds, ...pages].slice(0, maxWatchedForMarket(market));
   for (const s of kept) {
     db.upsertWatchedSource({
       marketAddress: market.address,
@@ -448,6 +498,8 @@ interface GuardLike {
   ): number;
   /** True when the host is blocked / circuit-open / backed-off. */
   isHostCooling?(urlOrHost: string, nowMs?: number): boolean;
+  /** api.github.com endpoints being polled — scales the 80% rate budget. */
+  setActiveGithubEndpointCount?(n: number): void;
 }
 
 /** Un-guarded fallback when cfg.hostLimiterEnabled is off — direct fetch. */
@@ -662,6 +714,7 @@ export async function pollWatchedSources(
   const marketsByAddr = new Map(markets.map((m) => [m.address, m]));
 
   const due: DueSource[] = [];
+  let githubEndpoints = 0;
   for (const market of markets) {
     if (!watcherActiveForMarket(db, market, opts.cfg, nowMs, perMarket)) {
       continue;
@@ -672,6 +725,19 @@ export async function pollWatchedSources(
       opts.cfg.burstModeEnabled !== false &&
       !!entry &&
       isInBurstWindow(entry, cutoffMs, nowMs);
+
+    // Release race: an expected-release timestamp (milestone due_on or
+    // cadence estimate) inside [-30m, +60m] of now tightens GitHub polling
+    // to the 5s burst cadence — still strictly before the cutoff margin.
+    const expectedMs = Date.parse(
+      db.getState(`release_expected_utc_${market.address}`) ?? "",
+    );
+    const nearExpectedRelease =
+      Number.isFinite(expectedMs) &&
+      expectedMs - 30 * 60_000 <= nowMs &&
+      nowMs <= expectedMs + 60 * 60_000 &&
+      (!Number.isFinite(cutoffMs) || nowMs < cutoffMs - CUTOFF_MARGIN_MS);
+    const raceHot = inBurst || nearExpectedRelease;
 
     // Feeds/APIs are checked FIRST; a market with at least one healthy
     // feed/API never wastes polls on an HTML backup — cooling or not
@@ -692,12 +758,13 @@ export async function pollWatchedSources(
       if (hasHealthyFeed && !FEED_KINDS.has(src.kind)) {
         continue; // HTML backup — the healthy feed covers this market
       }
+      if (hostOf(src.url) === "api.github.com") githubEndpoints++;
       const lastChecked = src.last_checked_at
         ? Date.parse(src.last_checked_at)
         : 0;
       const interval =
-        guard.effectivePollIntervalMs?.(src.url, src.kind, inBurst, nowMs) ??
-        (inBurst ? WATCH_BURST_INTERVAL_MS : INITIAL_HOST_INTERVAL_MS);
+        guard.effectivePollIntervalMs?.(src.url, src.kind, raceHot, nowMs) ??
+        (raceHot ? WATCH_BURST_INTERVAL_MS : INITIAL_HOST_INTERVAL_MS);
       if (nowMs - lastChecked < interval) continue;
       const headers: Record<string, string> = {};
       if (src.etag) headers["If-None-Match"] = src.etag;
@@ -708,6 +775,7 @@ export async function pollWatchedSources(
   // Burst-window items first — a 12s cadence can never starve behind slow
   // normal-cadence fetches.
   due.sort((a, b) => Number(b.inBurst) - Number(a.inBurst));
+  guard.setActiveGithubEndpointCount?.(githubEndpoints || 1);
 
   const queue = [...due];
   const workers = Array.from(
@@ -755,7 +823,7 @@ function processFetched(
   if (src.last_hash === null && classifySourceKind(src.url, contentType) === "page") {
     const feeds = discoverAlternateFeeds(raw, src.url);
     const existing = db.listWatchedSourcesForMarket(market.address).length;
-    feeds.slice(0, Math.max(0, MAX_WATCHED_SOURCES_PER_MARKET - existing)).forEach((f) =>
+    feeds.slice(0, Math.max(0, maxWatchedForMarket(market) - existing)).forEach((f) =>
       db.upsertWatchedSource({
         marketAddress: market.address,
         url: f,
@@ -790,9 +858,18 @@ function processFetched(
 
   // Outside burst mode, throttle per-source triggers to once per 5 min so
   // official pages with rotating banners cannot storm workers every 60s.
+  // Structured release feeds on release markets are exempt — a real tag or
+  // release change must fire IMMEDIATELY, never wait out a cooldown.
+  const releaseFeed =
+    isReleaseMarket(market) &&
+    (FEED_KINDS.has(src.kind) ||
+      /matching-refs|\/releases\b|releases\.atom|index\.json|mode=json/i.test(
+        src.url,
+      ));
   const NON_BURST_TRIGGER_COOLDOWN_MS = 5 * 60_000;
   if (
     !inBurst &&
+    !releaseFeed &&
     src.last_changed_at &&
     nowMs - Date.parse(src.last_changed_at) < NON_BURST_TRIGGER_COOLDOWN_MS
   ) {

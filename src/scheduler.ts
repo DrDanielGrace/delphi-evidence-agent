@@ -18,6 +18,7 @@ import {
   checkStanding,
   drainAwaitingChecker,
   drainSubmitQueue,
+  handleReleaseRaceTrigger,
   runResearchCycle,
   updateStrikeCount,
   type ResearchDeps,
@@ -26,6 +27,7 @@ import {
   discoverWatchedSourcesForMarket,
   pollWatchedSources,
 } from "./pipeline/sourceWatcher.js";
+import { isReleaseMarket } from "./pipeline/factChecks.js";
 import {
   defaultHostGuard,
   guardedFetch,
@@ -33,7 +35,10 @@ import {
   type HostGuard,
   type RecoveredHost,
 } from "./sources/hostGuard.js";
-import { preparePrewrittenDraftsForMarket } from "./pipeline/prewrittenNotes.js";
+import {
+  preparePrewrittenDraftsForMarket,
+  prepareReleaseRaceDraftsForMarket,
+} from "./pipeline/prewrittenNotes.js";
 import { FeatureGuard } from "./utils/featureGuard.js";
 import { rebuildSnipeCalendar } from "./pipeline/releaseCalendar.js";
 import { syncQualifyMode } from "./pipeline/qualifyMode.js";
@@ -73,7 +78,7 @@ const SUBMISSION_POLL_MS = 2 * 60 * 1000;
 const HOUSEKEEP_MS = 5 * 60 * 1000;
 const ARTIFACT_MAX_AGE_MS = 48 * 60 * 60 * 1000; // delete artifacts older than 48h
 const CALENDAR_REBUILD_INTERVAL_MS = 3 * 60 * 60 * 1000; // 3h snipe-calendar rebuild
-const SOURCE_WATCH_INTERVAL_MS = 10 * 1000; // 10s watcher tick (12s burst inside)
+const SOURCE_WATCH_INTERVAL_MS = 5 * 1000; // 5s watcher tick — release-race 5s GitHub cadence actually lands every 5s
 const SEARCH_SWEEP_INTERVAL_MS = 8 * 60 * 1000; // 8m periodic refresh
 const MASTER_TICK_MS = 5 * 1000; // ONE master tick for every scheduled task
 const MAX_WORKER_CONCURRENCY = 10; // market workers never block each other
@@ -660,6 +665,8 @@ export function startScheduler(deps: SchedulerDeps): () => void {
   });
   // Learned per-host poll speeds survive restarts via the host_pacing table.
   defaultHostGuard.attachDb(deps.db);
+  // Release-race GitHub auth (5000/hr + ETag) — never logged.
+  defaultHostGuard.setGithubToken(deps.cfg.githubToken);
   const guardedHttp =
     deps.cfg.hostLimiterEnabled !== false
       ? guardedFetch(defaultHostGuard)
@@ -833,6 +840,9 @@ export function startScheduler(deps: SchedulerDeps): () => void {
             if (deps.cfg.sourceWatcherEnabled !== false) {
               for (const m of res.newMarkets) {
                 discoverWatchedSourcesForMarket(m, deps.db);
+                if (deps.cfg.prewrittenNotesEnabled !== false) {
+                  prepareReleaseRaceDraftsForMarket(m, deps.db);
+                }
               }
             }
           },
@@ -876,6 +886,20 @@ export function startScheduler(deps: SchedulerDeps): () => void {
               `watcher_change_ms_${t.marketAddress}`,
               String(t.detectedAtMs),
             );
+            // Release-race fast path — deterministic tag/release event →
+            // pre-written note → full precision gates → sniper drain in
+            // milliseconds. Falls back to the normal worker enqueue only
+            // when no deterministic event matched (e.g. a merged
+            // release-prep PR leading signal).
+            if (isReleaseMarket(r.market)) {
+              const handled = await handleReleaseRaceTrigger(
+                deps,
+                r.market,
+                t,
+                defaultHostGuard,
+              ).catch(() => false);
+              if (handled) continue;
+            }
             enqueue(r, t.inBurst ? 100 : 50, "source_change");
           }
         }
@@ -943,6 +967,7 @@ export function startScheduler(deps: SchedulerDeps): () => void {
             if (rel) {
               preparePrewrittenDraftsForMarket(r.market, rel, deps.db);
             }
+            prepareReleaseRaceDraftsForMarket(r.market, deps.db);
           }
         },
       );

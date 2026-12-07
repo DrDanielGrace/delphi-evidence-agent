@@ -170,6 +170,9 @@ export interface OfficialApiResult {
   retrievedAtUtc: string;
   /** When the underlying source data was last updated/issued (for staleness checks). */
   sourceUpdatedAtUtc?: string;
+  /** Predicted release moment (milestone due_on / cadence estimate) — drives
+   *  the release-race near-expected polling window. */
+  expectedReleaseUtc?: string;
   csvPath?: string;
   mathSummary?: string;
   directionHint?: Direction;

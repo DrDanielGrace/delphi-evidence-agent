@@ -37,6 +37,16 @@ export interface HostGuardOpts {
   timeoutMs?: number;
   /** SQLite store for learned per-host speeds (survives restarts). */
   db?: HostPacingDb;
+  /** Optional GitHub API token — NEVER logged or echoed. */
+  githubToken?: string;
+}
+
+/** Last observed api.github.com rate-limit window (from response headers). */
+export interface GithubRateLimitState {
+  limit: number;
+  remaining: number;
+  resetMs: number;
+  updatedAt: number;
 }
 
 export interface GuardFetchResult {
@@ -176,10 +186,15 @@ export class HostGuard {
   private nowFn: () => number;
   private db?: HostPacingDb;
   private recoveredHosts: RecoveredHost[] = [];
+  private githubToken?: string;
+  private githubRateLimit: GithubRateLimitState | null = null;
+  private activeGithubEndpoints = 1;
 
   constructor(
     opts: HostGuardOpts = {},
-    fetchFn: typeof fetch = fetch,
+    // Resolve globalThis.fetch lazily — a vi.stubGlobal("fetch") in tests
+    // must reach even a module-import-time defaultHostGuard.
+    fetchFn: typeof fetch = (...args) => globalThis.fetch(...args),
     nowFn: () => number = () => Date.now(),
   ) {
     this.minSpacing = opts.minSpacingMs ?? 1000;
@@ -188,11 +203,34 @@ export class HostGuard {
     this.fetchFn = fetchFn;
     this.nowFn = nowFn;
     this.db = opts.db;
+    this.githubToken = opts.githubToken;
   }
 
   /** Attach the pacing store after construction (scheduler boot). */
   attachDb(db: HostPacingDb): void {
     this.db = db;
+  }
+
+  /** GitHub token (release-race auth). Never logged. */
+  setGithubToken(token?: string): void {
+    this.githubToken = token && token.length > 0 ? token : undefined;
+  }
+
+  /** Effective GitHub token — explicit setting wins, env is the fallback. */
+  private ghToken(): string | undefined {
+    const t = this.githubToken ?? process.env.GITHUB_TOKEN;
+    return t && t.length > 0 ? t : undefined;
+  }
+
+  /** Last api.github.com rate-limit window observed from response headers. */
+  getGithubRateLimit(): GithubRateLimitState | null {
+    return this.githubRateLimit;
+  }
+
+  /** Count of currently-watched api.github.com sources — scales the
+   *  80% budget floor so many repos share the hourly window safely. */
+  setActiveGithubEndpointCount(n: number): void {
+    this.activeGithubEndpoints = Math.max(1, Math.floor(n) || 1);
   }
 
   private state(host: string): HostState {
@@ -339,6 +377,24 @@ export class HostGuard {
       };
     }
 
+    const isGh = host === "api.github.com";
+
+    // 80% GitHub rate budget — never issue a call that would push usage past
+    // 80% of the hourly window. Waits out the reset instead of burning quota.
+    const rl = this.githubRateLimit;
+    if (
+      isGh &&
+      rl &&
+      now < rl.resetMs &&
+      rl.remaining <= Math.ceil(rl.limit * 0.2)
+    ) {
+      return {
+        ok: false,
+        skipped: "rate_budget_80pct",
+        retryAfterMs: rl.resetMs - now,
+      };
+    }
+
     // Rate spacing — wait out the min-gap, then take a concurrency slot.
     const gap = st.nextAllowedAt - now;
     if (gap > 0) await sleep(gap);
@@ -347,16 +403,91 @@ export class HostGuard {
 
     try {
       const t0 = this.nowFn();
+      const callerHeaders = (init.headers ?? {}) as Record<string, string>;
+      const ghHeaders: Record<string, string> = isGh
+        ? {
+            ...(!("Accept" in callerHeaders || "accept" in callerHeaders)
+              ? { Accept: "application/vnd.github+json" }
+              : {}),
+            "X-GitHub-Api-Version": "2022-11-28",
+            ...(this.ghToken()
+              ? { Authorization: `Bearer ${this.ghToken()}` }
+              : {}),
+          }
+        : {};
       const res = await this.fetchFn(url, {
         ...init,
         headers: {
           ...HONEST_BOT_HEADERS,
-          ...((init.headers ?? {}) as Record<string, string>),
+          ...ghHeaders,
+          ...callerHeaders,
         },
         signal: init.signal ?? AbortSignal.timeout(this.timeoutMs),
       });
       const status = res.status;
       const elapsed = this.nowFn() - t0;
+
+      // Track GitHub's rate-limit window on EVERY api.github.com response
+      // (200/304/403/429) — the 80% budget + cadence math read it.
+      if (isGh) {
+        const lim = Number(res.headers.get("x-ratelimit-limit"));
+        const rem = Number(res.headers.get("x-ratelimit-remaining"));
+        const rst = Number(res.headers.get("x-ratelimit-reset"));
+        if (
+          Number.isFinite(lim) &&
+          lim > 0 &&
+          Number.isFinite(rem) &&
+          Number.isFinite(rst) &&
+          rst > 0
+        ) {
+          this.githubRateLimit = {
+            limit: lim,
+            remaining: rem,
+            resetMs: rst * 1000,
+            updatedAt: now,
+          };
+        }
+      }
+
+      // GitHub secondary/primary rate limit on 403 or 429 — NOT a WAF block.
+      // retry-after wins; remaining:0 waits for reset; else exp backoff.
+      if (isGh && (status === 403 || status === 429)) {
+        const raMs = parseRetryAfterMs(res.headers.get("retry-after"), now);
+        const remHdr = res.headers.get("x-ratelimit-remaining");
+        let secondary = status === 429 || raMs > 0 || remHdr === "0";
+        let ghBody = "";
+        if (!secondary) {
+          ghBody = await res.text().catch(() => "");
+          secondary =
+            /secondary rate limit|abuse detection|api rate limit exceeded/i.test(
+              ghBody,
+            );
+        }
+        if (secondary) {
+          st.consecutiveFailures++;
+          const wait =
+            raMs > 0
+              ? raMs
+              : remHdr === "0" &&
+                  this.githubRateLimit &&
+                  this.githubRateLimit.resetMs > now
+                ? this.githubRateLimit.resetMs - now
+                : backoffMs(st.consecutiveFailures);
+          st.backedOffUntil = now + wait;
+          this.tripCircuitIfNeeded(st);
+          this.applySlowdown(host, st, "rate_limited", now);
+          return {
+            ok: false,
+            status,
+            retryAfterMs: wait,
+            reason: "rate_limited",
+            headers: res.headers,
+            text: ghBody || undefined,
+          };
+        }
+        // A real 403 without rate-limit markers falls through to the
+        // generic WAF classification below.
+      }
 
       // Cloudflare challenge page — WAF block even on a big 200 HTML body.
       if (res.headers.get("cf-mitigated") === "challenge") {
@@ -500,8 +631,32 @@ export class HostGuard {
     inBurst: boolean,
     nowMs?: number,
   ): number {
-    void nowMs;
+    const now = nowMs ?? this.nowFn();
     const st = this.state(hostKey(urlOrHost));
+
+    // api.github.com release-race cadence: 5s burst / 30s steady while
+    // authenticated, 60s floor unauthenticated — always under the 80%
+    // rate-limit budget shared across every watched GH endpoint.
+    if (hostKey(urlOrHost) === "api.github.com") {
+      if (!this.ghToken()) {
+        return Math.max(60_000, st.intervalMs);
+      }
+      if (st.lastCause === "rate_limited" && now < st.holdUntilMs) {
+        return st.intervalMs;
+      }
+      const desired = inBurst ? 5_000 : 30_000;
+      const rl = this.githubRateLimit;
+      const limit = rl && rl.limit > 0 ? rl.limit : 5000;
+      const remaining = rl ? rl.remaining : 5000;
+      const resetMs = rl ? rl.resetMs : now + 3_600_000;
+      const usableRemaining = Math.max(1, remaining - Math.ceil(limit * 0.2));
+      const windowMs = Math.max(60_000, resetMs - now);
+      const budgetFloorMs = Math.ceil(
+        (Math.max(1, this.activeGithubEndpoints) * windowMs) / usableRemaining,
+      );
+      return Math.max(desired, Math.min(MAX_HOST_INTERVAL_MS, budgetFloorMs));
+    }
+
     if (inBurst) {
       return st.burstTolerant
         ? BURST_TOLERANT_INTERVAL_MS

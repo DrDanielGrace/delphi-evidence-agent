@@ -26,6 +26,7 @@ export interface Config {
   discordWebhookUrl?: string;
   telegramBotToken?: string;
   telegramChatId?: string;
+  githubToken?: string;
   /** bcrypt hash for the private Delphi dashboard password (single-user). */
   delphiUiPasswordHash?: string;
   subqApiKey?: string;
@@ -96,6 +97,7 @@ const RTF_LABELS: Record<string, string> = {
   "Serper Search Key": "SERPER_API_KEY",
   "Groq Api": "GROQ_API_KEY",
   OpenRouter: "OPENROUTER_API_KEY",
+  GITHUB_TOKEN: "GITHUB_TOKEN",
 };
 
 function firstTokenAfterColon(line: string, label: string): string | undefined {
@@ -189,6 +191,7 @@ export function getConfig(): Config {
     discordWebhookUrl: merged.DISCORD_WEBHOOK_URL,
     telegramBotToken: merged.TELEGRAM_BOT_TOKEN,
     telegramChatId: merged.TELEGRAM_CHAT_ID,
+    githubToken: merged.GITHUB_TOKEN,
     // parseDotEnv strips surrounding quotes and never expands $ — safe for
     // the literal $2a$12$... bcrypt hash stored single-quoted in .delphi.env.
     delphiUiPasswordHash: merged.DELPHI_UI_PASSWORD_HASH,

@@ -180,8 +180,13 @@ describe("official feeds first + dead-url rediscovery", () => {
       "mode=json",
     );
     expect(
-      officialFeedsForUrl("https://github.com/golang/go")[0]!.url,
-    ).toBe("https://api.github.com/repos/golang/go/releases?per_page=5");
+      officialFeedsForUrl("https://github.com/golang/go").map((f) => f.url),
+    ).toEqual([
+      "https://api.github.com/repos/golang/go/git/matching-refs/tags/v",
+      "https://api.github.com/repos/golang/go/releases?per_page=10",
+      "https://github.com/golang/go/releases.atom",
+      "https://api.github.com/repos/golang/go/pulls?state=closed&sort=updated&direction=desc&per_page=10",
+    ]);
     expect(
       officialFeedsForUrl(
         "https://www.legifrance.gouv.fr/x",

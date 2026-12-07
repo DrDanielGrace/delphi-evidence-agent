@@ -18,16 +18,43 @@ describe("matchGithub", () => {
     expect(matchGithub(m)).toEqual({ owner: "oven-sh", repo: "bun" });
   });
 
-  it("matches explicit repo names", () => {
+  it("auto-detects repos from market text — zero hardcoded tables", () => {
+    // github.com/<owner>/<repo> URL.
+    expect(
+      matchGithub(
+        makeMarket({
+          question: "Will Kubernetes publish v1.38.0-rc.1 as a GitHub release?",
+          dataSources: ["https://github.com/kubernetes/kubernetes"],
+        }),
+      ),
+    ).toEqual({ owner: "kubernetes", repo: "kubernetes" });
+    // api.github.com/repos/<owner>/<repo> URL.
+    expect(
+      matchGithub(
+        makeMarket({
+          question: "Will Go 1.25 ship by Dec 10?",
+          dataSources: ["https://api.github.com/repos/golang/go/releases"],
+        }),
+      ),
+    ).toEqual({ owner: "golang", repo: "go" });
+    // Explicit <owner>/<repo> slug alongside "GitHub" in text.
+    expect(
+      matchGithub(
+        makeMarket({
+          question: "Will oven-sh/bun publish bun-v1.4.6 on GitHub by Dec 10?",
+        }),
+      ),
+    ).toEqual({ owner: "oven-sh", repo: "bun" });
+    // Name-only questions with NO repo URL/slug → null (no repo tables).
     expect(
       matchGithub(makeMarket({ question: "Will Go 1.25 ship by Dec 10?" })),
-    ).toEqual({ owner: "golang", repo: "go" });
+    ).toBeNull();
     expect(
       matchGithub(makeMarket({ question: "Kubernetes v1.34 release by X?" })),
-    ).toEqual({ owner: "kubernetes", repo: "kubernetes" });
+    ).toBeNull();
     expect(
       matchGithub(makeMarket({ question: "Node.js v25 release before X?" })),
-    ).toEqual({ owner: "nodejs", repo: "node" });
+    ).toBeNull();
   });
 
   it("does NOT match 'go' inside 'government'", () => {

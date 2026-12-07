@@ -17,7 +17,6 @@ import type { DeepSeekClient } from "../llm/deepseek.js";
 import type { ProviderRouter, QuotaMode } from "../llm/providerRouter.js";
 import { nextGeminiResetMs } from "../llm/providerRouter.js";
 import { parseMarketRules } from "./rulesParser.js";
-import { containsUnfilledPlaceholder } from "./prewrittenNotes.js";
 import {
   checkNeutralWording,
   isNearDuplicateText,
@@ -68,6 +67,16 @@ import {
   searchWeb,
   type SearchResult,
 } from "../sources/search.js";
+import {
+  buildReleaseRaceNote,
+  containsUnfilledPlaceholder,
+} from "./prewrittenNotes.js";
+import {
+  detectReleaseEventFromPayload,
+  evaluateReleaseTimestamp,
+  shouldSkipLateReleaseEvent,
+} from "../sources/recipes/softwareReleases.js";
+import type { HostGuard } from "../sources/hostGuard.js";
 import { officialUrlFor } from "./releaseCalendar.js";
 import { buildAlertEmbed, buildSubmissionEmbed, DiscordNotifier } from "../notify/discord.js";
 import { formatAlertHtml, TelegramNotifier } from "../notify/telegram.js";
@@ -223,6 +232,10 @@ export interface SubmitCandidateLike {
   /** The checker provider that passed this candidate originally — a
    *  rebuild re-check must run the SAME checker, never a second model. */
   checkerProvider?: string | null;
+  /** Release-race fast path: the candidate was minted seconds ago from an
+   *  API payload that just changed — re-fetching the whole recipe before
+   *  submit is redundant latency, so skip straight to the note. */
+  skipOfficialRefetch?: boolean;
 }
 
 export interface RebuildFreshResult {
@@ -298,7 +311,7 @@ export async function rebuildFreshBeforeSubmit(
     return { ok: false, official, reason: "zero_pay_same_source" };
   }
 
-  if (!hasOfficialApiMatch(market)) {
+  if (candidate.skipOfficialRefetch || !hasOfficialApiMatch(market)) {
     return {
       ok: true,
       official,
@@ -1171,6 +1184,16 @@ export async function runResearchCycle(
         router: deps.router,
         mode: quotaMode,
       });
+      // Persist the recipe's expected-release estimate so sourceWatcher's
+      // nearExpectedRelease 5s cadence is driven by live milestone/cadence data.
+      const expectedUtc = official.find((o) => o.expectedReleaseUtc)
+        ?.expectedReleaseUtc;
+      if (expectedUtc) {
+        deps.db.setState(
+          `release_expected_utc_${market.address}`,
+          expectedUtc,
+        );
+      }
       // Track source freshness — a newer timestamp feeds the +150 ranking
       // boost next cycle.
       for (const o of official) {
@@ -1886,6 +1909,8 @@ async function drainSubmitQueueInner(
         qualifyMode: c.qualifyMode,
         createdAt: c.createdAt,
         checkerProvider: c.checkerProvider,
+        skipOfficialRefetch:
+          c.queueFlag === "sniper" && c.sourceType === "github_api",
       },
       deps,
     );
@@ -2004,4 +2029,177 @@ async function drainSubmitQueueInner(
     }
   }
   return sent;
+}
+
+// ---------------------------------------------------------------------------
+// Release Race fast path — a watched-source trigger on a release market is
+// decoded into a deterministic event (exact tag pushed / release published /
+// official feed listing), stamped with the API's OWN timestamp, gated through
+// the FULL precision suite, and drained via the sniper queue — all inside a
+// single pass, no LLM writer, sub-second end to end.
+// ---------------------------------------------------------------------------
+
+export interface ReleaseRaceTrigger {
+  url: string;
+  text: string;
+  detectedAtMs: number;
+}
+
+/**
+ * Returns true when the trigger was CONSUMED by the fast path (event
+ * handled — submitted, gated out, or recorded as a no-op) and the caller
+ * must not enqueue a normal research cycle. Returns false only when no
+ * deterministic release event matched — leading signals (merged
+ * release-prep PRs, page churn) still take the normal path.
+ */
+export async function handleReleaseRaceTrigger(
+  deps: ResearchDeps,
+  market: CompetitionMarket,
+  trigger: ReleaseRaceTrigger,
+  guard: HostGuard,
+  factCheckDeps: Partial<import("./factChecks.js").FactCheckDeps> = {},
+): Promise<boolean> {
+  const t0 = Date.now();
+  const event = await detectReleaseEventFromPayload({
+    market,
+    url: trigger.url,
+    rawText: trigger.text,
+    guard,
+    nowMs: trigger.detectedAtMs,
+  }).catch(() => null);
+  if (!event) return false;
+  const seenKey = `release_event_seen_${market.address}_${event.kind}_${event.tagName}`;
+  if (deps.db.getState(seenKey)) return true;
+  const win = evaluateReleaseTimestamp(
+    event.eventTimestampUtc,
+    market,
+    trigger.detectedAtMs,
+  );
+  if (!win.valid) {
+    deps.db.setState(seenKey, win.afterListed ? "outside_window" : "pre_listing");
+    return true;
+  }
+  // Late-skip via pot drop — unless the event IS a distinct new fact
+  // (release_published after an earlier tag_only beats the pot heuristic).
+  const baselineUsd = Number(
+    deps.db.getState(`release_pot_baseline_${market.address}`) ?? NaN,
+  );
+  // Pot as it stood just before the event — a drain hours EARLIER than the
+  // release never falsely skips a fresh winning event.
+  const potBeforeEventUsd =
+    deps.db.potBeforeIso(market.address, event.eventTimestampUtc) ??
+    (Number.isFinite(baselineUsd) ? baselineUsd : null);
+  // A release_published is a genuinely new fact only when we already saw
+  // the tag_only for the same tag — otherwise it's just late.
+  const hasDistinctNewFact =
+    event.kind === "release_published" &&
+    Boolean(
+      deps.db.getState(
+        `release_event_seen_${market.address}_tag_only_${event.tagName}`,
+      ),
+    );
+  if (
+    shouldSkipLateReleaseEvent({
+      potTotalUsd: Number(market.pots.judgement) / 1e6,
+      potRemainingUsd: Number(market.potsRemaining.judgement) / 1e6,
+      potBeforeEventUsd,
+      hasDistinctNewFact,
+    })
+  ) {
+    deps.db.setState(seenKey, "pot_dropped");
+    return true;
+  }
+  const note = buildReleaseRaceNote(market, event);
+  if (
+    !note ||
+    containsUnfilledPlaceholder(note) ||
+    !checkNeutralWording(note).safe
+  ) {
+    deps.db.setState(seenKey, "note_failed");
+    return true;
+  }
+  const factRes = await runFactChecks(
+    {
+      db: deps.db,
+      router: deps.router,
+      mode: "sniper",
+      writerProvider: "deterministic",
+      precisionMode: isPrecisionMode(deps.db.qualificationCounts()),
+      knownMarketNotes: deps.db.ownSubmissionTexts(market.address),
+      ...factCheckDeps,
+    },
+    market,
+    {
+      claim: note.split(/\.\s/)[0]!.slice(0, 240),
+      dateUtc: event.eventTimestampUtc,
+      direction: "yes",
+      sourceUrl: event.sourceUrl,
+      sourceType:
+        event.kind === "non_github_release" ? "official_page" : "github_api",
+      note,
+    },
+  );
+  const candidateId = deps.db.insertCandidate({
+    marketAddress: market.address,
+    claim: note.split(/\.\s/)[0]!.slice(0, 240),
+    direction: factRes.direction,
+    sourceUrl: event.sourceUrl,
+    sourceType:
+      event.kind === "non_github_release" ? "official_page" : "github_api",
+    note,
+    scores: {
+      novelty: 0,
+      relevance: 0,
+      sourceStrength: 0,
+      overall: 0,
+      direction: factRes.direction,
+      contradictsStrongOdds: factRes.contrarian,
+      safetyPassed: true,
+    },
+    queuePriority: 100_000,
+    queueFlag: "sniper",
+    checkerProvider: factRes.checkerProvider,
+  });
+  deps.db.setCandidateIdempotencyKey(
+    candidateId,
+    candidateIdempotencyKey(candidateId, market.address, note),
+  );
+  if (factRes.checkerUnavailable) {
+    const resetMs = nextGeminiResetMs();
+    const cutoffMs = Date.parse(market.evidenceCutoffAt);
+    if (resetMs + 15 * 60_000 < cutoffMs) {
+      deps.db.updateCandidateStatus(
+        candidateId,
+        "awaiting_checker",
+        `awaiting_checker:${new Date(resetMs).toISOString()}`,
+      );
+    } else {
+      deps.db.updateCandidateStatus(
+        candidateId,
+        "skipped_checker_unavailable",
+        "checker_past_cutoff",
+      );
+    }
+    deps.db.setState(seenKey, "checker_unavailable");
+    return true;
+  }
+  if (!factRes.pass) {
+    deps.db.updateCandidateStatus(
+      candidateId,
+      "rejected_factcheck",
+      factRes.failed.join(","),
+    );
+    deps.db.setState(seenKey, "factcheck_failed");
+    return true;
+  }
+  if (!autoSubmitAllowed(deps.db) || requiresHumanApproval(deps.db)) {
+    deps.db.updateCandidateStatus(candidateId, "blocked", "paused");
+    deps.db.setState(seenKey, "paused");
+    return true;
+  }
+  deps.db.updateCandidateStatus(candidateId, "queued_ready");
+  deps.db.setState(seenKey, "submitted");
+  await drainSubmitQueue(deps).catch(() => 0);
+  deps.db.setState("last_release_race_latency_ms", String(Date.now() - t0));
+  return true;
 }

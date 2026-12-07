@@ -1433,6 +1433,25 @@ export class DelphiDb {
     return drop > 0 ? drop : 0;
   }
 
+  /**
+   * Judgement-pot USD as of the latest snapshot taken at-or-before `isoUtc`
+   * — the Step 6 late-skip needs the pot as it stood just before the
+   * release event, so a drain hours BEFORE the event never falsely skips.
+   */
+  potBeforeIso(marketAddress: string, isoUtc: string): number | null {
+    const row = this.db
+      .prepare(
+        `SELECT judgement_remaining FROM market_snapshots
+         WHERE market_address = ? AND captured_at <= ?
+         ORDER BY captured_at DESC LIMIT 1`,
+      )
+      .get(marketAddress, isoUtc) as
+      | { judgement_remaining: string | null }
+      | undefined;
+    const usd = row ? Number(row.judgement_remaining) / 1e6 : NaN;
+    return Number.isFinite(usd) ? usd : null;
+  }
+
   /** Sweep-summary counts of candidates created since `sinceIso`. */
   candidateStatusCounts(sinceIso: string): {
     ready: number;
