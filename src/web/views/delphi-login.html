@@ -6,42 +6,82 @@
 <meta name="referrer" content="no-referrer">
 <title>Sign In — CG Research · Delphi</title>
 <style>
-  :root{--bg:#090B10;--card:#111622;--b:rgba(255,255,255,.08);--em:#10B981;--cr:#EF4444;--tx:#E6E9F0;--mu:#8B93A7}
+  :root{--bg:#070A10;--card:rgba(16,22,36,.82);--b:rgba(255,255,255,.09);--em:#10B981;--in:#6366F1;--cr:#EF4444;--tx:#E6E9F0;--mu:#8B93A7}
   *{box-sizing:border-box;margin:0}
-  body{background:var(--bg);color:var(--tx);font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
-  .card{background:var(--card);border:1px solid var(--b);border-radius:16px;padding:30px 28px;width:100%;max-width:380px;box-shadow:0 20px 60px rgba(0,0,0,.45)}
-  h1{font-size:20px;letter-spacing:-.02em}
+  html,body{overflow-x:clip;max-width:100%}
+  body{background:var(--bg);color:var(--tx);font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;position:relative}
+  .fx{position:fixed;inset:0;overflow:hidden;pointer-events:none}
+  .fx .glow{position:absolute;top:-180px;left:50%;transform:translateX(-50%);width:min(760px,140vw);height:520px;
+    background:radial-gradient(ellipse at center,rgba(16,185,129,.13),rgba(99,102,241,.07) 45%,transparent 70%)}
+  .fx .glow2{position:absolute;bottom:-240px;right:-15%;width:min(560px,110vw);height:480px;
+    background:radial-gradient(ellipse at center,rgba(99,102,241,.08),transparent 65%)}
+  .card{position:relative;background:var(--card);border:1px solid var(--b);border-radius:18px;padding:30px 28px 26px;width:100%;max-width:384px;
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 24px 70px rgba(0,0,0,.5);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
+  .badge{display:inline-flex;align-items:center;gap:7px;padding:4px 11px;border-radius:99px;border:1px solid rgba(16,185,129,.35);
+    background:rgba(16,185,129,.09);color:var(--em);font-size:10.5px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;margin-bottom:14px}
+  .badge i{width:7px;height:7px;border-radius:50%;background:var(--em)}
+  h1{font-size:21px;letter-spacing:-.02em;font-weight:750}
   .sub{color:var(--mu);font-size:12.5px;margin:6px 0 22px}
-  label{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.1em;color:var(--mu);font-weight:700;margin-bottom:6px}
-  input{width:100%;padding:11px 12px;border-radius:10px;border:1px solid var(--b);background:#0d1220;color:var(--tx);font-size:14px;outline:none}
-  input:focus{border-color:var(--em)}
-  button{width:100%;margin-top:16px;padding:11px;border-radius:10px;border:0;background:var(--em);color:#04170f;font-weight:750;font-size:14px;cursor:pointer}
-  button:disabled{opacity:.5;cursor:default}
-  .err{display:none;margin-top:14px;padding:10px 12px;border-radius:10px;background:rgba(239,68,68,.12);color:#ffb4b4;font-size:12.5px}
+  label{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.1em;color:var(--mu);font-weight:700;margin-bottom:7px}
+  .pwrow{position:relative}
+  input{width:100%;padding:12px 46px 12px 13px;border-radius:11px;border:1px solid var(--b);background:#0B101C;color:var(--tx);font-size:16px;outline:none;
+    transition:border-color .15s,box-shadow .15s}
+  input:focus{border-color:var(--em);box-shadow:0 0 0 3px rgba(16,185,129,.14)}
+  .show{position:absolute;top:50%;right:7px;transform:translateY(-50%);width:34px;height:34px;margin:0;padding:0;border-radius:8px;
+    border:0;background:transparent;color:var(--mu);font-size:11px;font-weight:800;cursor:pointer;display:flex;align-items:center;justify-content:center}
+  .show:hover{color:var(--tx);background:rgba(255,255,255,.06)}
+  .show:focus-visible{outline:2px solid var(--in);outline-offset:1px}
+  .btn{width:100%;margin-top:16px;padding:12px;border-radius:11px;border:0;background:var(--em);color:#04170f;font-weight:750;font-size:14px;cursor:pointer;
+    transition:filter .15s,transform .1s}
+  .btn:hover{filter:brightness(1.07)}
+  .btn:active{transform:translateY(1px)}
+  .btn:disabled{opacity:.55;cursor:default}
+  .btn .spin{display:none;width:14px;height:14px;border:2px solid rgba(4,23,15,.3);border-top-color:#04170f;border-radius:50%;
+    vertical-align:-2px;margin-right:7px;animation:spin .7s linear infinite}
+  .btn.loading .spin{display:inline-block}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .err{display:none;margin-top:14px;padding:11px 13px;border-radius:11px;background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.25);
+    color:#ffb4b4;font-size:12.5px;line-height:1.45}
   .err.show{display:block}
   .back{display:block;margin-top:18px;text-align:center;color:var(--mu);font-size:12.5px;text-decoration:none}
   .back:hover{color:var(--tx)}
+  @media(prefers-reduced-motion:reduce){.btn .spin{animation:none}}
 </style>
 </head>
 <body>
+<div class="fx" aria-hidden="true"><div class="glow"></div><div class="glow2"></div></div>
 <div class="card">
-  <h1>CG Research · Private Ops</h1>
-  <p class="sub">Delphi Agent Arena — owner sign-in</p>
+  <div class="badge"><i aria-hidden="true"></i>CG Research · Delphi Arena</div>
+  <h1>Private Ops sign-in</h1>
+  <p class="sub">Owner access — live dashboard, sources &amp; spend.</p>
   <form id="f">
     <label for="pw">Password</label>
-    <input id="pw" type="password" autocomplete="current-password" required autofocus>
-    <button id="btn" type="submit">Sign In</button>
+    <div class="pwrow">
+      <input id="pw" type="password" autocomplete="current-password" required autofocus>
+      <button type="button" class="show" id="showBtn" aria-label="Show password" aria-pressed="false">SHOW</button>
+    </div>
+    <button class="btn" id="btn" type="submit"><span class="spin" aria-hidden="true"></span><span id="btnTxt">Sign In</span></button>
   </form>
-  <div class="err" id="err"></div>
+  <div class="err" id="err" role="alert"></div>
   <a class="back" href="/delphi">← Back to Public Showcase</a>
 </div>
 <script>
-const f=document.getElementById("f"),err=document.getElementById("err"),btn=document.getElementById("btn");
+const f=document.getElementById("f"),err=document.getElementById("err"),btn=document.getElementById("btn"),
+      btnTxt=document.getElementById("btnTxt"),pw=document.getElementById("pw"),showBtn=document.getElementById("showBtn");
+showBtn.addEventListener("click",()=>{
+  const show=pw.type==="password";
+  pw.type=show?"text":"password";
+  showBtn.textContent=show?"HIDE":"SHOW";
+  showBtn.setAttribute("aria-pressed",String(show));
+  showBtn.setAttribute("aria-label",show?"Hide password":"Show password");
+  pw.focus();
+});
+function setLoading(on){btn.disabled=on;btn.classList.toggle("loading",on);btnTxt.textContent=on?"Signing in…":"Sign In";}
 f.addEventListener("submit",async e=>{
   e.preventDefault();
-  err.classList.remove("show");btn.disabled=true;
+  err.classList.remove("show");setLoading(true);
   try{
-    const r=await fetch("/api/delphi/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:document.getElementById("pw").value})});
+    const r=await fetch("/api/delphi/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:pw.value})});
     if(r.status===200){location.href="/delphi/admin";return;}
     const j=await r.json().catch(()=>({}));
     if(r.status===429){
@@ -53,7 +93,7 @@ f.addEventListener("submit",async e=>{
     err.classList.add("show");
   }catch{
     err.textContent="Network error — try again.";err.classList.add("show");
-  }finally{btn.disabled=false;}
+  }finally{setLoading(false);}
 });
 </script>
 </body>

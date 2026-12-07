@@ -239,19 +239,19 @@ describe("M2 admin HTML command strip", () => {
   );
 
   it("renders SearXNG gauge thresholds (green >=80 / amber 50-79 / red <50)", () => {
-    expect(html).toContain('id="sxChip"');
+    expect(html).toContain('id="sxPct"');
     expect(html).toContain("successRatePct>=80");
     expect(html).toContain("successRatePct>=50");
     expect(html).toContain("SearXNG");
   });
 
   it("renders Qualify pill, J+P counter, last submit + error chips, auto-refresh", () => {
-    expect(html).toContain('id="qualChip"');
+    expect(html).toContain('id="kMode"');
     expect(html).toContain("Qualify ON");
     expect(html).toContain("Qualify OFF");
-    expect(html).toContain('id="bufChip"');
-    expect(html).toContain('id="subChip"');
-    expect(html).toContain('id="errChip"');
+    expect(html).toContain('id="kQualSub"');
+    expect(html).toContain('id="kLastSub"');
+    expect(html).toContain('id="kErr"');
     expect(html).toContain('id="refreshBtn"');
     expect(html).toContain("setInterval(load,30000)");
   });

@@ -16,7 +16,11 @@ import {
   verifyPassword,
   verifySession,
 } from "../src/web/auth.js";
-import { getDelphiPublicShowcase } from "../src/web/data.js";
+import {
+  getDelphiPrivateDashboard,
+  getDelphiPublicShowcase,
+} from "../src/web/data.js";
+import { getConfig } from "../src/config/env.js";
 import type { Config } from "../src/config/env.js";
 
 const PASSWORD = "correct horse battery";
@@ -403,6 +407,100 @@ describe("private dashboard auth flow", () => {
       body: JSON.stringify({ password: PASSWORD }),
     });
     expect(other.status).toBe(200);
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("private dashboard — subq telemetry & ai roles", () => {
+  it("exposes usage.subq (calls/search/tokens/status), provider roles, aiRoles", () => {
+    const { db } = tmpDb();
+    db.recordApiUsage("subq", {
+      tokensInput: 1200,
+      tokensOutput: 300,
+      meta: "note-writer",
+    });
+    db.recordApiUsage("subq", {
+      tokensInput: 800,
+      tokensOutput: 200,
+      meta: "extract",
+    });
+    db.recordApiUsage("subq_search", { meta: "web" });
+
+    const d = getDelphiPrivateDashboard(db);
+    const sq = (
+      d.usage as unknown as { subq: Record<string, unknown> }
+    ).subq;
+    expect(sq).toBeTruthy();
+    expect(sq.callsToday).toBe(2);
+    expect(sq.searchCallsToday).toBe(1);
+    expect(sq.tokensToday).toBe(2500);
+    expect(sq.costUsd).toBe(0);
+    expect(sq.mode).toBe(getConfig().subqMode);
+    expect(sq.model).toBe(getConfig().subqModel);
+    expect(["active", "paused", "billing_disabled", "off"]).toContain(
+      sq.status,
+    );
+
+    // paused / billing-disabled states surface from bot_state
+    db.setState(
+      "subq_paused_until",
+      new Date(Date.now() + 10 * 60_000).toISOString(),
+    );
+    const d2 = getDelphiPrivateDashboard(db);
+    const sq2 = (
+      d2.usage as unknown as { subq: Record<string, unknown> }
+    ).subq;
+    expect(sq2.pausedUntilWat).toBeTruthy();
+    expect(sq2.status).toBe(
+      getConfig().subqMode === "off" ? "off" : "paused",
+    );
+    db.setState("subq_paused_until", "");
+    db.setState("subq_billing_disabled", "1");
+    const d3 = getDelphiPrivateDashboard(db);
+    const sq3 = (
+      d3.usage as unknown as { subq: Record<string, unknown> }
+    ).subq;
+    expect(sq3.status).toBe(
+      getConfig().subqMode === "off" ? "off" : "billing_disabled",
+    );
+
+    // provider role tags
+    const providers = (
+      d.usage as unknown as { providers: { key: string; role?: string }[] }
+    ).providers;
+    const roleOf = (k: string) => providers.find((p) => p.key === k)?.role;
+    expect(roleOf("gemini_lite")).toBe("Checking (1/note)");
+    expect(roleOf("groq")).toBe("Writing fallback");
+    expect(roleOf("openrouter")).toBe("Writing fallback");
+    expect(roleOf("gemini_grounding")).toBe("Search fallback");
+    expect(roleOf("serper")).toBe("Paid search (burst)");
+    expect(roleOf("tavily")).toBe("Paid search (burst)");
+
+    // aiRoles block
+    const ar = (d as unknown as { aiRoles: Record<string, string> }).aiRoles;
+    expect(ar.writing).toContain("SubQ");
+    expect(ar.writing).toContain("DeepSeek");
+    expect(ar.checking).toContain("Gemini");
+  });
+
+  it("public showcase still leaks ZERO subq/aiRoles/spend keys", () => {
+    const { db } = tmpDb();
+    db.recordApiUsage("subq", { tokensInput: 50, meta: "extract" });
+    seedMarket(db);
+    const pub = getDelphiPublicShowcase(db);
+    const raw = JSON.stringify(pub);
+    for (const leak of [
+      "subq",
+      "aiRoles",
+      "deepseek",
+      "searxng",
+      "pausedUntil",
+      "costUsd",
+      "usage",
+    ]) {
+      expect(raw).not.toContain(leak);
+    }
   });
 });
 
