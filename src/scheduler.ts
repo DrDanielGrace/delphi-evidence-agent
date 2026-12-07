@@ -716,6 +716,18 @@ export function startScheduler(deps: SchedulerDeps): () => void {
   // Stall-alarm anchor: this boot marks the freshest "alive" timestamp so a
   // restart never fires a stale 2h alarm.
   deps.db.setState("startup_at", new Date().toISOString());
+  // Repair last_submitted_at on boot — the state key can go stale vs the
+  // submissions table (e.g. after older versions skipped recording it).
+  {
+    const latestSub = deps.db.latestSubmissionAt();
+    const storedSub = deps.db.getState("last_submitted_at");
+    if (
+      latestSub &&
+      (!storedSub || Date.parse(latestSub) > Date.parse(storedSub))
+    ) {
+      deps.db.setState("last_submitted_at", latestSub);
+    }
+  }
 
   let latestRanked: Awaited<ReturnType<typeof fetchAndStoreMarkets>>["rankedOpenMarkets"] = [];
   let latestLimits: { submitsLeftThisHour: number; submitsPerHour: number } | null = null;
@@ -729,7 +741,6 @@ export function startScheduler(deps: SchedulerDeps): () => void {
     await runResearchCycle(targets, deps, {
       sniper: true,
       concurrency: 2,
-      deepseekBudgetUsd: DEEPSEEK_HARD_CAP_USD,
     }).catch((e) =>
       logFeedback({
         category: "other",
@@ -818,7 +829,6 @@ export function startScheduler(deps: SchedulerDeps): () => void {
       const sweepStart = new Date().toISOString();
       const res = await runResearchCycle(due, deps, {
         concurrency: 3,
-        deepseekBudgetUsd: DEEPSEEK_HARD_CAP_USD,
         qualifyMode: deps.db.getState("qualify_mode_active") === "1",
         limits: latestLimits
           ? {

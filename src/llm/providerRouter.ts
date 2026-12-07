@@ -2,7 +2,7 @@ import type { Config } from "../config/env.js";
 import type { DelphiDb } from "../db/sqlite.js";
 import { DEEPSEEK_HARD_CAP_USD } from "../config/scoring.js";
 import { stripToJson } from "./gemini.js";
-import { DeepSeekClient } from "./deepseek.js";
+import { DeepSeekClient, DeepSeekBudgetError } from "./deepseek.js";
 import {
   answersToScoreCandidate,
   buildPreCheckQuestions,
@@ -549,15 +549,19 @@ export class ProviderRouter {
             mode,
           ),
       },
-      {
+    );
+    // DeepSeek is paid — NEVER a background reader. Only express sniper
+    // passes may dip into it as the last-resort step under the USD cap.
+    if (mode === "sniper") {
+      steps.push({
         provider: "deepseek",
         model: this.cfg.deepseekModel,
         fn: () =>
           this.deepseek
             .generateJson<T>({ prompt, thinking: "disabled", label: opts.label })
             .then((r) => r.data),
-      },
-    );
+      });
+    }
     return this.through(steps);
   }
 
@@ -591,14 +595,58 @@ export class ProviderRouter {
     }
   }
 
-  /** Note writer: DeepSeek only (thinking disabled). */
-  async writeNoteJson<T>(prompt: string, label?: string): Promise<{ data: T; provider: "deepseek" }> {
-    const r = await this.deepseek.generateJson<T>({
-      prompt,
-      thinking: "disabled",
-      label,
-    });
-    return { data: r.data, provider: "deepseek" };
+  /**
+   * Note writer: DeepSeek first (thinking disabled); on a budget-cap
+   * DeepSeekBudgetError or any DeepSeek failure it falls back cleanly to
+   * the free reader chain so note writing NEVER stalls at the $2.00 cap.
+   */
+  async writeNoteJson<T>(
+    prompt: string,
+    label?: string,
+    opts: { mode?: QuotaMode } = {},
+  ): Promise<{ data: T; provider: ProviderName; model?: string }> {
+    try {
+      const r = await this.deepseek.generateJson<T>({
+        prompt,
+        thinking: "disabled",
+        label,
+      });
+      return { data: r.data, provider: "deepseek" };
+    } catch (e) {
+      if (!(e instanceof DeepSeekBudgetError)) {
+        // Non-budget DeepSeek failure (no key, HTTP error, bad JSON) — the
+        // free chain below still produces a note either way.
+      }
+    }
+    const mode = opts.mode ?? "background";
+    const steps: { provider: ProviderName; model?: string; fn: () => Promise<T> }[] = [
+      {
+        provider: "gemini_lite",
+        model: this.cfg.geminiModel,
+        fn: () => this.geminiCall<T>("gemini_lite", this.cfg.geminiModel, prompt, label, mode),
+      },
+      {
+        provider: "groq",
+        model: this.cfg.groqModel,
+        fn: () => this.groqJson<T>(prompt, label, mode),
+      },
+      {
+        provider: "openrouter",
+        model: OPENROUTER_FREE_MODELS[0],
+        fn: () =>
+          this.openAiCompatCall<T>(
+            "openrouter",
+            "https://openrouter.ai/api/v1/chat/completions",
+            this.cfg.openrouterApiKey,
+            OPENROUTER_FREE_MODELS[0],
+            prompt,
+            label,
+            {},
+            mode,
+          ),
+      },
+    ];
+    return this.through(steps);
   }
 
   /** Primary scorer: DeepSeek only (thinking enabled). */

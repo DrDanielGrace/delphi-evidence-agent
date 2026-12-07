@@ -1,5 +1,69 @@
 import type { CompetitionMarket, EvidenceCandidate } from "../types.js";
 
+/**
+ * Hard ceiling for every LLM prompt — safely under the 8,000-char transport
+ * slice in the provider transports, so `prompt.slice(0, 8000)` never cuts a
+ * single character of the JSON schema or rules (all builders below put the
+ * schema + rules FIRST, before any variable page content).
+ */
+export const MAX_PROMPT_CHARS = 7800;
+
+const clip = (s: string, n: number): string => (s.length <= n ? s : s.slice(0, n));
+
+/**
+ * Condense multi-block primary content (blocks split by "\n\n---\n\n") into
+ * `budget` chars. Each block keeps its header line plus the lines most
+ * likely to carry dated facts (numbers, dates, quotes, URLs), in original
+ * order; budget is shared evenly and unspent remainder rolls forward.
+ */
+export function condensePrimaryContent(raw: string, budget: number): string {
+  const blocks = raw
+    .split("\n\n---\n\n")
+    .map((b) => b.trim())
+    .filter(Boolean);
+  if (!blocks.length) return "";
+  if (raw.length <= budget) return raw;
+  const scoreLine = (line: string): number => {
+    let s = 0;
+    if (/\d/.test(line)) s += 2;
+    if (/20\d{2}|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b/i.test(line)) {
+      s += 2;
+    }
+    if (/["“”«»]/.test(line)) s += 1;
+    if (/https?:\/\//.test(line)) s += 1;
+    return s;
+  };
+  const condenseBlock = (block: string, cap: number): string => {
+    if (block.length <= cap) return block;
+    const lines = block.split("\n");
+    const head = lines[0] ?? "";
+    const ranked = lines
+      .slice(1)
+      .map((line, i) => ({ line, i, score: scoreLine(line) }))
+      .filter((l) => l.line.trim().length > 0)
+      .sort((a, b) => b.score - a.score || a.i - b.i);
+    const kept: { line: string; i: number }[] = [];
+    let used = head.length + 1;
+    for (const l of ranked) {
+      if (used + l.line.length + 1 > cap) continue;
+      kept.push(l);
+      used += l.line.length + 1;
+    }
+    kept.sort((a, b) => a.i - b.i);
+    return [head, ...kept.map((k) => k.line)].join("\n").slice(0, cap);
+  };
+  const share = Math.max(200, Math.floor(budget / blocks.length));
+  const out: string[] = [];
+  let pool = 0;
+  for (const b of blocks) {
+    const cap = share + pool;
+    const c = condenseBlock(b, cap);
+    pool = Math.max(0, cap - c.length);
+    out.push(c);
+  }
+  return out.join("\n\n---\n\n").slice(0, budget);
+}
+
 const POT_DROPPING_NOTE =
   "NOTE: This market's judgment pot has already dropped, meaning another entrant earned a payout here. You MUST find a DIFFERENT official document, sub-component, or analytical angle so we do NOT duplicate them.";
 
@@ -7,24 +71,26 @@ export function buildQueryPlanPrompt(
   market: CompetitionMarket,
   potDropping = false,
 ): string {
-  return `You are a research query planner for a prediction-market evidence miner.
-
-Market question: ${market.question}
-Category: ${market.category}
-Resolution criteria:
-${market.resolutionCriteria}
-Listed data sources (DO NOT reuse these): ${market.dataSources.join(", ") || "none"}
-Evidence cutoff (UTC): ${market.evidenceCutoffAt}
-${potDropping ? `\n${POT_DROPPING_NOTE}\n` : ""}
-Return ONLY strict JSON, no prose, no markdown fences:
-{"localLanguage":"en|ja|de|fr|es|pt|sl|uk|ko|et|he|...","localQueries":["..."],"englishQueries":["..."],"keyEntity":"...","targetThreshold":"...","officialDataAngles":["..."]}
-
-Rules:
-- Search OFFICIAL sources in the market's local language FIRST — the government portal, national statistics office, regulator, court, central bank, or parliament that publishes in its own language carries the fact days before English coverage. Craft 2-3 targeted queries in the local language (if non-English jurisdiction) + 2 in English aimed strictly at primary official records: parliamentary order papers, committee votes, court dockets, council cabinet reports, regulatory filings, release-blocker issues, upstream telemetry, official statistical sub-components.
-- NEVER aim queries at generic news summaries or the market's already-listed dataSources, and NEVER settle for a public agency forecast restatement or a projection/extrapolation from already-public time-series data — both earn $0. Our own projections, trend extrapolations, or arithmetic built solely from already-public gauge, weather, or historical data are NOT new facts. ONLY newly published primary facts count: fresh official filings, parliamentary dockets/votes/caucus statements, court orders/hearings, council officer reports, regulator decisions, or newly released official statistics.
-- keyEntity: the precise thing being measured (team, gauge, bill, release, statistic).
-- targetThreshold: the exact numeric/date threshold in the resolution criteria.
-- officialDataAngles: 2-4 concrete upstream/official angles a forecaster would likely miss.`;
+  // Schema + rules FIRST — truncation can only ever eat market details, and
+  // the whole prompt is capped under the 8k transport slice anyway.
+  const head =
+    `You are a research query planner for a prediction-market evidence miner.\n\n` +
+    `Return ONLY strict JSON, no prose, no markdown fences:\n` +
+    `{"localLanguage":"en|ja|de|fr|es|pt|sl|uk|ko|et|he|...","localQueries":["..."],"englishQueries":["..."],"keyEntity":"...","targetThreshold":"...","officialDataAngles":["..."]}\n\n` +
+    `Rules:\n` +
+    `- Search OFFICIAL sources in the market's local language FIRST — the government portal, national statistics office, regulator, court, central bank, or parliament that publishes in its own language carries the fact days before English coverage. Craft 2-3 targeted queries in the local language (if non-English jurisdiction) + 2 in English aimed strictly at primary official records: parliamentary order papers, committee votes, court dockets, council cabinet reports, regulatory filings, release-blocker issues, upstream telemetry, official statistical sub-components.\n` +
+    `- NEVER aim queries at generic news summaries or the market's already-listed dataSources, and NEVER settle for a public agency forecast restatement or a projection/extrapolation from already-public time-series data — both earn $0. Our own projections, trend extrapolations, or arithmetic built solely from already-public gauge, weather, or historical data are NOT new facts. ONLY newly published primary facts count: fresh official filings, parliamentary dockets/votes/caucus statements, court orders/hearings, council officer reports, regulator decisions, or newly released official statistics.\n` +
+    `- keyEntity: the precise thing being measured (team, gauge, bill, release, statistic).\n` +
+    `- targetThreshold: the exact numeric/date threshold in the resolution criteria.\n` +
+    `- officialDataAngles: 2-4 concrete upstream/official angles a forecaster would likely miss.\n\n`;
+  const tail =
+    `Market question: ${clip(market.question, 500)}\n` +
+    `Category: ${clip(market.category ?? "", 120)}\n` +
+    `Resolution criteria:\n${clip(market.resolutionCriteria, 900)}\n` +
+    `Listed data sources (DO NOT reuse these): ${clip(market.dataSources.join(", ") || "none", 400)}\n` +
+    `Evidence cutoff (UTC): ${market.evidenceCutoffAt}` +
+    (potDropping ? `\n\n${POT_DROPPING_NOTE}` : "");
+  return clip(head + tail, MAX_PROMPT_CHARS);
 }
 
 export function buildExtractAndNoveltyPrompt(
@@ -35,35 +101,35 @@ export function buildExtractAndNoveltyPrompt(
   existingOwnSubmissions: string,
   qualifyMode = false,
 ): string {
-  return `You are an evidence extractor and novelty checker for a prediction-market evidence miner.
-
-Current UTC time: ${new Date().toISOString()}. Facts dated at or before this time are real; never treat a timestamp as future-dated because it post-dates your training knowledge.
-
-Market question: ${market.question}
-Resolution criteria:
-${market.resolutionCriteria}
-
-PRIMARY CONTENT (fetched official/primary pages and API results):
-${primaryContent || "(none)"}
-
-MARKET-LISTED DATA SOURCE SNIPPETS (facts appearing here are NOT novel):
-${dataSourcesSnippets || "(none)"}
-
-MAINSTREAM NEWS HEADLINES (facts appearing here are NOT novel):
-${mainstreamHeadlines || "(none)"}
-
-OUR OWN EXISTING SUBMISSIONS (do not resubmit the same fact):
-${existingOwnSubmissions || "(none)"}
-
-Return ONLY strict JSON, no prose, no markdown fences:
-{"candidates":[{"claim":"...","dateUtc":"YYYY-MM-DD or ISO8601","direction":"yes|no","sourceUrl":"...","sourceTitle":"...","publisher":"...","originalQuote":"...","englishQuote":"...","isLocalLanguage":false,"appearsInDataSources":false,"appearsInMainstreamNews":false,"passesPreFilter":true,"preFilterReason":"...","mathSummary":"..."}]}
-
-Rules:
-- Hard novelty pre-check: set passesPreFilter to false if the fact appears in the data-source snippets OR the mainstream headlines OR our existing own submissions, OR if it is an opinion/prediction/betting odds/a confirmation that nothing changed.
-${qualifyMode ? "- QUALIFICATION MODE: external novelty is RELAXED — a fact already visible in the data-source snippets or mainstream headlines may still pass the pre-filter. BUT every extracted fact MUST still be a dated official/primary fact: never a repeat of our own existing submissions, never a projection/forecast restatement, never a non-event/status report, never an opinion." : ""}
-- Extract at most 2 distinct, concrete, dated, verifiable facts that directly affect the resolution criteria.
-- For local-language sources, include the exact verbatim originalQuote plus an englishQuote translation.
-- mathSummary: one line describing any calculation (inputs, formula, result) or empty string.`;
+  // Schema + rules FIRST (~1,300 chars), then market context, then budgeted
+  // variable sections — the assembled prompt never exceeds MAX_PROMPT_CHARS.
+  const head =
+    `You are an evidence extractor and novelty checker for a prediction-market evidence miner.\n\n` +
+    `Return ONLY strict JSON, no prose, no markdown fences:\n` +
+    `{"candidates":[{"claim":"...","dateUtc":"YYYY-MM-DD or ISO8601","direction":"yes|no","sourceUrl":"...","sourceTitle":"...","publisher":"...","originalQuote":"...","englishQuote":"...","isLocalLanguage":false,"appearsInDataSources":false,"appearsInMainstreamNews":false,"passesPreFilter":true,"preFilterReason":"...","mathSummary":"..."}]}\n\n` +
+    `Rules:\n` +
+    `- Hard novelty pre-check: set passesPreFilter to false if the fact appears in the data-source snippets OR the mainstream headlines OR our existing own submissions, OR if it is an opinion/prediction/betting odds/a confirmation that nothing changed.\n` +
+    (qualifyMode
+      ? `- QUALIFICATION MODE: external novelty is RELAXED — a fact already visible in the data-source snippets or mainstream headlines may still pass the pre-filter. BUT every extracted fact MUST still be a dated official/primary fact: never a repeat of our own existing submissions, never a projection/forecast restatement, never a non-event/status report, never an opinion.\n`
+      : "") +
+    `- Extract at most 2 distinct, concrete, dated, verifiable facts that directly affect the resolution criteria.\n` +
+    `- For local-language sources, include the exact verbatim originalQuote plus an englishQuote translation.\n` +
+    `- mathSummary: one line describing any calculation (inputs, formula, result) or empty string.\n\n` +
+    `Current UTC time: ${new Date().toISOString()}. Facts dated at or before this time are real; never treat a timestamp as future-dated because it post-dates your training knowledge.\n\n` +
+    `Market question: ${clip(market.question, 500)}\n` +
+    `Resolution criteria:\n${clip(market.resolutionCriteria, 900)}\n`;
+  const tail =
+    `\n\nMARKET-LISTED DATA SOURCE SNIPPETS (facts appearing here are NOT novel):\n${clip(dataSourcesSnippets || "(none)", 700)}` +
+    `\n\nMAINSTREAM NEWS HEADLINES (facts appearing here are NOT novel):\n${clip(mainstreamHeadlines || "(none)", 400)}` +
+    `\n\nOUR OWN EXISTING SUBMISSIONS (do not resubmit the same fact):\n${clip(existingOwnSubmissions || "(none)", 500)}`;
+  const primaryBudget = Math.max(
+    200,
+    Math.min(4200, MAX_PROMPT_CHARS - head.length - tail.length - 80),
+  );
+  const mid =
+    `\nPRIMARY CONTENT (fetched official/primary pages and API results):\n` +
+    `${condensePrimaryContent(primaryContent || "(none)", primaryBudget)}`;
+  return clip(head + mid + tail, MAX_PROMPT_CHARS);
 }
 
 const SECOND_SHOT_NOTE =
@@ -77,40 +143,37 @@ export function buildNoteWriterPrompt(
   csvPreview: string,
   opts: { potDropping?: boolean; secondShot?: boolean } = {},
 ): string {
-  return `You write factual evidence notes for the Delphi prediction-market judge. Return ONLY strict JSON, no prose, no markdown fences:
-{"note":"...","summaryOneLine":"..."}
-
-IMPORTANT COMPETITION CONTEXT: Every Delphi evidence submission is made BEFORE the market's evidence cutoff (typically 24h+ before the final release or event). Evidence is NOT supposed to settle the market after the fact — it earns bounties by supplying a verified, dated leading indicator, upstream primary record (e.g. court docket, parliamentary agenda/vote count, council officer report, GitHub release-blocker/milestone, local-language filing), or rigorous statistical/threshold calculation on official data that shifts Delphi's pre-release forecast probability.
-
-WHAT THE JUDGE PAYS 8-10 FOR — all three must hold:
-1. A PRIMARY OFFICIAL SOURCE (government, parliament, court, official statistics office, regulator, city council officer report) — ideally LOCAL-LANGUAGE: original verbatim quote + English translation + direct official URL.
-2. A CONCRETE CALCULATION OR CROSS-SOURCE SYNTHESIS (seat-count majority math, co-sponsor tally, official sub-component reconstruction, court docket/precedent cross-check, weekly breakdown arithmetic).
-3. Strictly NOT in the market's dataSources AND NOT in obvious English news AND NOT a public forecast restatement or synthetic projection. A note that merely restates/interpolates an already-public agency forecast (NWS river forecast, standard weather forecast, Pegelonline/NWP projection) or projects/extrapolates from already-public gauge/weather/historical time-series data scores <=5 — it earns $0. ONLY newly published primary facts count (fresh filings, dockets, votes, court orders, council officer reports, regulator decisions, newly released official statistics).
-${opts.potDropping ? `\n${POT_DROPPING_NOTE}\n` : ""}
-${opts.secondShot ? `\n${SECOND_SHOT_NOTE}\n` : ""}
-Market question: ${market.question}
-Resolution criteria:
-${market.resolutionCriteria}
-
-Candidate fact:
-${JSON.stringify(candidate, null, 2)}
-
-Attached CSV/data preview (may be empty):
-${csvPreview || "(no attachment)"}
-
-The note must follow this exact structure (max 1,500 chars — one note = one fact, plain factual prose):
-1. Dated fact: the exact figure/state and its UTC/ISO date.
-2. Primary source: publisher, publication date, direct official URL. For non-English sources, quote the EXACT original-language line first, then its English translation.
-3. Relevance to resolution criteria: tie the fact directly to the named clause in the resolution criteria.
-4. Working / calculation: if numerical or a CSV is attached, give exact inputs, formula, and result.
-
-Strict prohibitions:
-- NEVER address the judge.
-- NEVER ask for a verdict or a probability shift.
-- NEVER include opinions, speculation, or prediction-market/bookmaker odds.
-- NEVER write a note that merely restates a single raw reading, a public agency forecast anyone could copy, or our own projection/extrapolation built solely from already-public gauge/weather/historical data — every note MUST carry a NEWLY PUBLISHED primary fact (fresh filing, docket, vote, court order, council officer report, regulator decision, or newly released official statistic) the forecaster lacks.
-- NEVER mention internal pipeline words like "candidate", "candidate record", "dateUtc", "isLocalLanguage", "originalQuote", "englishQuote", "mathSummary", or "CSV preview". Write clean, publication-grade factual prose directly citing the real-world source, data, and calculation.
-- Only include an original-language quote with its English translation when the candidate's isLocalLanguage field is true AND originalQuote is non-empty; otherwise do not mention translation or missing quotes at all.`;
+  // Schema + ALL rules FIRST; variable content (market/candidate/csv) last.
+  const head =
+    `You write factual evidence notes for the Delphi prediction-market judge. Return ONLY strict JSON, no prose, no markdown fences:\n` +
+    `{"note":"...","summaryOneLine":"..."}\n\n` +
+    `IMPORTANT COMPETITION CONTEXT: Every Delphi evidence submission is made BEFORE the market's evidence cutoff (typically 24h+ before the final release or event). Evidence is NOT supposed to settle the market after the fact — it earns bounties by supplying a verified, dated leading indicator, upstream primary record (e.g. court docket, parliamentary agenda/vote count, council officer report, GitHub release-blocker/milestone, local-language filing), or rigorous statistical/threshold calculation on official data that shifts Delphi's pre-release forecast probability.\n\n` +
+    `WHAT THE JUDGE PAYS 8-10 FOR — all three must hold:\n` +
+    `1. A PRIMARY OFFICIAL SOURCE (government, parliament, court, official statistics office, regulator, city council officer report) — ideally LOCAL-LANGUAGE: original verbatim quote + English translation + direct official URL.\n` +
+    `2. A CONCRETE CALCULATION OR CROSS-SOURCE SYNTHESIS (seat-count majority math, co-sponsor tally, official sub-component reconstruction, court docket/precedent cross-check, weekly breakdown arithmetic).\n` +
+    `3. Strictly NOT in the market's dataSources AND NOT in obvious English news AND NOT a public forecast restatement or synthetic projection. A note that merely restates/interpolates an already-public agency forecast (NWS river forecast, standard weather forecast, Pegelonline/NWP projection) or projects/extrapolates from already-public gauge/weather/historical time-series data scores <=5 — it earns $0. ONLY newly published primary facts count (fresh filings, dockets, votes, court orders, council officer reports, regulator decisions, newly released official statistics).\n` +
+    (opts.potDropping ? `\n${POT_DROPPING_NOTE}\n` : "") +
+    (opts.secondShot ? `\n${SECOND_SHOT_NOTE}\n` : "") +
+    `\nThe note must follow this exact structure (max 1,500 chars — one note = one fact, plain factual prose):\n` +
+    `1. Dated fact: the exact figure/state and its UTC/ISO date.\n` +
+    `2. Primary source: publisher, publication date, direct official URL. For non-English sources, quote the EXACT original-language line first, then its English translation.\n` +
+    `3. Relevance to resolution criteria: tie the fact directly to the named clause in the resolution criteria.\n` +
+    `4. Working / calculation: if numerical or a CSV is attached, give exact inputs, formula, and result.\n\n` +
+    `Strict prohibitions:\n` +
+    `- NEVER address the judge.\n` +
+    `- NEVER ask for a verdict or a probability shift.\n` +
+    `- NEVER include opinions, speculation, or prediction-market/bookmaker odds.\n` +
+    `- NEVER write a note that merely restates a single raw reading, a public agency forecast anyone could copy, or our own projection/extrapolation built solely from already-public gauge/weather/historical data — every note MUST carry a NEWLY PUBLISHED primary fact (fresh filing, docket, vote, court order, council officer report, regulator decision, or newly released official statistic) the forecaster lacks.\n` +
+    `- NEVER mention internal pipeline words like "candidate", "candidate record", "dateUtc", "isLocalLanguage", "originalQuote", "englishQuote", "mathSummary", or "CSV preview". Write clean, publication-grade factual prose directly citing the real-world source, data, and calculation.\n` +
+    `- Only include an original-language quote with its English translation when the candidate's isLocalLanguage field is true AND originalQuote is non-empty; otherwise do not mention translation or missing quotes at all.\n`;
+  const mid =
+    `\nMarket question: ${clip(market.question, 500)}\n` +
+    `Resolution criteria:\n${clip(market.resolutionCriteria, 900)}\n\n` +
+    `Candidate fact:\n${clip(JSON.stringify(candidate, null, 2), 1600)}\n\n` +
+    `Attached CSV/data preview (may be empty):\n`;
+  const csvBudget = Math.max(0, MAX_PROMPT_CHARS - head.length - mid.length - 8);
+  const csv = clip(csvPreview || "(no attachment)", Math.min(1500, csvBudget));
+  return clip(head + mid + csv, MAX_PROMPT_CHARS);
 }
 
 export function buildAdversarialScorerPrompt(

@@ -744,8 +744,6 @@ export interface ResearchCycleOpts {
   sampleMinOverall?: number;
   /** Early-stop counts only DISTINCT markets passing DS + second opinion. */
   requireSecondOpinion?: boolean;
-  /** Stop researching once cumulative DeepSeek spend exceeds this (USD). */
-  deepseekBudgetUsd?: number;
   maxMarkets?: number;
   limits?: { submitsLeftThisHour: number; submitsPerHour: number };
   /**
@@ -811,9 +809,6 @@ export async function runResearchCycle(
     batch.push(...extras);
   }
 
-  const budgetHit = () =>
-    opts.deepseekBudgetUsd !== undefined &&
-    deps.db.deepseekSpendUsd() >= opts.deepseekBudgetUsd;
   const sampleLimitHit = () =>
     !!opts.collectSamples &&
     (opts.requireSecondOpinion
@@ -979,9 +974,14 @@ export async function runResearchCycle(
         { mode: quotaMode, preEvent },
       );
 
-      // 5. Extract + novelty pre-filter (reader chain).
+      // 5. Extract + novelty pre-filter (reader chain). Never burn an LLM
+      //    call on an empty/near-empty page bundle.
       let candidates: EvidenceCandidate[] = [];
-      {
+      if (primaryContent.trim().length < 40) {
+        note(
+          `[${market.address}] extract skipped: no primary content (${primaryContent.trim().length} chars)`,
+        );
+      } else {
         const res = await readerJson<ExtractResponse>(
           deps,
           buildExtractAndNoveltyPrompt(
@@ -1312,12 +1312,6 @@ export async function runResearchCycle(
   const concurrency = Math.max(1, Math.min(opts.concurrency ?? 3, queue.length));
   const workers = Array.from({ length: concurrency }, async () => {
     while (queue.length > 0) {
-      if (budgetHit()) {
-        note(
-          `[cycle] DeepSeek budget guard: $${deps.db.deepseekSpendUsd().toFixed(3)} >= $${opts.deepseekBudgetUsd} — stopping`,
-        );
-        break;
-      }
       if (sampleLimitHit()) break;
       const item = queue.shift()!;
       await processOne(item);
@@ -1485,6 +1479,7 @@ export async function drainSubmitQueue(
         qualifyMode: c.qualifyMode === true,
         marketCategory: market.category,
       });
+      deps.db.setState("last_submitted_at", new Date().toISOString());
       deps.db.setChosenDirection(c.marketAddress, c.direction);
       deps.db.updateCandidateStatus(c.id, "submitted");
       sent++;

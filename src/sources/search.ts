@@ -132,6 +132,95 @@ function marketListedDomains(market: MarketRef): Set<string> {
   return out;
 }
 
+// ---------------------------------------------------------------------------
+// Primary event-organizer domains — 100% GENERAL, derived from the market
+// question itself (auction houses, leagues, unions, federations). No
+// organizer name is ever hardcoded.
+// ---------------------------------------------------------------------------
+
+/** Second-level public-suffix labels ("acme.co.uk" -> "acme", "x.gov.in" -> "x"). */
+const COMPOUND_TLD_2 = new Set([
+  "co", "com", "org", "net", "gov", "gob", "ac", "edu", "nic", "or", "go", "gen",
+]);
+
+/** Second-level domain of a host ("auction.acmehouse.com" -> "acmehouse"). */
+function secondLevelDomain(host: string): string {
+  const parts = host.replace(/^www\./, "").split(".");
+  if (parts.length <= 2) return parts[0] ?? host;
+  const last = parts[parts.length - 1];
+  const prev = parts[parts.length - 2];
+  if (last.length === 2 && COMPOUND_TLD_2.has(prev)) {
+    return parts[parts.length - 3] ?? prev;
+  }
+  return prev;
+}
+
+/** News/social/aggregator second-level domains — never market organizers. */
+const ORGANIZER_SLD_BLOCK = new Set([
+  "reuters", "apnews", "bloomberg", "bbc", "cnn", "nytimes", "wsj", "ft",
+  "cnbc", "washingtonpost", "theguardian", "guardian", "politico", "forbes",
+  "fortune", "businessinsider", "economist", "aljazeera", "npr", "usatoday",
+  "newsweek", "time", "dw", "lemonde", "spiegel", "wikipedia", "wikimedia",
+  "reddit", "x", "twitter", "facebook", "instagram", "youtube", "tiktok",
+  "medium", "substack", "quora", "google", "bing", "yahoo", "duckduckgo",
+  "polymarket", "kalshi", "metaculus", "manifold", "predictit", "coingecko",
+  "coinmarketcap", "investing", "tradingview", "mutualart", "artnet",
+]);
+
+/** Capitalized words that are never organizer names. */
+const ORGANIZER_STOPWORDS = new Set([
+  "will", "does", "what", "when", "which", "where", "who", "whom", "whose",
+  "why", "how", "the", "this", "that", "these", "those", "before", "after",
+  "during", "over", "under", "above", "below", "between", "yes", "no", "true",
+  "false", "market", "markets", "resolve", "resolves", "resolved", "utc", "gmt",
+  "january", "february", "march", "april", "may", "june", "july", "august",
+  "september", "october", "november", "december", "monday", "tuesday",
+  "wednesday", "thursday", "friday", "saturday", "sunday",
+]);
+
+const normSlug = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/**
+ * Organizer/brand slugs the market question itself names: possessive brands
+ * ("Acme's Evening Sale" -> "acme"), standalone capitalized tokens ("UEFA"
+ * -> "uefa"), and capitalized multi-word names joined on small connectors
+ * ("Unite the Union" -> "unitetheunion"). Fully general — any future
+ * auction/league/union/regulator market resolves its own organizer domain.
+ */
+export function marketOrganizerSlugs(
+  market: Pick<CompetitionMarket, "question">,
+): Set<string> {
+  const text = market.question ?? "";
+  const out = new Set<string>();
+  const add = (s: string, min = 4) => {
+    const slug = normSlug(s);
+    if (slug.length >= min && !ORGANIZER_STOPWORDS.has(slug)) out.add(slug);
+  };
+  // Possessive brand organizer: "Acme's", "AcmeHouse's".
+  for (const m of text.matchAll(/\b([A-Z][A-Za-z0-9&]{2,})['’]s\b/g)) {
+    add(m[1], 3);
+  }
+  // Capitalized token runs, optionally joined by small connectors. A
+  // sentence-leading word can get absorbed into a run ("Will Unite the
+  // Union" -> "WillUniteTheUnion"), so index every suffix starting at a
+  // capitalized token too ("UniteTheUnion", "Union").
+  for (const m of text.matchAll(
+    /\b[A-Z][A-Za-z0-9]{2,}(?:(?:\s+(?:of|the|and|de|la|le|for|in|on|du|des|der|den|von|van))?\s+[A-Z][A-Za-z0-9]{2,})*/g,
+  )) {
+    const toks = m[0].split(/\s+/);
+    const capIdx = toks
+      .map((t, i) => (/^[A-Z]/.test(t) ? i : -1))
+      .filter((i) => i >= 0);
+    for (let k = 0; k < capIdx.length; k++) {
+      add(toks.slice(capIdx[k]).join(""), k === 0 ? 6 : 4);
+    }
+    for (const t of toks) {
+      if (/^[A-Z]/.test(t)) add(t);
+    }
+  }
+  return out;
+}
+
 /**
  * Official primary source check: banned domains first (river/gauge,
  * forecast-only weather, social, prediction markets), then GitHub (only the
@@ -157,6 +246,19 @@ export function isOfficialPrimaryDomain(
   if (market) {
     for (const d of marketListedDomains(market)) {
       if (host === d || host.endsWith(`.${d}`)) return true;
+    }
+    // Primary event-organizer domain named by the market question itself —
+    // the host's second-level domain must exactly equal a normalized
+    // organizer slug or literally appear in the question. News/social and
+    // aggregator domains can never match here.
+    const sld = secondLevelDomain(host);
+    if (sld.length >= 3 && !ORGANIZER_SLD_BLOCK.has(sld)) {
+      if (marketOrganizerSlugs(market).has(sld)) return true;
+      const q = (market.question ?? "").toLowerCase();
+      const re = new RegExp(
+        `\\b${sld.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`,
+      );
+      if (re.test(q)) return true;
     }
   }
   return OFFICIAL_DOMAIN_RE.test(host);

@@ -9,6 +9,7 @@
     "build": "tsc",
     "test": "vitest run",
     "dry-run": "DRY_RUN=true tsx src/cli/dryRun.ts",
+    "replay-url-cache": "tsx src/cli/replayUrlCache.ts",
     "start": "tsx src/index.ts",
     "check-terms": "tsx src/cli/terms.ts check",
     "accept-terms": "tsx src/cli/terms.ts accept",

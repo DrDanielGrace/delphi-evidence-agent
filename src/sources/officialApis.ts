@@ -6,12 +6,10 @@ import {
   extractTargetInstants,
   extractThreshold,
   getJson,
-  getText,
   haystack,
   round2,
   writeCsv,
 } from "./apiHelpers.js";
-import { matchGridEnergy, fetchGridEnergy } from "./recipes/gridEnergy.js";
 import {
   matchSoftwareRelease,
   fetchSoftwareRelease,
@@ -59,7 +57,8 @@ export async function fetchOfficialStats(
 }
 
 // ---------------------------------------------------------------------------
-// 6. NOAA SWPC geomagnetic 3-day forecast
+// 6. NOAA SWPC observed planetary K index (1-minute real-time observations —
+//    never the 3-day forecast, which earns $0 as a public forecast).
 // ---------------------------------------------------------------------------
 
 function matchSwpc(m: CompetitionMarket): Record<string, never> | null {
@@ -70,67 +69,70 @@ function matchSwpc(m: CompetitionMarket): Record<string, never> | null {
   return null;
 }
 
+const SWPC_KP_URL =
+  "https://services.swpc.noaa.gov/json/planetary_k_index_1m.json";
+
 async function fetchSwpc(
   m: CompetitionMarket,
   _p: Record<string, never>,
   dir: string,
 ): Promise<OfficialApiResult[]> {
-  const text = await getText("https://services.swpc.noaa.gov/text/3-day-geomag-forecast.txt");
+  const obs = await getJson<
+    { time_tag?: string; kp_index?: number | null; estimated_kp?: number | null }[]
+  >(SWPC_KP_URL);
   const alerts = await getJson<unknown[]>(
     "https://services.swpc.noaa.gov/products/alerts.json",
   ).catch(() => []);
 
-  // Parse the "Kp Indices" table: header row of UT ranges, then "Mon DD" rows.
+  // Observations only — strictly after the market opened so the fact is NEW.
+  const listedMs = Date.parse(m.listedAt);
   const rows: (string | number | null)[][] = [];
-  const slotHours: number[] = [];
-  const headerRe = /(\d{2})-(\d{2})UT/g;
-  for (const hm of text.matchAll(headerRe)) {
-    slotHours.push(Number(hm[1]));
-  }
-  const dayRe =
-    /^\s*([A-Z][a-z]{2})\s+(\d{1,2})\s+((?:\d+\.\d+\s+){7,8}\d+\.\d+)/gm;
-  const monthNum: Record<string, number> = {
-    Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5,
-    Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11,
-  };
-  const now = new Date();
   let maxKp = 0;
-  let dm: RegExpExecArray | null;
-  while ((dm = dayRe.exec(text)) !== null) {
-    const month = monthNum[dm[1]];
-    const day = Number(dm[2]);
-    const kps = dm[3].trim().split(/\s+/).map(Number);
-    kps.forEach((kp, i) => {
-      const h = slotHours[i] ?? i * 3;
-      const dt = new Date(Date.UTC(now.getUTCFullYear(), month, day, h));
-      rows.push([dt.toISOString(), kp]);
-      if (Number.isFinite(kp)) maxKp = Math.max(maxKp, kp);
-    });
+  let maxAt = "";
+  for (const o of obs ?? []) {
+    const t = Date.parse(o.time_tag ?? "");
+    if (!Number.isFinite(t)) continue;
+    if (Number.isFinite(listedMs) && t <= listedMs) continue;
+    const kp = Number.isFinite(Number(o.kp_index))
+      ? Number(o.kp_index)
+      : Number(o.estimated_kp);
+    if (!Number.isFinite(kp)) continue;
+    const iso = new Date(t).toISOString();
+    rows.push([iso, kp]);
+    if (kp > maxKp) {
+      maxKp = kp;
+      maxAt = iso;
+    }
   }
 
-  // G1 storm probability lines: "Minor Storm ... NN% NN% NN%"
-  const g1 = /Minor Storm[^\n]*?(\d+)%[^\d]+(\d+)%[^\d]+(\d+)%/i.exec(text);
+  const threshold = extractThreshold(m) ?? 5.0;
+  const reached = maxKp >= threshold;
 
   const csvPath = writeCsv(
     dir,
-    "swpc_3day_geomag_kp",
-    ["slot_start_utc", "predicted_kp"],
+    "swpc_observed_kp_1m",
+    ["time_utc", "observed_kp"],
     rows,
   );
 
   return [
     {
       fetcher: "noaa-swpc-geomag",
-      title: "NOAA SWPC 3-day geomagnetic forecast",
+      title: "NOAA SWPC observed planetary K index (1-min)",
       summary:
-        `Max predicted Kp over window: ${maxKp}` +
-        (g1 ? `; minor storm (G1) probabilities ${g1[1]}%/${g1[2]}%/${g1[3]}%` : "") +
-        `; ${alerts.length} live alert(s).`,
-      sourceUrl: "https://services.swpc.noaa.gov/text/3-day-geomag-forecast.txt",
+        `Max observed Kp since market open: ${maxKp}` +
+        (maxAt ? ` at ${maxAt}` : "") +
+        ` (G1 storm threshold Kp>=${threshold}); ` +
+        `${rows.length} 1-minute observation(s); ${alerts.length} live alert(s).`,
+      sourceUrl: SWPC_KP_URL,
       publisher: "NOAA Space Weather Prediction Center",
       retrievedAtUtc: new Date().toISOString(),
+      sourceUpdatedAtUtc: maxAt || undefined,
       csvPath,
-      mathSummary: `max Kp = ${maxKp} (G1 storm threshold Kp>=5)${g1 ? `; G1 probs ${g1[1]}/${g1[2]}/${g1[3]}%` : ""}`,
+      mathSummary: `max observed Kp = ${maxKp} vs threshold ${threshold} (${rows.length} obs since listing)`,
+      // Below threshold this is research context, not a submittable fact —
+      // a guaranteed-rejected forecast-style candidate is never created.
+      contextOnly: reached ? undefined : true,
     },
   ];
 }
@@ -232,14 +234,10 @@ const FETCHERS: Fetcher[] = [
     run: (m, p, dir) => fetchSoftwareRelease(m, p, dir),
   },
   // rivers (nws-nwps-stageflow + wsv-pegelonline), weather-metar
-  // (open-meteo ensemble), and wikipedia (siteinfo extrapolation) are ALL
+  // (open-meteo ensemble), wikipedia (siteinfo extrapolation), and
+  // grid-energy (weather forecasts + day-ahead demand forecasts) are ALL
   // disabled — pure forecast/extrapolation candidates earn $0, so the miner
   // must only propose newly published primary facts.
-  {
-    name: "grid-energy",
-    match: matchGridEnergy,
-    run: (m, p, dir) => fetchGridEnergy(m, p, dir),
-  },
   { name: "swpc", match: matchSwpc, run: fetchSwpc },
   {
     name: "official-stats",

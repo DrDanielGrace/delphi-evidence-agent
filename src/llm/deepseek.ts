@@ -59,8 +59,12 @@ export class DeepSeekClient {
   }
 
   private checkBudget(): void {
-    // No hard stop — a warn fires once at the soft threshold instead.
+    // $1.50 soft warn once; $2.00 hard cap throws DeepSeekBudgetError so
+    // ONLY DeepSeek switches off — callers fall back to the free chain.
     const spend = this.db?.deepseekSpendUsd() ?? 0;
+    if (spend >= DEEPSEEK_HARD_CAP_USD) {
+      throw new DeepSeekBudgetError(spend);
+    }
     if (spend >= DEEPSEEK_WARN_USD && !this.warned) {
       this.warned = true;
       this.onWarn?.(spend);

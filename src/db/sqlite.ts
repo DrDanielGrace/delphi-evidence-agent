@@ -1564,6 +1564,16 @@ export class DelphiDb {
     return this.getCandidateNotesForMarket(marketAddress);
   }
 
+  /** Note drafts already queued as candidates on a market (dup guard). */
+  queuedCandidateNotes(marketAddress: string): string[] {
+    const rows = this.db
+      .prepare(
+        "SELECT note FROM candidates WHERE market_address = ? AND note IS NOT NULL",
+      )
+      .all(marketAddress) as { note: string }[];
+    return rows.map((r) => r.note);
+  }
+
   // ---------- fact_check_cache ----------
 
   factCheckCacheGet(key: string, ttlMs = 6 * 3600e3): number | null {
@@ -2627,6 +2637,56 @@ export class DelphiDb {
       .prepare("SELECT MIN(created_at) AS t FROM submissions")
       .get() as { t: string | null };
     return row.t;
+  }
+
+  /** Latest live submission timestamp — last_submitted_at boot repair. */
+  latestSubmissionAt(): string | null {
+    const row = this.db
+      .prepare("SELECT MAX(created_at) AS t FROM submissions")
+      .get() as { t: string | null };
+    return row.t;
+  }
+
+  /** url_cache pages fetched at/after `sinceIso` — 24h replay recovery. */
+  recentUrlCache(
+    sinceIso: string,
+  ): { url: string; text: string; fetchedAt: string }[] {
+    const rows = this.db
+      .prepare(
+        "SELECT url, text, fetched_at FROM url_cache WHERE fetched_at >= ?",
+      )
+      .all(sinceIso) as { url: string; text: string; fetched_at: string }[];
+    return rows.map((r) => ({
+      url: r.url,
+      text: r.text,
+      fetchedAt: r.fetched_at,
+    }));
+  }
+
+  /** search_cache rows fetched at/after `sinceIso` (all sources). */
+  recentSearchCache(
+    sinceIso: string,
+    source?: string,
+  ): { query: string; source: string; results: unknown[]; fetchedAt: string }[] {
+    const rows = (
+      source
+        ? this.db
+            .prepare(
+              "SELECT query, source, results_json, fetched_at FROM search_cache WHERE fetched_at >= ? AND source = ?",
+            )
+            .all(sinceIso, source)
+        : this.db
+            .prepare(
+              "SELECT query, source, results_json, fetched_at FROM search_cache WHERE fetched_at >= ?",
+            )
+            .all(sinceIso)
+    ) as { query: string; source: string; results_json: string; fetched_at: string }[];
+    return rows.map((r) => ({
+      query: r.query,
+      source: r.source,
+      results: JSON.parse(r.results_json) as unknown[],
+      fetchedAt: r.fetched_at,
+    }));
   }
 }
 
