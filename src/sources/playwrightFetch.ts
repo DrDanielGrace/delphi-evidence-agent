@@ -1,5 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
+import type { Browser } from "playwright";
 
 const UA = "cg-research-miner/1.0 (+https://delphi.fyi)";
 const MAX_TEXT_CHARS = 40_000;
@@ -33,7 +34,8 @@ function isProbablyJsRendered(url: string, html: string): boolean {
 }
 
 // ---------------------------------------------------------------------------
-// Browser semaphore — max 1 concurrent Chromium (RAM safety on the VPS).
+// Browser semaphore — max 1 concurrent Chromium page render (RAM safety on
+// the VPS).
 // ---------------------------------------------------------------------------
 let browserQueue: Promise<void> = Promise.resolve();
 
@@ -51,17 +53,25 @@ async function withBrowserSlot<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-async function playwrightRender(
-  url: string,
-  opts: FetchPageOpts,
-): Promise<PageContent> {
+// ---------------------------------------------------------------------------
+// Warm Chromium singleton — a cold launch costs ~1-3s per page, so ONE
+// headless browser is reused across renders. It restarts automatically on
+// disconnect/crash and idles out after 2 minutes so VPS RAM stays lean.
+// Every render still gets a fresh BrowserContext + Page so cookies/site
+// state never leak across URLs.
+// ---------------------------------------------------------------------------
+const BROWSER_IDLE_MS = 2 * 60 * 1000;
+let warmBrowser: Browser | null = null;
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+async function launchBrowser(): Promise<Browser> {
   let chromium;
   try {
     ({ chromium } = await import("playwright"));
   } catch {
     throw new Error("playwright package not importable");
   }
-  let browser;
+  let browser: Browser;
   try {
     browser = await chromium.launch({
       headless: true,
@@ -74,16 +84,69 @@ async function playwrightRender(
       }`,
     );
   }
+  browser.on("disconnected", () => {
+    if (warmBrowser === browser) warmBrowser = null;
+  });
+  return browser;
+}
+
+async function getWarmBrowser(): Promise<Browser> {
+  if (idleTimer) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+  if (warmBrowser && warmBrowser.isConnected()) return warmBrowser;
+  if (warmBrowser) {
+    const dead = warmBrowser;
+    warmBrowser = null;
+    void dead.close().catch(() => undefined);
+  }
+  warmBrowser = await launchBrowser();
+  return warmBrowser;
+}
+
+/** Arm the idle auto-close — called after every render completes. */
+function scheduleIdleClose(): void {
+  if (idleTimer) clearTimeout(idleTimer);
+  const b = warmBrowser;
+  idleTimer = setTimeout(() => {
+    idleTimer = null;
+    if (warmBrowser === b) {
+      warmBrowser = null;
+      void b?.close().catch(() => undefined);
+    }
+  }, BROWSER_IDLE_MS);
+  // Never let the idle timer keep the process alive on its own.
+  idleTimer.unref?.();
+}
+
+/** Close the shared browser — called from process shutdown. */
+export async function closeWarmBrowser(): Promise<void> {
+  if (idleTimer) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+  const b = warmBrowser;
+  warmBrowser = null;
+  if (b) await b.close().catch(() => undefined);
+}
+
+async function renderInContext(
+  browser: Browser,
+  url: string,
+  opts: FetchPageOpts,
+): Promise<PageContent> {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+    userAgent: UA,
+  });
   try {
-    const page = await browser.newPage({
-      viewport: { width: 1280, height: 900 },
-      userAgent: UA,
-    });
+    const page = await context.newPage();
     await page.goto(url, {
       waitUntil: "domcontentloaded",
       timeout: opts.timeoutMs ?? 30_000,
     });
-    await page.waitForTimeout(1500);
+    await page.waitForTimeout(500);
     const text = (await page.evaluate("document.body ? document.body.innerText : ''")) as string;
     let screenshotPath: string | undefined;
     if (opts.captureScreenshot && opts.artifactsDir) {
@@ -101,8 +164,35 @@ async function playwrightRender(
       screenshotPath,
     };
   } finally {
-    await browser.close();
+    await context.close().catch(() => undefined);
   }
+}
+
+async function playwrightRender(
+  url: string,
+  opts: FetchPageOpts,
+): Promise<PageContent> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const browser = await getWarmBrowser();
+    try {
+      const out = await renderInContext(browser, url, opts);
+      scheduleIdleClose();
+      return out;
+    } catch (e) {
+      lastErr = e;
+      const died =
+        warmBrowser !== browser || browser.isConnected() === false;
+      if (warmBrowser === browser) {
+        warmBrowser = null;
+        void browser.close().catch(() => undefined);
+      }
+      // Only a crashed/disconnected browser earns a retry on a fresh
+      // instance — page errors (timeouts, bad URLs) propagate immediately.
+      if (!died) throw e;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
 }
 
 /**

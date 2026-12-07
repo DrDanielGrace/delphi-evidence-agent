@@ -54,11 +54,11 @@ import { applyJudgeReadability } from "../sources/judgeReadability.js";
 import { candidateIdempotencyKey } from "../utils/idempotency.js";
 import {
   fetchMainstreamNewsHeadlines,
+  fetchSanitizedPage,
   isOfficialPrimaryDomain,
   searchWeb,
   type SearchResult,
 } from "../sources/search.js";
-import { fetchPageContent } from "../sources/playwrightFetch.js";
 import { buildAlertEmbed, buildSubmissionEmbed, DiscordNotifier } from "../notify/discord.js";
 import { formatAlertHtml, TelegramNotifier } from "../notify/telegram.js";
 import type {
@@ -471,7 +471,13 @@ export function currentGateState(db: DelphiDb, marketAddress: string) {
 }
 
 /** Fast plain-HTTP snippet (<=1500 chars) for the hard novelty pre-check. */
-async function fetchDataSourceSnippet(url: string): Promise<string> {
+async function fetchDataSourceSnippet(
+  url: string,
+  db?: DelphiDb,
+): Promise<string> {
+  // 6h url_cache — dataSource snippets must not re-fetch every cycle.
+  const cached = db?.getUrlCache(url, 6 * 3600e3);
+  if (cached !== null && cached !== undefined) return cached;
   const res = await fetch(url, {
     headers: { "User-Agent": UA },
     signal: AbortSignal.timeout(8000),
@@ -479,7 +485,7 @@ async function fetchDataSourceSnippet(url: string): Promise<string> {
   });
   if (!res.ok) return "";
   const html = await res.text();
-  return sanitizeScrapedText(
+  const snippet = sanitizeScrapedText(
     html
       .replace(/<script[\s\S]*?<\/script>/g, " ")
       .replace(/<style[\s\S]*?<\/style>/g, " ")
@@ -487,6 +493,8 @@ async function fetchDataSourceSnippet(url: string): Promise<string> {
       .replace(/\s+/g, " ")
       .trim(),
   ).slice(0, 1500);
+  if (snippet) db?.putUrlCache(url, snippet);
+  return snippet;
 }
 
 export async function gatherPrimaryContent(
@@ -547,19 +555,22 @@ export async function gatherPrimaryContent(
     }
   };
 
-  // Official-domain (site:-restricted) queries first; if ALL of them come
-  // back empty, retry de-scoped so the official site is still found by name.
+  // Official-domain (site:-restricted) queries first — all in parallel; if
+  // ALL of them come back empty, retry de-scoped so the official site is
+  // still found by name.
   const lpResultCountBefore = results.length;
-  for (const q of lpQueries) await runQuery(q);
+  await Promise.allSettled(lpQueries.map((q) => runQuery(q)));
   if (lp && results.length === lpResultCountBefore) {
     const broad = lpQueries
       .map((q) => q.replace(/site:\S+\s*/g, "").replace(/\s{2,}/g, " ").trim())
       .filter((q) => q.length > 10)
       .slice(0, 2);
-    for (const q of broad) await runQuery(q);
+    await Promise.allSettled(broad.map((q) => runQuery(q)));
   }
   const planCap = Math.max(1, MAX_QUERIES_PER_MARKET - Math.min(lpQueries.length, 2));
-  for (const q of planQueries.slice(0, planCap)) await runQuery(q);
+  await Promise.allSettled(
+    planQueries.slice(0, planCap).map((q) => runQuery(q)),
+  );
   const seen = new Set<string>();
   const unique = results.filter((r) => {
     if (seen.has(r.url)) return false;
@@ -579,23 +590,27 @@ export async function gatherPrimaryContent(
     }
   };
   unique.sort((a, b) => depth(b.url) - depth(a.url));
-  for (const r of unique.slice(0, MAX_PAGES_PER_MARKET)) {
-    try {
-      const page = await fetchPageContent(r.url, { artifactsDir: deps.cfg.artifactsDir });
-      // Prompt-injection defense: scraped text is untrusted — sanitize before
-      // it ever reaches an LLM prompt.
-      const text = sanitizeScrapedText(page.text);
-      // JS-shell pages ("RPEX"-style stubs) carry no evidence — fall back to
-      // the search snippet instead of feeding the model a 4-char page.
-      if (text.length >= 120) {
-        parts.push(`[PAGE ${r.url}]\n${text.slice(0, 8000)}`);
-      } else if (r.snippet) {
-        parts.push(`[SNIPPET ${r.url}]\n${sanitizeScrapedText(r.snippet)}`);
-      }
-    } catch {
-      if (r.snippet) parts.push(`[SNIPPET ${r.url}]\n${sanitizeScrapedText(r.snippet)}`);
+  // Top pages fetched in parallel through the 6h url_cache
+  // (fetchSanitizedPage sanitizes + caches — repeat cycles cost zero fetches).
+  const topPages = unique.slice(0, MAX_PAGES_PER_MARKET);
+  const fetched = await Promise.allSettled(
+    topPages.map((r) =>
+      fetchSanitizedPage(r.url, deps.db, {
+        artifactsDir: deps.cfg.artifactsDir,
+      }),
+    ),
+  );
+  fetched.forEach((f, i) => {
+    const r = topPages[i];
+    const text = f.status === "fulfilled" ? f.value : "";
+    // JS-shell pages ("RPEX"-style stubs) carry no evidence — fall back to
+    // the search snippet instead of feeding the model a 4-char page.
+    if (text.length >= 120) {
+      parts.push(`[PAGE ${r.url}]\n${text.slice(0, 8000)}`);
+    } else if (r.snippet) {
+      parts.push(`[SNIPPET ${r.url}]\n${sanitizeScrapedText(r.snippet)}`);
     }
-  }
+  });
   return parts.join("\n\n---\n\n").slice(0, 30_000);
 }
 
@@ -937,7 +952,7 @@ export async function runResearchCycle(
 
       const dsParts: string[] = [];
       for (const u of (market.dataSources ?? []).slice(0, 2)) {
-        const snippet = await fetchDataSourceSnippet(u).catch(() => "");
+        const snippet = await fetchDataSourceSnippet(u, deps.db).catch(() => "");
         dsParts.push(snippet ? `[${u}]\n${snippet}` : `- ${u}`);
       }
       for (const u of (market.dataSources ?? []).slice(2)) dsParts.push(`- ${u}`);
@@ -1291,6 +1306,9 @@ export async function runResearchCycle(
           `[${market.address}] queued_ready (all 6 checks pass` +
             `${factRes.contrarian ? ", contrarian +100" : ""}, priority ${queuePriority.toFixed(0)})`,
         );
+        // Dispatch in seconds, not on the 3-minute timer — the in-flight
+        // guard inside drainSubmitQueue keeps concurrent triggers safe.
+        void drainSubmitQueue(deps).catch(() => undefined);
       }
     } catch (e) {
       note(`[${market.address}] cycle error: ${e instanceof Error ? e.message : e}`);
@@ -1329,17 +1347,36 @@ export async function runResearchCycle(
  * snipers until `RESERVE_RELEASE_MINUTE_UTC`, then it's released to the
  * best queued candidate so no hourly slot is ever wasted.
  */
+// Per-process in-flight guard — runResearchCycle fires an immediate drain
+// on every queued_ready AND the 3-minute scheduler timer fires too; only
+// one drain may run at a time so submits never race or double-send.
+let drainRunning = false;
+
 export async function drainSubmitQueue(
   deps: ResearchDeps,
   opts: { utcMinute?: number } = {},
 ): Promise<number> {
+  if (drainRunning) return 0;
   if (!deps.delphi || deps.cfg.dryRun) return 0;
+  drainRunning = true;
+  try {
+    return await drainSubmitQueueInner(deps, opts);
+  } finally {
+    drainRunning = false;
+  }
+}
+
+async function drainSubmitQueueInner(
+  deps: ResearchDeps,
+  opts: { utcMinute?: number } = {},
+): Promise<number> {
+  const delphi = deps.delphi!;
   const minute = opts.utcMinute ?? new Date().getUTCMinutes();
 
   let sent = 0;
   for (const c of deps.db.getQueuedReserveCandidates(8)) {
     if (!autoSubmitAllowed(deps.db) || requiresHumanApproval(deps.db)) break;
-    const limits = await deps.delphi.getLimits().catch(() => null);
+    const limits = await delphi.getLimits().catch(() => null);
     if (limits) await checkStanding(deps, limits.data);
     const left = limits?.data.submitsLeftThisHour ?? 0;
     if (left <= 0) break;
@@ -1451,7 +1488,7 @@ export async function drainSubmitQueue(
       c.idempotencyKey ??
       candidateIdempotencyKey(c.id, c.marketAddress, note);
     try {
-      const res = await deps.delphi.submitEvidence({
+      const res = await delphi.submitEvidence({
         note,
         links,
         files: finalFiles,
@@ -1482,6 +1519,11 @@ export async function drainSubmitQueue(
       deps.db.setState("last_submitted_at", new Date().toISOString());
       deps.db.setChosenDirection(c.marketAddress, c.direction);
       deps.db.updateCandidateStatus(c.id, "submitted");
+      const elapsedMs = Math.max(0, Date.now() - Date.parse(c.createdAt));
+      console.log(
+        `[submit] candidate=${c.id} market=${c.marketAddress} elapsedMs=${elapsedMs}`,
+      );
+      deps.db.setState("last_submit_latency_ms", String(elapsedMs));
       sent++;
       // Exit qualify mode the instant the buffer target is reached.
       await syncQualifyMode(deps.db, deps.telegram).catch(() => undefined);

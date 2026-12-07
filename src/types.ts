@@ -82,6 +82,12 @@ export interface MarketScoreCtx {
   sniperWindowActive?: boolean;
   /** Learn multiplier 0.7–1.5 from paid (sourceType,language) outcomes. */
   learnMultiplier?: number;
+  /**
+   * We already submitted on this market — apply a 0.4x score discount so
+   * untouched open markets always outrank it (while still allowing a
+   * genuinely different/newer official source through).
+   */
+  alreadySubmitted?: boolean;
 }
 
 export interface MarketRanking {

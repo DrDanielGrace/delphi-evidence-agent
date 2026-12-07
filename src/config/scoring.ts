@@ -8,7 +8,7 @@ import type {
   ScoreCandidate,
 } from "../types.js";
 
-export const POLL_MARKETS_INTERVAL_MS = 5 * 60 * 1000; // 5 min (new-listing sniper)
+export const POLL_MARKETS_INTERVAL_MS = 90 * 1000; // 90s (new-listing sniper)
 export const RESEARCH_CYCLE_INTERVAL_MS = 3 * 60 * 1000; // 3 min continuous sweep
 export const LEADERBOARD_INTERVAL_MS = 60 * 60 * 1000; // 60 min
 export const DRY_SPELL_ALERT_MS = 6 * 60 * 60 * 1000; // 6 hours
@@ -264,15 +264,19 @@ export function scoreMarketForRanking(
     : market.category === "releases_standards" && !sniperActive
       ? 0.45
       : 1.0;
+  // Already-submitted markets get a 0.4x discount — untouched open markets
+  // always rank ahead, but a genuinely different/newer source can still win.
+  const alreadySubmittedDiscount = ctx.alreadySubmitted === true ? 0.4 : 1;
   const score =
-    judgementRemainingUsd *
+    (judgementRemainingUsd *
       Math.max(1, Math.min(120, Math.max(0, hoursToCutoff))) *
       oddsDistance *
       learnMultiplier *
       sourceFocusMultiplier +
-    (brandNew ? 100_000 : 0) +
-    (sniperActive ? 50_000 : 0) +
-    (preCutoffRush ? 25_000 : 0);
+      (brandNew ? 100_000 : 0) +
+      (sniperActive ? 50_000 : 0) +
+      (preCutoffRush ? 25_000 : 0)) *
+    alreadySubmittedDiscount;
 
   const priorityTier: 1 | 2 | 3 = brandNew ? 1 : preCutoffRush ? 2 : 3;
   const totalPotDroppedUsd =

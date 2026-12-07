@@ -1509,6 +1509,7 @@ export class DelphiDb {
     sourceUrl: string | null;
     note: string | null;
     queuePriority: number;
+    createdAt: string;
     attachmentPath: string | null;
     sourceType: string | null;
     sourceLanguage: string | null;
@@ -1532,6 +1533,7 @@ export class DelphiDb {
       sourceLanguage: (r.source_language as string) ?? null,
       note: (r.note as string) ?? null,
       queuePriority: (r.queue_priority as number) ?? 0,
+      createdAt: (r.created_at as string) ?? "",
       attachmentPath: (r.attachment_path as string) ?? null,
       queueFlag: (r.queue_flag as string) ?? null,
       idempotencyKey: (r.idempotency_key as string) ?? null,
@@ -1646,7 +1648,13 @@ export class DelphiDb {
     sourceLanguage?: string | null,
     marketCategory?: string | null,
   ): number {
-    const payCol = "CAST(COALESCE(bounty_amount,'0') AS REAL) AS pay";
+    const payCol =
+      "CAST(COALESCE(bounty_amount,'0') AS REAL) AS pay, verdict";
+    // Duplicate verdicts are replay fraud, not evidence the source type is
+    // bad — only non-duplicate $0 outcomes count toward a penalty, and only
+    // after >=3 of them.
+    const nonDupZero = (rows: { pay: number; verdict: string | null }[]) =>
+      rows.filter((r) => r.pay <= 0 && r.verdict !== "duplicate").length;
     // Only query when a real source type was supplied — a null param would
     // degenerate to source_type = source_type and match every judged row.
     let stFactor = 1.0;
@@ -1660,7 +1668,7 @@ export class DelphiDb {
                    AND LOWER(COALESCE(source_type,'')) = LOWER(?)
                    AND LOWER(COALESCE(source_language,'')) = LOWER(?)`,
               )
-              .all(sourceType, sourceLanguage) as { pay: number }[])
+              .all(sourceType, sourceLanguage) as { pay: number; verdict: string | null }[])
           : [];
       // Fall back to source-type alone when the (type, language) pair is thin.
       const stRows =
@@ -1672,13 +1680,13 @@ export class DelphiDb {
                  WHERE judged_at IS NOT NULL
                    AND LOWER(COALESCE(source_type,'')) = LOWER(?)`,
               )
-              .all(sourceType) as { pay: number }[]);
+              .all(sourceType) as { pay: number; verdict: string | null }[]);
       const stPaid = stRows.filter((r) => r.pay > 0).length;
       stFactor =
         stPaid >= 1
           ? Math.min(1.45, 1.15 + 0.3 * (stPaid / stRows.length))
-          : stRows.length >= 2
-            ? 0.5
+          : nonDupZero(stRows) >= 3
+            ? 0.65
             : 1.0;
     }
 
@@ -1686,22 +1694,23 @@ export class DelphiDb {
     if (marketCategory) {
       const catRows = this.db
         .prepare(
-          `SELECT ${payCol.replace("bounty_amount", "s.bounty_amount")}
+          `SELECT CAST(COALESCE(s.bounty_amount,'0') AS REAL) AS pay,
+                  s.verdict AS verdict
            FROM submissions s
            LEFT JOIN markets m ON m.address = s.market_address
            WHERE s.judged_at IS NOT NULL
              AND LOWER(COALESCE(s.market_category, m.category, '')) = LOWER(?)`,
         )
-        .all(marketCategory) as { pay: number }[];
+        .all(marketCategory) as { pay: number; verdict: string | null }[];
       const catPaid = catRows.filter((r) => r.pay > 0).length;
       catFactor =
         catPaid >= 1
           ? Math.min(1.35, 1.1 + 0.25 * (catPaid / catRows.length))
-          : catRows.length >= 2
-            ? 0.6
+          : nonDupZero(catRows) >= 3
+            ? 0.7
             : 1.0;
     }
-    return Math.max(0.35, Math.min(1.8, stFactor * catFactor));
+    return Math.max(0.6, Math.min(1.8, stFactor * catFactor));
   }
 
   // ---------- qualification safety net ----------

@@ -9,13 +9,9 @@
  *
  * getDelphiPrivateDashboard — authenticated only. Full ops view.
  */
-import {
-  COMPETITION_DEADLINE_MS,
-  scoreMarketForRanking,
-} from "../config/scoring.js";
+import { COMPETITION_DEADLINE_MS } from "../config/scoring.js";
+import { rankOpenMarkets } from "../delphi/markets.js";
 import type { DelphiDb } from "../db/sqlite.js";
-import { officialApiMatchName } from "../sources/officialApis.js";
-import { matchLocalPrimary } from "../sources/recipes/localPrimary.js";
 import { formatHumanWatSmart } from "../utils/wat.js";
 
 function rawDb(db: DelphiDb): import("better-sqlite3").Database {
@@ -186,29 +182,13 @@ export function getDelphiPrivateDashboard(db: DelphiDb) {
       .get(hourStart.toISOString()) as { n: number }
   ).n;
 
-  // Top 15 ranked open markets — same scoring formula the miner uses.
+  // Top 15 ranked open markets — the ONE shared ranking rule the miner and
+  // calendar sweep use (no divergent dashboard scoring).
   const nowMs = now.getTime();
-  const ranked = db
-    .listOpenMarkets()
-    .map((m) => {
-      const lp = matchLocalPrimary(m);
-      const r = scoreMarketForRanking(m, {
-        nowMs,
-        isNewMarket: false,
-        hasOfficialApi: true,
-        existingAcceptedOnMarket: 0,
-        remainingSlotsOnMarket: 1,
-        learnMultiplier: db.learnMultiplier(
-          lp?.sourceType ?? officialApiMatchName(m),
-          lp?.sourceLanguage ?? "en",
-          m.category,
-        ),
-      });
-      return { market: m, score: r.score, eligible: r.eligible };
-    })
-    .filter((r) => r.eligible)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 15);
+  const ranked = rankOpenMarkets(db, db.listOpenMarkets(), { nowMs }).slice(
+    0,
+    15,
+  );
 
   const potDrains = db
     .listOpenMarkets()
@@ -328,7 +308,7 @@ export function getDelphiPrivateDashboard(db: DelphiDb) {
         ? formatHumanWatSmart(r.market.evidenceCutoffAt, now)
         : null,
       category: r.market.category,
-      score: Math.round(r.score),
+      score: Math.round(r.ranking.score),
     })),
     potDrains,
     releaseCalendar: releases,

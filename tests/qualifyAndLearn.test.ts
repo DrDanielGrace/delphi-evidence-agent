@@ -478,7 +478,20 @@ describe("learnMultiplier — category + sourceType + language", () => {
     db.close();
   });
 
-  it("2x $0 sourceType deprioritizes to <=0.6", () => {
+  it("3x non-duplicate $0 sourceType deprioritizes to 0.65", () => {
+    const db = new DelphiDb(":memory:");
+    for (let i = 0; i < 3; i++) {
+      judgedSubmission(db, `0x${String(i + 1).repeat(40)}`, "0", {
+        sourceType: "press_wire",
+        sourceLanguage: "en",
+      });
+    }
+    const mult = db.learnMultiplier("press_wire", "en", "never_seen_cat");
+    expect(mult).toBeCloseTo(0.65);
+    db.close();
+  });
+
+  it("2x $0 sourceType stays neutral 1.0 (needs >=3 non-dup)", () => {
     const db = new DelphiDb(":memory:");
     for (let i = 0; i < 2; i++) {
       judgedSubmission(db, `0x${String(i + 1).repeat(40)}`, "0", {
@@ -487,19 +500,19 @@ describe("learnMultiplier — category + sourceType + language", () => {
       });
     }
     const mult = db.learnMultiplier("press_wire", "en", "never_seen_cat");
-    expect(mult).toBeLessThanOrEqual(0.6);
+    expect(mult).toBe(1.0);
     db.close();
   });
 
-  it("2x $0 market category deprioritizes to <=0.6", () => {
+  it("3x non-duplicate $0 market category deprioritizes to 0.7", () => {
     const db = new DelphiDb(":memory:");
-    for (let i = 0; i < 2; i++) {
+    for (let i = 0; i < 3; i++) {
       judgedSubmission(db, `0x${String(i + 1).repeat(40)}`, "0", {
         marketCategory: "sports",
       });
     }
     const mult = db.learnMultiplier("never_seen_type", "en", "sports");
-    expect(mult).toBeLessThanOrEqual(0.6);
+    expect(mult).toBeCloseTo(0.7);
     db.close();
   });
 
@@ -511,11 +524,11 @@ describe("learnMultiplier — category + sourceType + language", () => {
     });
     db.upsertMarket(m);
     // Recorded without marketCategory -> join backfills from markets.category.
-    for (let i = 0; i < 2; i++) {
+    for (let i = 0; i < 3; i++) {
       judgedSubmission(db, m.address, "0", { sourceType: "x" });
     }
     const mult = db.learnMultiplier("other", "en", "official_statistics");
-    expect(mult).toBeLessThanOrEqual(0.6);
+    expect(mult).toBeCloseTo(0.7);
     db.close();
   });
 

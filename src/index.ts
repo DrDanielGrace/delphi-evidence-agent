@@ -16,6 +16,7 @@ import {
   TelegramNotifier,
 } from "./notify/telegram.js";
 import { startScheduler, type SchedulerDeps } from "./scheduler.js";
+import { closeWarmBrowser } from "./sources/playwrightFetch.js";
 import { fetchLeaderboard } from "./delphi/leaderboard.js";
 import { DEEPSEEK_HARD_CAP_USD, DEEPSEEK_WARN_USD } from "./config/scoring.js";
 
@@ -161,9 +162,11 @@ function main(): void {
   const shutdown = () => {
     stopScheduler();
     stopPolling();
-    liveLock?.release();
-    db.close();
-    process.exit(0);
+    void closeWarmBrowser().finally(() => {
+      liveLock?.release();
+      db.close();
+      process.exit(0);
+    });
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);

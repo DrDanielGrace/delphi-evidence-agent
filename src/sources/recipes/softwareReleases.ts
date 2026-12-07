@@ -1,5 +1,5 @@
 import type { CompetitionMarket, OfficialApiResult } from "../../types.js";
-import { extractTargetInstants, getJson, round2, writeCsv } from "../apiHelpers.js";
+import { getJson, round2, writeCsv } from "../apiHelpers.js";
 
 // ---------------------------------------------------------------------------
 // Software release recipe — open milestones, release blockers, branches,
@@ -86,6 +86,7 @@ export async function fetchSoftwareRelease(
   let tagDates: { tag: string; at: number }[] = [];
   let targetTagExists: boolean | null = null;
   let targetTagAt: number | null = null;
+  let targetTagName: string | null = null;
   if (releases.length && p.version) {
     // Repos with GitHub Releases (kubernetes, bun): check the release list
     // for the exact target tag ("v1.37.4", "bun-v1.4.6", "1.4.6").
@@ -96,6 +97,7 @@ export async function fetchSoftwareRelease(
     const hit = releases.find((r) => vRe.test(r.tag_name));
     targetTagExists = hit !== undefined;
     targetTagAt = hit ? Date.parse(hit.published_at) : null;
+    targetTagName = hit?.tag_name ?? null;
   }
   if (!releases.length && p.version) {
     const mm = /^(\d+)\.(\d+)/.exec(p.version);
@@ -113,7 +115,9 @@ export async function fetchSoftwareRelease(
       }
       const names = refs.map((r) => r.ref.split("/").pop()!);
       const targetTag = p.owner === "golang" ? `go${p.version}` : `v${p.version}`;
-      targetTagExists = names.some((n) => n === targetTag || n === p.version);
+      targetTagName =
+        names.find((n) => n === targetTag || n === p.version) ?? null;
+      targetTagExists = targetTagName !== null;
       const stable = refs.filter((r) =>
         /\d+\.\d+\.\d+$/.test(r.ref.split("/").pop() ?? ""),
       );
@@ -132,8 +136,7 @@ export async function fetchSoftwareRelease(
         )
       ).filter((d): d is { tag: string; at: number } => d !== null && Number.isFinite(d.at));
       targetTagAt =
-        tagDates.find((d) => d.tag === targetTag || d.tag === p.version)?.at ??
-        null;
+        tagDates.find((d) => d.tag === targetTagName)?.at ?? null;
     }
   }
   const dates = (
@@ -153,10 +156,16 @@ export async function fetchSoftwareRelease(
   const lastReleaseAt = dates.length ? dates[dates.length - 1].at : null;
   const daysSinceLast = lastReleaseAt !== null ? (Date.now() - lastReleaseAt) / 86_400_000 : null;
 
-  // Deadline: settlement/deadline instants are the LATEST dates extracted.
-  const instants = extractTargetInstants(m);
-  const deadline = instants.length ? instants[instants.length - 1] : null;
-  const daysToDeadline = deadline ? (deadline.getTime() - Date.now()) / 86_400_000 : null;
+  // Deadline comes strictly from the market's own close/cutoff timestamps —
+  // question text can carry past window-start dates that produce bogus
+  // negative "until market deadline" values.
+  const deadlineMs = Number.isFinite(Date.parse(m.closesAt))
+    ? Date.parse(m.closesAt)
+    : Date.parse(m.evidenceCutoffAt);
+  const deadline = Number.isFinite(deadlineMs) ? new Date(deadlineMs) : null;
+  const daysToDeadline = deadline
+    ? (deadlineMs - Date.now()) / 86_400_000
+    : null;
 
   let nodeRows: (string | number)[][] = [];
   if (p.owner === "nodejs" && p.repo === "node") {
@@ -189,13 +198,16 @@ export async function fetchSoftwareRelease(
   const top = versionIssues[0] as
     | { number: number; pull_request?: unknown; updated_at?: string; created_at?: string }
     | undefined;
-  const deepSourceUrl = top
-    ? `https://github.com/${p.owner}/${p.repo}/${top.pull_request ? "pull" : "issues"}/${top.number}`
-    : milestones.length > 0
-      ? `https://github.com/${p.owner}/${p.repo}/milestone/${milestones[0].number}`
-      : dates.length > 0
-        ? `https://github.com/${p.owner}/${p.repo}/releases/tag/${dates.at(-1)!.tag}`
-        : `https://github.com/${p.owner}/${p.repo}`;
+  const deepSourceUrl =
+    targetTagExists === true && targetTagName
+      ? `https://github.com/${p.owner}/${p.repo}/releases/tag/${targetTagName}`
+      : top
+        ? `https://github.com/${p.owner}/${p.repo}/${top.pull_request ? "pull" : "issues"}/${top.number}`
+        : milestones.length > 0
+          ? `https://github.com/${p.owner}/${p.repo}/milestone/${milestones[0].number}`
+          : dates.length > 0
+            ? `https://github.com/${p.owner}/${p.repo}/releases/tag/${dates.at(-1)!.tag}`
+            : `https://github.com/${p.owner}/${p.repo}`;
   const deepUpdatedAt = top?.updated_at ?? top?.created_at;
 
   // --- CSV: pipeline summary rows 1-10, then newest releases first ----------
@@ -285,7 +297,14 @@ export async function fetchSoftwareRelease(
       publisher: "GitHub API",
       retrievedAtUtc: new Date().toISOString(),
       sourceUpdatedAtUtc:
-        deepUpdatedAt ?? (lastReleaseAt !== null ? new Date(lastReleaseAt).toISOString() : undefined),
+        targetTagExists === true
+          ? targetTagAt !== null
+            ? new Date(targetTagAt).toISOString()
+            : undefined
+          : (deepUpdatedAt ??
+            (lastReleaseAt !== null
+              ? new Date(lastReleaseAt).toISOString()
+              : undefined)),
       contextOnly: !hasFreshChange || undefined,
       csvPath,
       mathSummary:

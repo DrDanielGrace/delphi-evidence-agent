@@ -215,7 +215,6 @@ async function main(): Promise<void> {
     collectSamples: REBOOT ? 5 : 3,
     sampleMinOverall: 8,
     requireSecondOpinion: true,
-    deepseekBudgetUsd: REBOOT ? 0.2 : 0.5, // reboot scan: < $0.20
     maxMarkets: MAX_DRY_RUN_MARKETS,
   });
 
