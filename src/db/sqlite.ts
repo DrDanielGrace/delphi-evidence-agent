@@ -198,6 +198,20 @@ CREATE TABLE IF NOT EXISTS leader_spy_signals (
   leader_jump_usd REAL,
   leaders_json TEXT
 );
+
+-- SubQ shadow mode: fire-and-forget comparison rows (never gates submits).
+CREATE TABLE IF NOT EXISTS subq_shadow_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_at TEXT NOT NULL,
+  task TEXT NOT NULL,
+  market_address TEXT,
+  valid_json INTEGER NOT NULL,
+  latency_ms INTEGER NOT NULL,
+  agreed INTEGER,
+  gate_passed INTEGER,
+  current_gate_passed INTEGER,
+  error TEXT
+);
 `;
 
 function nowIso(): string {
@@ -661,6 +675,90 @@ export class DelphiDb {
         usage.costUsd ?? 0,
         usage.meta ?? null,
       );
+  }
+
+  recordSubqShadow(row: {
+    task: string;
+    marketAddress?: string | null;
+    validJson: boolean;
+    latencyMs: number;
+    agreed?: boolean | null;
+    gatePassed?: boolean | null;
+    currentGatePassed?: boolean | null;
+    error?: string | null;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO subq_shadow_log
+         (created_at, task, market_address, valid_json, latency_ms, agreed, gate_passed, current_gate_passed, error)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        nowIso(),
+        row.task,
+        row.marketAddress ?? null,
+        row.validJson ? 1 : 0,
+        Math.round(row.latencyMs),
+        row.agreed === null || row.agreed === undefined ? null : row.agreed ? 1 : 0,
+        row.gatePassed === null || row.gatePassed === undefined ? null : row.gatePassed ? 1 : 0,
+        row.currentGatePassed === null || row.currentGatePassed === undefined
+          ? null
+          : row.currentGatePassed
+            ? 1
+            : 0,
+        row.error?.slice(0, 200) ?? null,
+      );
+  }
+
+  subqShadowSummary(sinceIso?: string): {
+    total: number;
+    validJson: number;
+    validJsonPct: number;
+    avgLatencyMs: number;
+    agreed: number;
+    agreementPct: number | null;
+    subqGatePassed: number | null;
+    currentGatePassed: number | null;
+    errors: number;
+  } {
+    const where = sinceIso ? "WHERE created_at >= ?" : "";
+    const args = sinceIso ? [sinceIso] : [];
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS total,
+                SUM(valid_json) AS valid_json,
+                AVG(latency_ms) AS avg_latency,
+                SUM(agreed) AS agreed,
+                COUNT(agreed) AS agreed_n,
+                SUM(gate_passed) AS subq_gate,
+                SUM(current_gate_passed) AS cur_gate,
+                SUM(CASE WHEN error IS NOT NULL THEN 1 ELSE 0 END) AS errors
+         FROM subq_shadow_log ${where}`,
+      )
+      .get(...args) as {
+      total: number;
+      valid_json: number | null;
+      avg_latency: number | null;
+      agreed: number | null;
+      agreed_n: number;
+      subq_gate: number | null;
+      cur_gate: number | null;
+      errors: number | null;
+    };
+    const total = row.total ?? 0;
+    const valid = row.valid_json ?? 0;
+    const agreedN = row.agreed_n ?? 0;
+    return {
+      total,
+      validJson: valid,
+      validJsonPct: total > 0 ? (100 * valid) / total : 0,
+      avgLatencyMs: row.avg_latency ?? 0,
+      agreed: row.agreed ?? 0,
+      agreementPct: agreedN > 0 ? (100 * (row.agreed ?? 0)) / agreedN : null,
+      subqGatePassed: row.subq_gate,
+      currentGatePassed: row.cur_gate,
+      errors: row.errors ?? 0,
+    };
   }
 
   tavilyCountToday(): number {

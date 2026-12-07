@@ -11,8 +11,9 @@ import type { ProviderName } from "./providerRouter.js";
 
 export type QuotaMode = "background" | "sniper";
 
-/** Providers with real call quotas — deepseek is USD-capped, not call-capped. */
-export type QuotaProvider = Exclude<ProviderName, "deepseek">;
+/** Providers with real call quotas — deepseek is USD-capped, not call-capped;
+ *  subq manages its own concurrency/circuit-breaker inside SubQClient. */
+export type QuotaProvider = Exclude<ProviderName, "deepseek" | "subq">;
 
 /** Pace lifetime-capped providers through the last competition day (Dec 11 17:00 UTC). */
 export const PACING_DEADLINE_MS = Date.parse("2026-12-11T17:00:00Z");

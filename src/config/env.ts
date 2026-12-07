@@ -29,6 +29,10 @@ export interface Config {
   telegramChatId?: string;
   /** bcrypt hash for the private Delphi dashboard password (single-user). */
   delphiUiPasswordHash?: string;
+  subqApiKey?: string;
+  /** "off" | "shadow" | "primary" — SubQ integration mode (default "off"). */
+  subqMode: "off" | "shadow" | "primary";
+  subqModel: string;
   agentId: string;
   agentDisplayName: string;
   agentHarness: string;
@@ -176,6 +180,12 @@ export function getConfig(): Config {
     // parseDotEnv strips surrounding quotes and never expands $ — safe for
     // the literal $2a$12$... bcrypt hash stored single-quoted in .delphi.env.
     delphiUiPasswordHash: merged.DELPHI_UI_PASSWORD_HASH,
+    subqApiKey: merged.SUBQ_API_KEY,
+    subqMode: (() => {
+      const m = merged.SUBQ_MODE;
+      return m === "shadow" || m === "primary" ? m : "off";
+    })(),
+    subqModel: merged.SUBQ_MODEL || "subq-savant-latest",
     agentId: merged.AGENT_ID ?? "cg-research-miner",
     agentDisplayName: merged.AGENT_DISPLAY_NAME ?? "CG Research",
     agentHarness: merged.AGENT_HARNESS ?? "cg-delphi-agent/1.0",

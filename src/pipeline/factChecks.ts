@@ -505,6 +505,7 @@ function defaultCriteriaMatcher(
     const res = await router
       .generateReaderJson<{ matches_resolution_criteria?: number }>(prompt, {
         label: "fact_check_criteria",
+        task: "fact_check_criteria",
         mode,
       })
       .catch(() => null);

@@ -24,6 +24,8 @@ function testConfig(overrides: Partial<Config> = {}): Config {
     groqModel: "qwen/qwen3.8-27b",
     openrouterApiKey: "test-or-key",
     deepseekModel: "deepseek-flash",
+    subqMode: "off",
+    subqModel: "subq-savant-latest",
     agentDisplayName: "CG Research",
     agentId: "cg-research-miner",
     agentHarness: "cg-delphi-agent/1.0",

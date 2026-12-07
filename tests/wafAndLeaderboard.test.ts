@@ -18,6 +18,8 @@ function testConfig(overrides: Partial<Config> = {}): Config {
     geminiHardModel: "gemini-3.8-flash",
     groqModel: "qwen/qwen3.8-27b",
     deepseekModel: "deepseek-flash",
+    subqMode: "off",
+    subqModel: "subq-savant-latest",
     agentDisplayName: "CG Research",
     agentId: "cg-research-miner",
     agentHarness: "cg-delphi-agent/1.0",

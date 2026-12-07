@@ -19,6 +19,7 @@ export interface SearchResult {
     | "serper"
     | "tavily"
     | "searxng"
+    | "subq_search"
     | "google_news"
     | "duckduckgo";
 }
@@ -502,6 +503,16 @@ export async function searchWeb(
     } catch (e) {
       const reason = (e instanceof Error ? e.message : String(e)).slice(0, 60);
       db.recordApiUsage("searxng", { meta: `err:${reason}` });
+    }
+  }
+
+  // 1b. SubQ web_search_preview — primary mode only, after SearXNG fails,
+  //     BEFORE any paid Serper/Tavily credit is spent.
+  if (results.length === 0 && opts.router?.canUseSubqSearch?.()) {
+    try {
+      results = await opts.router.subqWebSearch(query);
+    } catch {
+      results = [];
     }
   }
 

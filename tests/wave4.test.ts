@@ -38,6 +38,8 @@ function testCfg(dataDir: string): Config {
     geminiHardModel: "g",
     groqModel: "g",
     deepseekModel: "d",
+    subqMode: "off",
+    subqModel: "subq-savant-latest",
     agentId: "t",
     agentDisplayName: "t",
     agentHarness: "t",

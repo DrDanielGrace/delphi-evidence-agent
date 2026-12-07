@@ -100,9 +100,11 @@ export function buildExtractAndNoveltyPrompt(
   mainstreamHeadlines: string,
   existingOwnSubmissions: string,
   qualifyMode = false,
+  budgetChars = MAX_PROMPT_CHARS,
 ): string {
   // Schema + rules FIRST (~1,300 chars), then market context, then budgeted
-  // variable sections — the assembled prompt never exceeds MAX_PROMPT_CHARS.
+  // variable sections — the assembled prompt never exceeds budgetChars
+  // (default MAX_PROMPT_CHARS; SubQ big-context callers pass ~750k).
   const head =
     `You are an evidence extractor and novelty checker for a prediction-market evidence miner.\n\n` +
     `Return ONLY strict JSON, no prose, no markdown fences:\n` +
@@ -124,12 +126,12 @@ export function buildExtractAndNoveltyPrompt(
     `\n\nOUR OWN EXISTING SUBMISSIONS (do not resubmit the same fact):\n${clip(existingOwnSubmissions || "(none)", 500)}`;
   const primaryBudget = Math.max(
     200,
-    Math.min(4200, MAX_PROMPT_CHARS - head.length - tail.length - 80),
+    Math.min(Math.max(4200, budgetChars - 3600), budgetChars - head.length - tail.length - 80),
   );
   const mid =
     `\nPRIMARY CONTENT (fetched official/primary pages and API results):\n` +
     `${condensePrimaryContent(primaryContent || "(none)", primaryBudget)}`;
-  return clip(head + mid + tail, MAX_PROMPT_CHARS);
+  return clip(head + mid + tail, budgetChars);
 }
 
 const SECOND_SHOT_NOTE =

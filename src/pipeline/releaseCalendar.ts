@@ -426,17 +426,20 @@ export async function verifyOfficialScheduleUtc(
       .map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
       .join("|");
     const pad = (n: number) => String(n).padStart(2, "0");
+    // NOTE: every regex here MUST be global — the while-exec loop below
+    // advances via re.lastIndex, and a non-global regex would loop forever
+    // on its first match.
     const dateRes: RegExp[] = [
-      new RegExp(`${year}-${pad(mon + 1)}-${pad(day)}`),
-      new RegExp(`\\b${pad(day)}\\.${pad(mon + 1)}\\.${year}`),
-      new RegExp(`\\b${day}\\.${mon + 1}\\.${year}`),
+      new RegExp(`${year}-${pad(mon + 1)}-${pad(day)}`, "g"),
+      new RegExp(`\\b${pad(day)}\\.${pad(mon + 1)}\\.${year}`, "g"),
+      new RegExp(`\\b${day}\\.${mon + 1}\\.${year}`, "g"),
       new RegExp(
         `\\b(?:${monAlt})\\.?\\s+${day}(?:st|nd|rd|th)?,?\\s+(?:de\\s+)?${year}`,
-        "i",
+        "gi",
       ),
       new RegExp(
         `\\b${day}(?:st|nd|rd|th)?\\.?\\s+(?:de\\s+|du\\s+|des\\s+|del\\s+)?(?:${monAlt})\\.?,?\\s+(?:de\\s+)?${year}`,
-        "i",
+        "gi",
       ),
     ];
     for (const re of dateRes) {

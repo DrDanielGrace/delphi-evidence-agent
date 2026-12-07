@@ -3,6 +3,8 @@ import type { DelphiDb } from "../db/sqlite.js";
 import { DEEPSEEK_HARD_CAP_USD } from "../config/scoring.js";
 import { stripToJson } from "./gemini.js";
 import { DeepSeekClient, DeepSeekBudgetError } from "./deepseek.js";
+import { SubQClient, type SubQMode, type SubQTask } from "./subq.js";
+import type { SearchResult } from "../sources/search.js";
 import {
   answersToScoreCandidate,
   buildPreCheckQuestions,
@@ -38,7 +40,17 @@ export type ProviderName =
   | "openrouter"
   | "deepseek"
   | "serper"
-  | "tavily";
+  | "tavily"
+  | "subq";
+
+/** Per-call SubQ options shared by reader/writer chains. */
+export interface SubQCallOpts {
+  task?: SubQTask;
+  label?: string;
+  /** Big-context prompt for SubQ only (≤800k chars); fallbacks get `prompt`. */
+  fullPrompt?: string;
+  marketAddress?: string;
+}
 
 export class ProviderError extends Error {
   constructor(
@@ -143,6 +155,7 @@ export class ProviderRouter {
   private db?: DelphiDb;
   private fetchFn: typeof fetch;
   private deepseek: DeepSeekClient;
+  private subq?: SubQClient;
   private decisions?: GeminiDecisionsClient;
   private sleep: (ms: number) => Promise<void>;
   private specOverrides: Partial<Record<ProviderName, Partial<ProviderSpec>>>;
@@ -156,7 +169,10 @@ export class ProviderRouter {
     opts: {
       fetchFn?: typeof fetch;
       deepseek?: DeepSeekClient;
+      subq?: SubQClient;
       decisions?: GeminiDecisionsClient;
+      /** Billing-guard / >2h-pause alerts (wired to Telegram in production). */
+      onTelegramAlert?: (msg: string) => void;
       /** Test seam: replace the real timer (default setTimeout). */
       sleep?: (ms: number) => Promise<void>;
       /** Test seam: tune per-provider caps/spacing. */
@@ -169,6 +185,14 @@ export class ProviderRouter {
     this.sleep = opts.sleep ?? sleep;
     this.specOverrides = opts.specOverrides ?? {};
     this.deepseek = opts.deepseek ?? new DeepSeekClient(cfg, db);
+    this.subq =
+      opts.subq ??
+      (cfg.subqApiKey
+        ? new SubQClient(cfg, db, {
+            fetchFn: this.fetchFn,
+            onAlert: opts.onTelegramAlert,
+          })
+        : undefined);
     this.decisions =
       opts.decisions ??
       (cfg.geminiApiKey
@@ -492,6 +516,125 @@ export class ProviderRouter {
   // Chained public API
   // -------------------------------------------------------------------
 
+  // -------------------------------------------------------------------
+  // SubQ integration (off | shadow | primary)
+  // -------------------------------------------------------------------
+
+  /** "off" when unconfigured, SUBQ_MODE=off, or the billing guard tripped. */
+  effectiveSubqMode(): SubQMode {
+    if (!this.subq || this.cfg.subqMode === "off") return "off";
+    if (this.subq.isBillingDisabled()) return "off";
+    return this.cfg.subqMode;
+  }
+
+  /** Primary-mode web_search_preview — usable only when not paused/billed. */
+  canUseSubqSearch(): boolean {
+    return (
+      this.effectiveSubqMode() === "primary" &&
+      !!this.subq &&
+      !this.subq.isPaused()
+    );
+  }
+
+  subqWebSearch(query: string): Promise<SearchResult[]> {
+    if (!this.subq) return Promise.reject(new Error("subq not configured"));
+    return this.subq.webSearchPreview(query);
+  }
+
+  /** Structural agreement between primary-chain output and SubQ output. */
+  private compareShadow<T>(
+    task: SubQTask,
+    primary: T,
+    subq: T,
+  ): { agreed: boolean; gatePassed: boolean; currentGatePassed: boolean } {
+    const asRec = (v: unknown) => (v ?? {}) as Record<string, unknown>;
+    if (task === "fact_check_criteria") {
+      const num = (v: unknown) => {
+        const n = Number(asRec(v).matches_resolution_criteria);
+        return Number.isFinite(n) ? n : null;
+      };
+      const s = num(subq);
+      const p = num(primary);
+      const subqGate = s !== null && s >= 0.55;
+      const curGate = p !== null && p >= 0.55;
+      return { agreed: s !== null && p !== null && subqGate === curGate, gatePassed: subqGate, currentGatePassed: curGate };
+    }
+    if (task === "query-plan") {
+      const hasQueries = (v: unknown) => {
+        const r = asRec(v);
+        const qs = [...((r.localQueries as unknown[]) ?? []), ...((r.englishQueries as unknown[]) ?? []), ...((r.queries as unknown[]) ?? [])];
+        return qs.length > 0;
+      };
+      const s = hasQueries(subq);
+      const p = hasQueries(primary);
+      return { agreed: s === p, gatePassed: s, currentGatePassed: p };
+    }
+    if (task === "note-writer" || task === "rebuild-note") {
+      const nonEmpty = (v: unknown) =>
+        typeof v === "string"
+          ? v.trim().length > 0
+          : Object.values(asRec(v)).some((x) => typeof x === "string" && x.trim().length > 0);
+      const s = nonEmpty(subq);
+      return { agreed: s && nonEmpty(primary), gatePassed: s, currentGatePassed: nonEmpty(primary) };
+    }
+    // extract (default): both found ≥1 passing candidate, or both empty;
+    // when both found, first-candidate direction must match.
+    const cands = (v: unknown) => {
+      const r = asRec(v);
+      const list = (Array.isArray(v) ? v : (r.candidates as unknown[]) ?? []) as {
+        passesPreFilter?: boolean;
+        direction?: string;
+      }[];
+      return list.filter((c) => c.passesPreFilter !== false);
+    };
+    const s = cands(subq);
+    const p = cands(primary);
+    const subqGate = s.length > 0;
+    const curGate = p.length > 0;
+    let agreed = subqGate === curGate;
+    if (agreed && subqGate && s[0].direction && p[0].direction) {
+      agreed = s[0].direction === p[0].direction;
+    }
+    return { agreed, gatePassed: subqGate, currentGatePassed: curGate };
+  }
+
+  /**
+   * Shadow mode: fire-and-forget SubQ call on the same (or full) prompt.
+   * NEVER awaited — the sweep loop is never blocked; results land in
+   * subq_shadow_log for offline agreement analysis.
+   */
+  private shadowCall<T>(prompt: string, opts: SubQCallOpts, primary: T): void {
+    if (!this.subq) return;
+    const task = opts.task ?? "extract";
+    void this.subq
+      .generateJson<T>({
+        prompt: opts.fullPrompt ?? prompt,
+        task,
+        label: opts.label,
+      })
+      .then((r) => {
+        const cmp = this.compareShadow(task, primary, r.data);
+        this.db?.recordSubqShadow({
+          task,
+          marketAddress: opts.marketAddress,
+          validJson: true,
+          latencyMs: r.latencyMs,
+          agreed: cmp.agreed,
+          gatePassed: cmp.gatePassed,
+          currentGatePassed: cmp.currentGatePassed,
+        });
+      })
+      .catch((e) => {
+        this.db?.recordSubqShadow({
+          task,
+          marketAddress: opts.marketAddress,
+          validJson: false,
+          latencyMs: 0,
+          error: e instanceof Error ? e.message : String(e),
+        });
+      });
+  }
+
   /** Chain helper: tries each step, moves on ProviderError/cooldown/cap. */
   private async through<T>(
     steps: { provider: ProviderName; model?: string; fn: () => Promise<T> }[],
@@ -508,13 +651,36 @@ export class ProviderRouter {
     throw lastErr instanceof Error ? lastErr : new Error("all providers failed");
   }
 
-  /** Reader/extractor: (gemini_hard?) -> gemini_lite -> groq -> openrouter -> deepseek. */
+  /**
+   * Reader/extractor: subq(primary) -> (gemini_hard?) -> gemini_lite -> groq
+   * -> openrouter -> (sniper? deepseek). Shadow mode fires a detached SubQ
+   * comparison after the normal chain resolves.
+   */
   async generateReaderJson<T>(
     prompt: string,
-    opts: { label?: string; hardNonEnglish?: boolean; mode?: QuotaMode } = {},
+    opts: {
+      label?: string;
+      hardNonEnglish?: boolean;
+      mode?: QuotaMode;
+    } & SubQCallOpts = {},
   ): Promise<{ data: T; provider: ProviderName; model?: string }> {
     const mode = opts.mode ?? "background";
+    const subqMode = this.effectiveSubqMode();
     const steps: { provider: ProviderName; model?: string; fn: () => Promise<T> }[] = [];
+    if (subqMode === "primary" && this.subq) {
+      steps.push({
+        provider: "subq",
+        model: this.cfg.subqModel,
+        fn: () =>
+          this.subq!
+            .generateJson<T>({
+              prompt: opts.fullPrompt ?? prompt,
+              task: opts.task ?? "extract",
+              label: opts.label,
+            })
+            .then((r) => r.data),
+      });
+    }
     if (opts.hardNonEnglish) {
       steps.push({
         provider: "gemini_hard",
@@ -562,7 +728,11 @@ export class ProviderRouter {
             .then((r) => r.data),
       });
     }
-    return this.through(steps);
+    const result = await this.through(steps);
+    // Shadow: detached comparison call AFTER the primary chain resolved —
+    // never awaited, never blocks the sweep loop.
+    if (subqMode === "shadow") this.shadowCall(prompt, opts, result.data);
+    return result;
   }
 
   /** Groq with model fallback qwen3.8-27b -> gpt-oss-20b on rate limit. */
@@ -603,14 +773,34 @@ export class ProviderRouter {
   async writeNoteJson<T>(
     prompt: string,
     label?: string,
-    opts: { mode?: QuotaMode } = {},
+    opts: { mode?: QuotaMode } & SubQCallOpts = {},
   ): Promise<{ data: T; provider: ProviderName; model?: string }> {
+    const subqMode = this.effectiveSubqMode();
+    if (subqMode === "primary" && this.subq) {
+      try {
+        const r = await this.subq.generateJson<T>({
+          prompt: opts.fullPrompt ?? prompt,
+          task: label === "rebuild-note" ? "rebuild-note" : "note-writer",
+          label,
+        });
+        return { data: r.data, provider: "subq", model: this.cfg.subqModel };
+      } catch {
+        // SubQ failed (error/paused/billing) — fall through to the normal chain.
+      }
+    }
     try {
       const r = await this.deepseek.generateJson<T>({
         prompt,
         thinking: "disabled",
         label,
       });
+      if (subqMode === "shadow") {
+        this.shadowCall(
+          prompt,
+          { ...opts, task: label === "rebuild-note" ? "rebuild-note" : "note-writer", label },
+          r.data,
+        );
+      }
       return { data: r.data, provider: "deepseek" };
     } catch (e) {
       if (!(e instanceof DeepSeekBudgetError)) {
@@ -646,7 +836,15 @@ export class ProviderRouter {
           ),
       },
     ];
-    return this.through(steps);
+    const result = await this.through(steps);
+    if (subqMode === "shadow") {
+      this.shadowCall(
+        prompt,
+        { ...opts, task: label === "rebuild-note" ? "rebuild-note" : "note-writer", label },
+        result.data,
+      );
+    }
+    return result;
   }
 
   /** Primary scorer: DeepSeek only (thinking enabled). */

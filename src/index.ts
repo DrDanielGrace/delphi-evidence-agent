@@ -118,7 +118,11 @@ function main(): void {
   });
   void DEEPSEEK_WARN_USD;
 
-  const router = new ProviderRouter(cfg, db, { deepseek });
+  const router = new ProviderRouter(cfg, db, {
+    deepseek,
+    // SubQ billing-guard / >2h pause alerts -> Telegram.
+    onTelegramAlert: (msg) => void telegram.sendUrgent(msg).catch(() => false),
+  });
 
   const deps: SchedulerDeps = {
     cfg,

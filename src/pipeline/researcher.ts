@@ -92,6 +92,11 @@ async function readerJson<T>(
   label: string,
   hardNonEnglish = false,
   mode: QuotaMode = "background",
+  subqOpts?: {
+    task?: "query-plan" | "extract" | "fact_check_criteria";
+    fullPrompt?: string;
+    marketAddress?: string;
+  },
 ): Promise<T | null> {
   if (deps.router) {
     try {
@@ -99,6 +104,9 @@ async function readerJson<T>(
         label,
         hardNonEnglish,
         mode,
+        task: subqOpts?.task,
+        fullPrompt: subqOpts?.fullPrompt,
+        marketAddress: subqOpts?.marketAddress,
       });
       return r.data;
     } catch {
@@ -118,10 +126,11 @@ async function writerJson<T>(
   deps: ResearchDeps,
   prompt: string,
   label: string,
+  marketAddress?: string,
 ): Promise<T | null> {
   if (deps.router) {
     try {
-      const r = await deps.router.writeNoteJson<T>(prompt, label);
+      const r = await deps.router.writeNoteJson<T>(prompt, label, { marketAddress });
       return r.data;
     } catch {
       return null;
@@ -366,6 +375,7 @@ export async function rebuildFreshBeforeSubmit(
     deps,
     buildNoteWriterPrompt(market, freshCandidate, csvPreviewFor(csvPath)),
     "rebuild-note",
+    market.address,
   );
   const neutral = noteRes?.note ? checkNeutralWording(noteRes.note) : { safe: false };
   const note =
@@ -938,6 +948,7 @@ export async function runResearchCycle(
           "query-plan",
           isLocal,
           quotaMode,
+          { task: "query-plan", marketAddress: market.address },
         );
         if (p) plan = p;
         else note(`[${market.address}] query plan failed (all reader providers)`);
@@ -1010,6 +1021,26 @@ export async function runResearchCycle(
           "extract",
           /local_language/i.test(market.category ?? ""),
           quotaMode,
+          {
+            task: "extract",
+            marketAddress: market.address,
+            // Primary/shadow: SubQ gets the full ~750k-char page context
+            // (shadow validates the same prompt primary would use) while
+            // fallback providers keep the condensed ≤7.8k prompt.
+            fullPrompt:
+              deps.router?.effectiveSubqMode?.() === "primary" ||
+              deps.router?.effectiveSubqMode?.() === "shadow"
+                ? buildExtractAndNoveltyPrompt(
+                    market,
+                    primaryContent,
+                    dataSourcesSnippets,
+                    headlines.join("\n"),
+                    ownNotes,
+                    opts.qualifyMode === true,
+                    750_000,
+                  )
+                : undefined,
+          },
         );
         if (res) {
           const raw = (Array.isArray(res) ? res : res.candidates ?? []) as EvidenceCandidate[];
@@ -1166,6 +1197,7 @@ export async function runResearchCycle(
             secondShot,
           }),
           "note-writer",
+          market.address,
         );
         if (!noteRes?.note) continue;
         out.notesWritten++;
