@@ -595,6 +595,9 @@ describe("softwareReleases official-page verification", () => {
     const market = (ds: string[]) =>
       makeMarket({
         category: "releases_standards",
+        // Pinned BEFORE the fixture release date (2026-12-06): the default
+        // rolling listedAt (now-48h) rolls past it and flips hasFreshChange.
+        listedAt: "2026-12-05T00:00:00Z",
         question:
           "Will Node.js publish release v26.14.0 on nodejs.org/dist/index.json by the deadline?",
         resolutionCriteria:

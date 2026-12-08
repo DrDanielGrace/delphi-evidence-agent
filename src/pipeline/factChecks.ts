@@ -28,6 +28,7 @@ import { createHash } from "node:crypto";
 
 export type FactCheckName =
   | "publishedAfterMarketOpened"
+  | "freshEnough"
   | "isOfficialPrimarySource"
   | "hitsResolutionCriteria"
   | "matchesExactSubject"
@@ -258,6 +259,32 @@ export function failsProjectionCheck(
   return PROJECTION_RE.test(blob);
 }
 
+const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const CLOCK_TIME_RE = /T|\b\d{1,2}:\d{2}\b/;
+
+/**
+ * Shared date parser. Full timestamps (`T` or clock `HH:MM`) parse normally.
+ * A bare `YYYY-MM-DD` represents the UTC calendar DAY [00:00Z, 23:59:59.999Z],
+ * so it parses to end-of-day UTC — a date-only article stamped with today's
+ * date is "as fresh as this day gets", not "published at midnight". When
+ * `nowMs` is passed (age calculations) the end-of-day is capped at `nowMs`
+ * so today's date gives `ageMs = 0` and yesterday measures from 23:59:59.999Z.
+ */
+export function parseDateUtcEndOfDayMs(
+  raw: string | null | undefined,
+  nowMs?: number,
+): number {
+  const s = (raw ?? "").trim();
+  if (!s) return Number.NaN;
+  if (CLOCK_TIME_RE.test(s)) return Date.parse(s);
+  if (DATE_ONLY_RE.test(s)) {
+    const endOfDayMs = Date.parse(`${s}T23:59:59.999Z`);
+    if (!Number.isFinite(endOfDayMs)) return Number.NaN;
+    return nowMs !== undefined ? Math.min(endOfDayMs, nowMs) : endOfDayMs;
+  }
+  return Date.parse(s);
+}
+
 /**
  * Check 1 — candidate dateUtc is a valid date strictly after market open
  * AND at or before the evidence cutoff (post-cutoff "facts" can't exist
@@ -270,15 +297,23 @@ export function publishedAfterMarketOpened(
   const listedMs = Date.parse(market.listedAt);
   const cutoffMs = Date.parse(market.evidenceCutoffAt);
   if (!Number.isFinite(listedMs)) return false;
-  const inWindow = (ms: number) =>
-    ms > listedMs && (!Number.isFinite(cutoffMs) || ms <= cutoffMs);
-  const dateMs = Date.parse(candidate.dateUtc ?? "");
-  if (Number.isFinite(dateMs) && inWindow(dateMs)) return true;
+  const inWindow = (raw: string | null | undefined): boolean => {
+    const s = (raw ?? "").trim();
+    const ms = parseDateUtcEndOfDayMs(s);
+    if (!Number.isFinite(ms) || ms <= listedMs) return false;
+    if (!Number.isFinite(cutoffMs)) return true;
+    // Date-only strings represent the UTC calendar day [00:00Z, 23:59:59.999Z]:
+    // allow same-day before cutoff (startOfDay <= cutoffMs), block next-day.
+    if (!CLOCK_TIME_RE.test(s) && DATE_ONLY_RE.test(s)) {
+      return Date.parse(`${s}T00:00:00.000Z`) <= cutoffMs;
+    }
+    return ms <= cutoffMs;
+  };
+  if (inWindow(candidate.dateUtc)) return true;
   // Updated-old-page rule: a page published before listing but UPDATED
   // inside the window (Last-Modified / dateModified / dated status update)
   // is fresh evidence. Truly stale pages still fail.
-  const updMs = Date.parse(candidate.updatedAtUtc ?? "");
-  if (Number.isFinite(updMs) && inWindow(updMs)) return true;
+  if (inWindow(candidate.updatedAtUtc)) return true;
   return false;
 }
 
@@ -1390,8 +1425,8 @@ function buildConsolidatedCheckPrompt(
 // submissions) are exempt.
 // ---------------------------------------------------------------------------
 
-export const FRESHNESS_NEWS_MAX_AGE_MS = 12 * 3600 * 1000;
-export const FRESHNESS_PRIMARY_MAX_AGE_MS = 24 * 3600 * 1000;
+export const FRESHNESS_NEWS_MAX_AGE_MS = 24 * 3600 * 1000;
+export const FRESHNESS_PRIMARY_MAX_AGE_MS = 48 * 3600 * 1000;
 const NEW_MARKET_WINDOW_MS = 2 * 3600 * 1000;
 
 const GITHUB_HOST = /(^|\.)github\.com$/i;
@@ -1404,8 +1439,8 @@ export function failsFreshnessGate(
   opts: { nowMs?: number; marketSubmissionsCount?: number } = {},
 ): boolean {
   const nowMs = opts.nowMs ?? Date.now();
-  const dateMs = Date.parse(candidate.dateUtc ?? "");
-  const updMs = Date.parse(candidate.updatedAtUtc ?? "");
+  const dateMs = parseDateUtcEndOfDayMs(candidate.dateUtc, nowMs);
+  const updMs = parseDateUtcEndOfDayMs(candidate.updatedAtUtc, nowMs);
   const factMs = Math.max(
     ...(Number.isFinite(dateMs) ? [dateMs] : []),
     ...(Number.isFinite(updMs) ? [updMs] : []),
@@ -1413,7 +1448,7 @@ export function failsFreshnessGate(
   if (!Number.isFinite(factMs)) return false;
   const ageMs = nowMs - factMs;
   // Future-dated fixtures are not stale — only positive age fails. Inside
-  // 12h every source type is still fresh.
+  // 24h every source type is still fresh.
   if (ageMs <= FRESHNESS_NEWS_MAX_AGE_MS) return false;
 
   // Brand-new market (<2h listed) with zero submissions: even an "old"
@@ -1422,6 +1457,21 @@ export function failsFreshnessGate(
   if (
     Number.isFinite(listedMs) &&
     nowMs - listedMs < NEW_MARKET_WINDOW_MS &&
+    (opts.marketSubmissionsCount ?? 0) === 0
+  ) {
+    return false;
+  }
+
+  // Untouched $20 full-pot market with zero submissions: the whole pot is
+  // still on the table — let the novelty gates judge staleness, don't
+  // gate out a first entry on an age technicality.
+  const potJudgement = Number(market.pots?.judgement ?? "0");
+  const potRemaining = Number(market.potsRemaining?.judgement ?? "0");
+  if (
+    Number.isFinite(potJudgement) &&
+    potJudgement >= 20_000_000 &&
+    Number.isFinite(potRemaining) &&
+    potRemaining >= potJudgement &&
     (opts.marketSubmissionsCount ?? 0) === 0
   ) {
     return false;
@@ -1702,7 +1752,7 @@ export async function runFactChecks(
   if (!publishedAfterMarketOpened(market, candidate)) {
     failed.push("publishedAfterMarketOpened");
   }
-  // 12h freshness gate — same recorded name (it is a staleness rejection).
+  // Freshness gate — its own recorded name (staleness, not windowing).
   if (
     failsFreshnessGate(market, candidate, {
       nowMs,
@@ -1710,7 +1760,7 @@ export async function runFactChecks(
         deps.db?.totalSubmissionsOnMarket?.(market.address) ?? 0,
     })
   ) {
-    failed.push("publishedAfterMarketOpened");
+    failed.push("freshEnough");
   }
   // Same-market 6h cooldown — never burn two slots on one market.
   if (failsSameMarketCooldown(deps.db, market, candidate, nowMs)) {

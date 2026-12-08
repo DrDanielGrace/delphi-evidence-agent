@@ -1760,7 +1760,7 @@ export async function runResearchCycle(
             ),
           })
         ) {
-          detFailed.push("publishedAfterMarketOpened");
+          detFailed.push("freshEnough");
         }
         if (!sameDirectionOnly(deps.db, market, candidate.direction ?? "yes")) {
           detFailed.push("sameDirectionOnly");
