@@ -9,7 +9,10 @@ import {
   TelegramNotifier,
 } from "../notify/telegram.js";
 import { deadMarketBlockReason, rebuildFreshBeforeSubmit } from "./researcher.js";
-import { applyJudgeReadability } from "../sources/judgeReadability.js";
+import {
+  applyJudgeReadability,
+  sanitizeSubmitLinksAndFiles,
+} from "../sources/judgeReadability.js";
 import { candidateIdempotencyKey } from "../utils/idempotency.js";
 import {
   approvalCardKeyboard,
@@ -310,12 +313,19 @@ async function submitApproved(
         ]
       : [];
 
-  // Judge readability gate — screenshot + dated quote for walled sources.
-  const readable = await applyJudgeReadability({
-    url: approval.links[0] ?? null,
-    note,
+  // Truncation-strike lock — strip raw-JSON API links and compact oversized
+  // CSVs so the judge's truncated read always contains the verified values.
+  const sanitized = await sanitizeSubmitLinksAndFiles({
     links: approval.links,
     files,
+    note,
+  });
+  // Judge readability gate — screenshot + dated quote for walled sources.
+  const readable = await applyJudgeReadability({
+    url: sanitized.links[0] ?? null,
+    note,
+    links: sanitized.links,
+    files: sanitized.files,
     artifactsDir: deps.cfg.artifactsDir,
   });
   note = readable.note;
@@ -324,7 +334,7 @@ async function submitApproved(
   try {
     const res = await deps.delphi.submitEvidence({
       note,
-      links: approval.links,
+      links: sanitized.links,
       files: finalFiles,
       marketAddress: approval.marketAddress,
       idempotencyKey: candidateIdempotencyKey(

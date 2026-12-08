@@ -121,6 +121,9 @@ export interface FactCheckDeps {
   precisionMode?: boolean;
   /** Server-side/public notes already submitted on this market (dup gate). */
   knownMarketNotes?: string[];
+  /** Our submission count on this market — explicit 0 marks an untouched
+   *  market (lowered first-submission bars); undefined derives from db. */
+  ownSubmissionsOnMarket?: number;
   /** Fetched dataSource snippets for the duplicate/novelty gate. */
   dataSourcesSnippets?: string;
   /**
@@ -1390,6 +1393,38 @@ function checkerThreshold(
 }
 
 /**
+ * Untouched-market blitz: an OPEN market with ZERO of our submissions gets
+ * a lowered single-checker bar (0.45 criteria / 0.55 confidence) so a first
+ * verified directional fact is not choked out. DeepSeek self-check stays
+ * hardened at 0.85 and source_supports_fact stays a 100% HARD gate.
+ */
+export function isUntouchedOpenMarket(
+  deps: FactCheckDeps,
+  market: CompetitionMarket,
+): boolean {
+  if (market.status !== "open") return false;
+  if (deps.ownSubmissionsOnMarket !== undefined) {
+    return deps.ownSubmissionsOnMarket === 0;
+  }
+  return deps.db
+    ? deps.db.totalSubmissionsOnMarket(market.address) === 0
+    : false;
+}
+
+/** fact_check_cache key for the LLM gates — `:u0` namespaces untouched-bar
+ *  verdicts so a strict-mode verdict can never poison a 0-sub recheck. */
+function fcKeyU0(
+  deps: FactCheckDeps,
+  market: CompetitionMarket,
+  candidate: FactCheckCandidate,
+): string {
+  return (
+    fcKey(market, candidate) +
+    (isUntouchedOpenMarket(deps, market) ? ":u0" : "")
+  );
+}
+
+/**
  * The ONE consolidated checker call (gemini_lite > deepseek) shared by all
  * four LLM gate dimensions. Memoized on deps so a runFactChecks pass costs
  * exactly one checker call; CheckerUnavailableError is recorded on the
@@ -1463,7 +1498,7 @@ async function consolidatedGate(
   const pass = await gateCached<ConsolidatedCheckResult>(
     deps,
     prefix,
-    fcKey(market, candidate),
+    fcKeyU0(deps, market, candidate),
     (v) =>
       v !== null &&
       pred(
@@ -1504,6 +1539,7 @@ function buildConsolidatedCheckPrompt(
 ): string {
   const knownNotes = collectKnownNotes(deps, market);
   const potAlreadyDropped = judgementPotDropped(market);
+  const untouched = isUntouchedOpenMarket(deps, market);
   return [
     gatePromptBase(market, candidate),
     `JUDGEMENT POT ALREADY DROPPED (earlier entrants already submitted the obvious public sources): ${potAlreadyDropped}`,
@@ -1520,10 +1556,10 @@ function buildConsolidatedCheckPrompt(
     `Evaluate ALL checks below in ONE JSON response.`,
     `1) source_supports_fact (HARD YES/NO — MUST BE true): Verify the SUBMITTED NOTE ONLY against the SOURCE EXCERPT (the exact fetched body text of the attached URL). Does that excerpt actually state this specific dated fact, figure, or quote without fabrication, hallucination, or distortion? Answer false if the excerpt does not contain it, is fabricated, misquoted, unsupported, or is an error/block page.`,
     `2) exact_entity_match (boolean — MUST BE true): Is this about the right entity/country/bill/match/project named in the market (NOT a completely unrelated bill, scrutin, or version)?`,
-    `3) matches_resolution_criteria (0.0-1.0 — pass >= 0.55): how directly does this dated fact bear on the exact resolution criteria? A dated development/measurement/procedural step that shifts the outcome probability qualifies even pre-resolution.`,
+    `3) matches_resolution_criteria (0.0-1.0 — pass >= ${untouched ? 0.45 : 0.55}): how directly does this dated fact bear on the exact resolution criteria? A dated development/measurement/procedural step that shifts the outcome probability qualifies even pre-resolution.`,
     `4) adds_new_fact / likely_duplicate: likely_duplicate is true ONLY if the exact same fact/date is already in KNOWN NOTES. A new procedural step, new date, or new figure is false.`,
     `5) adds_material_value: does the note supply a NEW, specific, cited fact that materially changes or confirms the outcome beyond the listed sources?`,
-    `6) confidence (0.0-1.0 — pass >= 0.65): your confidence that this is real, verified, probability-relevant evidence worth submitting.`,
+    `6) confidence (0.0-1.0 — pass >= ${untouched ? 0.55 : 0.65}): your confidence that this is real, verified, probability-relevant evidence worth submitting.`,
     `Reply JSON {"source_supports_fact":<bool>,"exact_entity_match":<bool>,"matches_resolution_criteria":<0.0-1.0>,"adds_new_fact":<bool>,"likely_duplicate":<bool>,"adds_material_value":<bool>,"confidence":<0.0-1.0>,"reason":"<short>"} only.`,
   ]
     .join("\n")
@@ -1539,6 +1575,9 @@ function buildConsolidatedCheckPrompt(
 // ---------------------------------------------------------------------------
 
 export const FRESHNESS_NEWS_MAX_AGE_MS = 24 * 3600 * 1000;
+/** Untouched-market blitz: a 0-submission OPEN market accepts facts up to
+ *  72h old — the first submission is what earns the untouched pot. */
+export const FRESHNESS_UNTOUCHED_MAX_AGE_MS = 72 * 3600 * 1000;
 export const FRESHNESS_PRIMARY_MAX_AGE_MS = 48 * 3600 * 1000;
 const NEW_MARKET_WINDOW_MS = 2 * 3600 * 1000;
 
@@ -1563,6 +1602,18 @@ export function failsFreshnessGate(
   // Future-dated fixtures are not stale — only positive age fails. Inside
   // 24h every source type is still fresh.
   if (ageMs <= FRESHNESS_NEWS_MAX_AGE_MS) return false;
+
+  // Untouched-market blitz: ZERO of our submissions on an open market —
+  // a post-listing fact up to 72h old is still fresh first evidence. The
+  // explicit === 0 check keeps test stubs omitting the count on the
+  // standard 24h/48h caps.
+  if (
+    market.status === "open" &&
+    opts.marketSubmissionsCount === 0 &&
+    ageMs <= FRESHNESS_UNTOUCHED_MAX_AGE_MS
+  ) {
+    return false;
+  }
 
   // Brand-new market (<2h listed) with zero submissions: even an "old"
   // page is the first submission — let the novelty gates judge it.
@@ -1629,24 +1680,88 @@ export function failsFreshnessGate(
 // step than the last submission carried.
 // ---------------------------------------------------------------------------
 
-export const SAME_MARKET_COOLDOWN_MS = 6 * 3600 * 1000;
+// Split cooldown: re-submitting the SAME verified source carries the full
+// 6h wait; a genuinely DIFFERENT verified source only needs 30 minutes — a
+// second distinct fact on a hot market must not be choked by the first.
+export const SAME_SOURCE_COOLDOWN_MS = 6 * 3600 * 1000;
+export const SAME_MARKET_COOLDOWN_MS = SAME_SOURCE_COOLDOWN_MS;
+export const DIFFERENT_SOURCE_COOLDOWN_MS = 30 * 60 * 1000;
+
+const normCooldownUrl = (u?: string | null): string | null => {
+  if (!u) return null;
+  try {
+    const p = new URL(u);
+    return (
+      p.hostname.toLowerCase().replace(/^www\./, "") +
+      p.pathname.replace(/\/+$/, "") +
+      p.search
+    );
+  } catch {
+    return null;
+  }
+};
+
+const normCooldownHost = (u?: string | null): string | null => {
+  if (!u) return null;
+  try {
+    return new URL(u).hostname.toLowerCase().replace(/^www\./, "");
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Same-source verdict: exact normalized URL, or the same normalized
+ * hostname on BOTH sides (data.elexon.co.uk / caiso.com repeats get the
+ * full 6h wait). No URLs at all -> fall back to sourceType (or true when
+ * both sides carry neither, preserving legacy stub-only callers).
+ */
+export function isSameSourceSubmission(
+  cand: FactCheckCandidate,
+  sub: { sourceUrl?: string | null; sourceType?: string | null },
+): boolean {
+  const cu = normCooldownUrl(cand.sourceUrl);
+  const su = normCooldownUrl(sub.sourceUrl);
+  if (cu && su && cu === su) return true;
+  const ch = normCooldownHost(cand.sourceUrl);
+  const sh = normCooldownHost(sub.sourceUrl);
+  if (ch && sh) return ch === sh;
+  if (!ch && !sh) {
+    const cs = (cand.sourceType ?? "").trim().toLowerCase();
+    const ss = (sub.sourceType ?? "").trim().toLowerCase();
+    if (!cs && !ss) return true;
+    return cs !== "" && cs === ss;
+  }
+  return false;
+}
 
 export function failsSameMarketCooldown(
-  db: Pick<DelphiDb, "lastSubmissionForMarket"> | undefined,
+  db:
+    | (Pick<DelphiDb, "lastSubmissionForMarket"> &
+        Partial<Pick<DelphiDb, "recentSubmissionsForMarket">>)
+    | undefined,
   market: CompetitionMarket,
   candidate: FactCheckCandidate,
   nowMs = Date.now(),
 ): boolean {
   const lastSub = db?.lastSubmissionForMarket?.(market.address) ?? null;
-  if (!lastSub) return false;
-  const lastMs = Date.parse(lastSub.createdAt);
-  if (!Number.isFinite(lastMs) || nowMs - lastMs >= SAME_MARKET_COOLDOWN_MS) {
-    return false;
-  }
+  const subs: {
+    createdAt: string;
+    note?: string | null;
+    sourceUrl?: string | null;
+    sourceType?: string | null;
+  }[] =
+    db?.recentSubmissionsForMarket?.(market.address, 10) ??
+    (lastSub ? [lastSub] : []);
+  if (subs.length === 0) return false;
+  const lastMs = Date.parse(lastSub?.createdAt ?? subs[0]!.createdAt);
   const blob = `${candidate.claim ?? ""} ${candidate.note ?? ""}`;
   if (candidate.materialDelta === true) return false;
   if (TAG_PUSHED_POSITIVE_RE.test(blob)) return false;
-  if (isDistinctProceduralStep(blob, [lastSub.note ?? ""])) {
+  if (
+    Number.isFinite(lastMs) &&
+    isDistinctProceduralStep(blob, [subs[0]!.note ?? ""])
+  ) {
     // The new step must be strictly newer than the last submission's
     // own event — a restated same-date step stays blocked.
     const candMs = Math.max(
@@ -1655,7 +1770,16 @@ export function failsSameMarketCooldown(
     );
     if (Number.isFinite(candMs) && candMs > lastMs) return false;
   }
-  return true;
+  for (const sub of subs) {
+    const age = nowMs - Date.parse(sub.createdAt);
+    if (!Number.isFinite(age) || age < 0) continue;
+    if (isSameSourceSubmission(candidate, sub)) {
+      if (age < SAME_SOURCE_COOLDOWN_MS) return true;
+    } else if (age < DIFFERENT_SOURCE_COOLDOWN_MS) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Exact-subject gate: deterministic fast-fails + LLM entity/event match. */
@@ -1671,7 +1795,7 @@ export async function matchesExactSubject(
     return gateCached(
       deps,
       "subj",
-      fcKey(market, candidate),
+      fcKeyU0(deps, market, candidate),
       (v) =>
         v !== null &&
         v.exact_entity_match === true &&
@@ -1682,15 +1806,17 @@ export async function matchesExactSubject(
     );
   }
   if (!deps.router) return true;
-  // Pre-event bar: entity match + HARD fabrication check + confidence 0.65.
-  // exact_event_match was dropped — pre-resolution leading facts count.
+  // Pre-event bar: entity match + HARD fabrication check + confidence 0.65
+  // — 0.55 on an untouched 0-sub open market. exact_event_match was dropped
+  // — pre-resolution leading facts count.
+  const subjBar = isUntouchedOpenMarket(deps, market) ? 0.55 : 0.65;
   return consolidatedGate(
     deps,
     "subj",
     market,
     candidate,
-    0.65,
-    0.65,
+    subjBar,
+    subjBar,
     (v, t, self) =>
       self
         ? passesSelfCheck(v)
@@ -1716,7 +1842,7 @@ export async function passesMinimumValueGate(
     return gateCached(
       deps,
       "val",
-      fcKey(market, candidate),
+      fcKeyU0(deps, market, candidate),
       (v) =>
         v !== null &&
         v.adds_material_value === true &&
@@ -1727,15 +1853,17 @@ export async function passesMinimumValueGate(
     );
   }
   if (!deps.router) return true;
-  // LLM bar: HARD fabrication check + confidence 0.65 (expected_verdict
-  // dropped — the judge's payout guess is no longer a gate input).
+  // LLM bar: HARD fabrication check + confidence 0.65 — 0.55 on an
+  // untouched 0-sub open market (expected_verdict dropped — the judge's
+  // payout guess is no longer a gate input).
+  const valBar = isUntouchedOpenMarket(deps, market) ? 0.55 : 0.65;
   return consolidatedGate(
     deps,
     "val",
     market,
     candidate,
-    0.65,
-    0.65,
+    valBar,
+    valBar,
     (v, t, self) =>
       self
         ? passesSelfCheck(v)
@@ -1805,9 +1933,11 @@ export async function hitsResolutionCriteria(
   market: CompetitionMarket,
   candidate: FactCheckCandidate,
 ): Promise<boolean> {
+  const untouched = isUntouchedOpenMarket(deps, market);
   const key =
     fcKey(market, candidate) +
-    (deps.writerProvider === "deepseek" ? ":self" : "");
+    (deps.writerProvider === "deepseek" ? ":self" : "") +
+    (untouched ? ":u0" : "");
   let score: number | null = null;
   let provider: string | null = null;
   if (deps.matchCriteria) {
@@ -1841,9 +1971,15 @@ export async function hitsResolutionCriteria(
   } else {
     return false; // no way to verify a fact-bears-on-criteria -> fail closed
   }
-  // Pre-event bar: a dated fact bearing on the criteria passes at 0.55
-  // (DeepSeek self-check hardens to 0.85 via checkerThreshold).
-  const threshold = checkerThreshold(deps, provider, 0.55, 0.55);
+  // Pre-event bar: a dated fact bearing on the criteria passes at 0.55 —
+  // 0.45 on an untouched 0-sub open market (DeepSeek self-check hardens
+  // to 0.85 via checkerThreshold either way).
+  const threshold = checkerThreshold(
+    deps,
+    provider,
+    untouched ? 0.45 : 0.55,
+    untouched ? 0.45 : 0.55,
+  );
   return score !== null && score >= threshold;
 }
 
@@ -1869,8 +2005,9 @@ export async function runFactChecks(
   if (
     failsFreshnessGate(market, candidate, {
       nowMs,
-      marketSubmissionsCount:
-        deps.db?.totalSubmissionsOnMarket?.(market.address) ?? 0,
+      marketSubmissionsCount: deps.db
+        ? deps.db.totalSubmissionsOnMarket(market.address)
+        : undefined,
     })
   ) {
     failed.push("freshEnough");

@@ -72,7 +72,7 @@ describe("C1 prompt truncation", () => {
       '"claim"',
       '"sourceUrl"',
       '"passesPreFilter"',
-      "Hard novelty pre-check",
+      "Novelty pre-check",
       "Extract at most 2",
     ]) {
       expect(sliced).toContain(tok);

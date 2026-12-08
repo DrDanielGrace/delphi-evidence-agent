@@ -867,10 +867,18 @@ export async function searchWeb(
      * never a flat week crossing before market open.
      */
     listedAt?: string;
+    /**
+     * Untouched-market blitz: skip the past-24h clamp entirely and query
+     * strictly `since market.listedAt` (its own `:listed` cache namespace
+     * so a stale/empty 24h cache entry can't shadow the widened pass).
+     */
+    forceSinceListedAt?: boolean;
   } = {},
 ): Promise<SearchResult[]> {
   const ttl = opts.ttlMs ?? SEARCH_CACHE_TTL_MS;
-  const cached = db.getSearchCache(query, "web", ttl);
+  const cacheQuery =
+    opts.forceSinceListedAt === true ? `${query}:listed` : query;
+  const cached = db.getSearchCache(cacheQuery, "web", ttl);
   if (cached) return cached as SearchResult[];
 
   const mode = opts.mode ?? "background";
@@ -930,17 +938,40 @@ export async function searchWeb(
         db.recordApiUsage("searxng", { meta: `${tag}err:${reason}` });
       }
     };
-    // Stage 1 — past-24h on every market.
-    await runSearxng(searchQuery, "day", "");
+    // Stage 1 — past-24h on every market; forceSinceListedAt skips the
+    // clamp and queries strictly `since market.listedAt` directly.
+    await runSearxng(
+      searchQuery,
+      opts.forceSinceListedAt ? undefined : "day",
+      opts.forceSinceListedAt ? "listed_" : "",
+    );
     if (results.length === 0) {
       const retryQ = rewordKeepAfter(searchQuery);
       if (retryQ && retryQ !== searchQuery) {
-        await runSearxng(retryQ, "day", "retry_");
+        await runSearxng(
+          retryQ,
+          opts.forceSinceListedAt ? undefined : "day",
+          opts.forceSinceListedAt ? "listed_retry_" : "retry_",
+        );
       }
+    }
+    // Past-24h returned ONLY banned/junk-source URLs on a market with a
+    // wider window -> treat as empty and widen `since listedAt` now.
+    if (
+      results.length > 0 &&
+      (fallback.hasWiderWindow || opts.forceSinceListedAt === true) &&
+      results.every((r) => isBannedSourceDomain(r.url))
+    ) {
+      db.recordApiUsage("searxng", { meta: "junk_only" });
+      results = [];
     }
     // Stage 2 — `since market.listedAt` fallback (older markets only).
     // The `after:` operator keeps it strictly post-listing; no time_range.
-    if (results.length === 0 && fallback.hasWiderWindow) {
+    if (
+      results.length === 0 &&
+      fallback.hasWiderWindow &&
+      !opts.forceSinceListedAt
+    ) {
       await runSearxng(searchQuery, undefined, "listed_");
       if (results.length === 0) {
         const retryQ = rewordKeepAfter(searchQuery);
@@ -975,7 +1006,9 @@ export async function searchWeb(
         results = await serperSearch(query, cfg.serperApiKey, {
           hl: opts.hl,
           gl: opts.gl,
-          tbs: opts.tbs ?? "qdr:d",
+          tbs:
+            opts.tbs ??
+            (opts.forceSinceListedAt ? fallback.serperTbs : "qdr:d"),
         });
       } catch {
         results = [];
@@ -984,7 +1017,8 @@ export async function searchWeb(
       if (
         results.length === 0 &&
         !opts.tbs &&
-        fallback.hasWiderWindow
+        fallback.hasWiderWindow &&
+        !opts.forceSinceListedAt
       ) {
         const res2 = db.tryReserveQuota("serper", {
           mode,
@@ -1013,11 +1047,17 @@ export async function searchWeb(
     });
     if (res.allowed) {
       try {
-        results = await tavilySearch(query, cfg.tavilyApiKey, { days: 1 });
+        results = await tavilySearch(query, cfg.tavilyApiKey, {
+          days: opts.forceSinceListedAt ? fallback.days : 1,
+        });
       } catch {
         results = [];
       }
-      if (results.length === 0 && fallback.hasWiderWindow) {
+      if (
+        results.length === 0 &&
+        fallback.hasWiderWindow &&
+        !opts.forceSinceListedAt
+      ) {
         const res2 = db.tryReserveQuota("tavily", {
           mode,
           meta: `${query.slice(0, 100)} [listedAt-fallback]`,
@@ -1070,7 +1110,7 @@ export async function searchWeb(
   // Never cache an empty result — a transient provider outage must not
   // poison the 20-min cache for this query.
   if (results.length > 0) {
-    db.putSearchCache(query, "web", results);
+    db.putSearchCache(cacheQuery, "web", results);
   }
   return results;
 }

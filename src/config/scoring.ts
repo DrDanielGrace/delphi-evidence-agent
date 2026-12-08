@@ -309,17 +309,27 @@ export function scoreMarketForRanking(
       (potFullness < 0.1 && judgementRemainingUsd < 2.0));
 
   const settlementSniper = isFinal3hSettlementSniper(market, ctx);
+  // Untouched-market blitz: ZERO of our submissions on an open market whose
+  // settlement pot still pays — eligible even with a drained judgement pot.
+  const untouchedWithSettlement =
+    market.evidenceOpen &&
+    market.status === "open" &&
+    (ctx.existingSubmissionsOnMarket ?? 0) === 0 &&
+    Number(market.potsRemaining.settlement ?? market.pots.settlement ?? "0") >
+      0;
 
   // Dead/banned markets never rank: empty pot, closed, ALL river/gauge
   // markets, and markets where we already earned $0 from the same source.
-  // A Final-3h settlement sniper overrides the drained judgement-pot gate —
-  // its intact settlement pot still pays for a winning submission.
+  // A Final-3h settlement sniper or untouched-with-settlement overrides the
+  // drained judgement-pot gate — the intact settlement pot still pays.
   const eligible =
     market.evidenceOpen &&
     market.status === "open" &&
     hoursToCutoff > 0.15 &&
     ctx.remainingSlotsOnMarket !== 0 &&
-    (settlementSniper || (judgementRemainingUsd > 0 && !drainedPot)) &&
+    (settlementSniper ||
+      untouchedWithSettlement ||
+      (judgementRemainingUsd > 0 && !drainedPot)) &&
     !ctx.isUsNwsRiver &&
     !isRiverGaugeMarket(market) &&
     !ctx.zeroPaySameSource;
@@ -389,14 +399,14 @@ export function scoreMarketForRanking(
       (brandNew ? 100_000 : 0) +
       (sniperActive ? 50_000 : 0) +
       // Final-3h settlement-pot sniper: beats pre-cutoff rush (+250k) and
-      // empty-market blitz (+200k) — a live payout window always wins.
+      // empty-market blitz (+300k) — a live payout window always wins.
       (settlementSniper ? 350_000 : 0) +
-      // Final-6h pre-cutoff sniper: beats untouched-market blitz (+200k)
-      // every time — a closing market always jumps to the queue front.
+      // Final-6h pre-cutoff sniper: a closing market always jumps to the
+      // queue front — but untouched blitz (+300k) now outranks it.
       (preCutoffRush ? 250_000 : 0) +
       // Empty-market blitz: a market with ZERO of our submissions always
       // outranks one we already covered — untouched markets lead the sweep.
-      ((ctx.existingSubmissionsOnMarket ?? 0) === 0 ? 200_000 : 0)) *
+      ((ctx.existingSubmissionsOnMarket ?? 0) === 0 ? 300_000 : 0)) *
     alreadySubmittedDiscount *
     potMultiplier;
 

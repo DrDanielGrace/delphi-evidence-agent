@@ -994,11 +994,62 @@ export async function fetchOfficialGridTso(
 
   const delta =
     threshold !== null ? round2(latest.mw - threshold) : null;
+  // Summary-first compact CSV — Delphi's truncating reader ALWAYS sees the
+  // verified day_peak / latest reading, the market threshold, and the delta
+  // inside the first ~300 bytes; the ~25 rows nearest the peak follow,
+  // capped strictly under 3,000 bytes.
+  const csvHeaders = [
+    "metric",
+    "time_utc",
+    "demand_mw",
+    "threshold_mw",
+    "delta_mw",
+    "publish_time",
+  ];
+  const csvRows: (string | number | null | undefined)[][] = [
+    [
+      "day_peak",
+      peak.at,
+      peak.mw,
+      threshold,
+      threshold !== null ? round2(peak.mw - threshold) : "",
+      peak.published ?? "",
+    ],
+    ["latest", latest.at, latest.mw, threshold, delta, latest.published ?? ""],
+  ];
+  const nearPeak = rows
+    .slice()
+    .sort(
+      (a, b) =>
+        Math.abs(Date.parse(a.at) - Date.parse(peak.at)) -
+        Math.abs(Date.parse(b.at) - Date.parse(peak.at)),
+    )
+    .slice(0, 25)
+    .sort((a, b) => a.at.localeCompare(b.at));
+  for (const r of nearPeak) {
+    csvRows.push([
+      "window_row",
+      r.at,
+      r.mw,
+      threshold,
+      threshold !== null ? round2(r.mw - threshold) : "",
+      r.published ?? "",
+    ]);
+  }
+  while (
+    csvRows.length > 2 &&
+    Buffer.byteLength(
+      `${csvHeaders.join(",")}\n${csvRows.map((r) => r.map(String).join(",")).join("\n")}`,
+      "utf8",
+    ) > 3000
+  ) {
+    csvRows.pop();
+  }
   const csvPath = writeCsv(
     artifactsDir,
     `grid_tso_${kind}`,
-    ["time_utc", "demand_mw", "publish_time"],
-    rows.map((r) => [r.at, r.mw, r.published ?? ""]),
+    csvHeaders,
+    csvRows,
   );
 
   return [

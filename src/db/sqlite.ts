@@ -2525,15 +2525,64 @@ export class DelphiDb {
   }
 
   /** Latest real submission on a market — same-market cooldown gate input. */
-  lastSubmissionForMarket(marketAddress: string): SubmissionRecord | null {
+  lastSubmissionForMarket(
+    marketAddress: string,
+  ): (SubmissionRecord & { sourceUrl?: string | null }) | null {
     const row = this.db
       .prepare(
-        `SELECT * FROM submissions WHERE market_address = ?
-         AND status NOT IN ('dry_run_preview')
-         ORDER BY created_at DESC LIMIT 1`,
+        `SELECT s.*, c.source_url AS candidate_source_url
+         FROM submissions s
+         LEFT JOIN candidates c ON c.id = s.candidate_id
+         WHERE s.market_address = ?
+         AND s.status NOT IN ('dry_run_preview')
+         ORDER BY s.created_at DESC LIMIT 1`,
       )
       .get(marketAddress) as Record<string, unknown> | undefined;
-    return row ? this.rowToSubmission(row) : null;
+    if (!row) return null;
+    return {
+      ...this.rowToSubmission(row),
+      sourceUrl:
+        (row.candidate_source_url as string) ??
+        (row.source_url as string) ??
+        null,
+    };
+  }
+
+  /** Recent submissions on a market (latest first) with the candidate's
+   *  source URL + effective source type — powers the split same-source vs
+   *  different-source cooldown. */
+  recentSubmissionsForMarket(
+    marketAddress: string,
+    limit = 10,
+  ): {
+    createdAt: string;
+    note: string | null;
+    sourceUrl: string | null;
+    sourceType: string | null;
+  }[] {
+    const rows = this.db
+      .prepare(
+        `SELECT s.created_at, s.note, c.source_url,
+                COALESCE(s.source_type, c.source_type) AS source_type
+         FROM submissions s
+         LEFT JOIN candidates c ON c.id = s.candidate_id
+         WHERE s.market_address = ?
+           AND s.status NOT IN ('dry_run_preview')
+         ORDER BY s.created_at DESC
+         LIMIT ?`,
+      )
+      .all(marketAddress, limit) as {
+      created_at: string;
+      note: string | null;
+      source_url: string | null;
+      source_type: string | null;
+    }[];
+    return rows.map((r) => ({
+      createdAt: r.created_at,
+      note: r.note,
+      sourceUrl: r.source_url,
+      sourceType: r.source_type,
+    }));
   }
 
   /** Per-category conversion + earned USD — 3h performance summary input. */

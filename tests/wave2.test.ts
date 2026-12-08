@@ -541,11 +541,11 @@ describe("H1 shared ranking", () => {
     const rb = ranked.find((r) => r.market.address === b.address)!;
     expect(rb.ranking.score).toBeGreaterThan(ra.ranking.score);
     // Multi-note is on by default: gentler 0.7x while slots remain. The
-    // untouched market ALSO carries the +200k empty-market blitz boost
+    // untouched market ALSO carries the +300k empty-market blitz boost
     // (inside the 1.35x full-pot multiplier) — subtract it to compare the
     // underlying discounted base scores.
     expect(ra.ranking.score).toBeCloseTo(
-      (rb.ranking.score - 200_000 * 1.35) * 0.7,
+      (rb.ranking.score - 300_000 * 1.35) * 0.7,
       1,
     );
     expect(ranked[0].market.address).toBe(b.address);

@@ -599,6 +599,9 @@ describe("credible-press source gate", () => {
     const at60 = await runFactChecks(
       {
         db: new DelphiDb(":memory:"),
+        // ownSubmissionsOnMarket: 1 -> tests the normal-market 0.65 bar,
+        // not the untouched-market 0.55 blitz bar.
+        ownSubmissionsOnMarket: 1,
         router: checkRouter({
           ...ALL_PASS_CHECK,
           matches_resolution_criteria: 0.7,

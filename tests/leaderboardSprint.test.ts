@@ -569,7 +569,7 @@ describe("high-EV ranking — contested odds + final-6h sniper + category focus"
     expect(hi).toBeGreaterThan(lo);
   });
 
-  it("final-6h pre-cutoff market jumps ahead of an untouched normal market", () => {
+  it("untouched market (+300k blitz) outranks a final-6h pre-cutoff market (+250k)", () => {
     const urgent = scoreMarketForRanking(
       makeMarket({ evidenceCutoffAt: hrs(4) }),
       { ...baseCtx, existingSubmissionsOnMarket: 3 },
@@ -578,7 +578,7 @@ describe("high-EV ranking — contested odds + final-6h sniper + category focus"
       makeMarket({ evidenceCutoffAt: hrs(72) }),
       { ...baseCtx, existingSubmissionsOnMarket: 0 },
     );
-    expect(urgent.score).toBeGreaterThan(normal.score);
+    expect(normal.score).toBeGreaterThan(urgent.score);
   });
 
   it("category focus ranks local_language/votes_government above controls", () => {
@@ -1198,7 +1198,7 @@ describe("date-only parsing & freshness", () => {
       m,
       {
         claim: "Reuters reported the decision on Tuesday",
-        dateUtc: hrs(-72), // post-listing, inside window, 72h stale
+        dateUtc: hrs(-80), // post-listing, inside window, 80h stale (beyond the 72h untouched blitz cap)
         direction: "yes",
         sourceUrl: "https://www.reuters.com/world/x",
         sourceLanguage: "en",

@@ -69,6 +69,7 @@ import {
 import {
   applyJudgeReadability,
   isPdfUrl,
+  sanitizeSubmitLinksAndFiles,
 } from "../sources/judgeReadability.js";
 import { candidateIdempotencyKey } from "../utils/idempotency.js";
 import {
@@ -374,7 +375,22 @@ export async function rebuildFreshBeforeSubmit(
           .judgementPotRemainingBaseUnits ?? "0",
       ) <= 0
     ) {
-      return { ok: false, official, reason: "pot_empty" };
+      // An intact settlement pot still pays: untouched 0-sub markets and
+      // Final-3h settlement snipers submit against settlement, not judgement.
+      const settlementPot = Number(
+        market.potsRemaining.settlement ?? market.pots.settlement ?? "0",
+      );
+      const untouchedOrSniper =
+        deps.db.totalSubmissionsOnMarket(market.address) === 0 ||
+        isFinal3hSettlementSniper(market, {
+          nowMs: Date.now(),
+          existingSubmissionsOnMarket: deps.db.totalSubmissionsOnMarket(
+            market.address,
+          ),
+        });
+      if (!(settlementPot > 0 && untouchedOrSniper)) {
+        return { ok: false, official, reason: "pot_empty" };
+      }
     }
     const limits = await deps.delphi.getLimits().catch(() => null);
     if (limits) await checkStanding(deps, limits.data);
@@ -1040,40 +1056,90 @@ export async function gatherPrimaryContent(
   const topPages = unique
     .filter((r) => !deps.db.isMarketUrlRejected(market.address, r.url))
     .slice(0, MAX_PAGES_PER_MARKET);
-  const fetched = await Promise.allSettled(
-    topPages.map((r) =>
-      fetchSanitizedPage(r.url, deps.db, {
-        artifactsDir: deps.cfg.artifactsDir,
-        extractPdfFn: opts.extractPdfFn,
+  const fetchPagesIntoParts = async (
+    pages: SearchResult[],
+  ): Promise<number> => {
+    const fetched = await Promise.allSettled(
+      pages.map((r) =>
+        fetchSanitizedPage(r.url, deps.db, {
+          artifactsDir: deps.cfg.artifactsDir,
+          extractPdfFn: opts.extractPdfFn,
+        }),
+      ),
+    );
+    let usable = 0;
+    fetched.forEach((f, i) => {
+      const r = pages[i];
+      const text = f.status === "fulfilled" ? f.value : "";
+      // [UPDATED_UTC: iso] stamp from fetchSanitizedPage — carries the
+      // page's post-listing update timestamp to the candidate.
+      const updMatch = /^\[UPDATED_UTC:\s*([^\]\s]+)\]/.exec(text);
+      if (r && updMatch && opts.updatedAtByUrl) {
+        opts.updatedAtByUrl.set(r.url, updMatch[1]!);
+      }
+      if (text) {
+        // Rejected-URL memory: same URL + same content hash was already
+        // dropped by a deterministic gate — never re-extract a stale
+        // pre-listing page. A changed page (new hash) passes through again.
+        const hash = createHash("sha256")
+          .update(text.slice(0, 20_000))
+          .digest("hex");
+        opts.urlHashes?.set(r.url, hash);
+        opts.urlTexts?.set(r.url, text);
+        if (deps.db.isUrlRejected(r.url, hash)) return;
+      }
+      // Only real readable bodies enter extraction — dead/474/JS-shell URLs
+      // carry no evidence and must never appear as citable [PAGE] sources.
+      if (text.length >= 250 && !isErrorOrBlockPageText(text)) {
+        parts.push(`[PAGE ${r.url}]\n${text.slice(0, 8000)}`);
+        usable += 1;
+      }
+    });
+    return usable;
+  };
+  const usablePages = await fetchPagesIntoParts(topPages);
+  // Untouched-market blitz: a 0-submission open market that produced ZERO
+  // usable pages from the past-24h pass gets ONE widened pass — top 2 plan
+  // queries run `since market.listedAt` (skipping the 24h clamp) so a
+  // starved market never leaves the sweep empty-handed.
+  if (
+    usablePages === 0 &&
+    planQueries.length > 0 &&
+    market.status === "open" &&
+    deps.db.totalSubmissionsOnMarket(market.address) === 0
+  ) {
+    const tried = new Set(results.map((r) => r.url));
+    const extra: SearchResult[] = [];
+    await Promise.allSettled(
+      planQueries.slice(0, 2).map(async (q) => {
+        try {
+          extra.push(
+            ...(await searchWeb(q, deps.db, deps.cfg, {
+              router: deps.router,
+              hl: lp ? lp.hl : (native?.hl ?? undefined),
+              gl: lp ? lp.gl : (native?.gl ?? undefined),
+              listedAt: market.listedAt,
+              mode: opts.mode,
+              allowPaidSearch:
+                opts.allowPaidSearch === true ||
+                Boolean(deps.cfg.serperApiKey),
+              forceSinceListedAt: true,
+            })),
+          );
+        } catch {
+          /* one bad query shouldn't kill the rescue pass */
+        }
       }),
-    ),
-  );
-  fetched.forEach((f, i) => {
-    const r = topPages[i];
-    const text = f.status === "fulfilled" ? f.value : "";
-    // [UPDATED_UTC: iso] stamp from fetchSanitizedPage — carries the
-    // page's post-listing update timestamp to the candidate.
-    const updMatch = /^\[UPDATED_UTC:\s*([^\]\s]+)\]/.exec(text);
-    if (r && updMatch && opts.updatedAtByUrl) {
-      opts.updatedAtByUrl.set(r.url, updMatch[1]!);
-    }
-    if (text) {
-      // Rejected-URL memory: same URL + same content hash was already
-      // dropped by a deterministic gate — never re-extract a stale
-      // pre-listing page. A changed page (new hash) passes through again.
-      const hash = createHash("sha256")
-        .update(text.slice(0, 20_000))
-        .digest("hex");
-      opts.urlHashes?.set(r.url, hash);
-      opts.urlTexts?.set(r.url, text);
-      if (deps.db.isUrlRejected(r.url, hash)) return;
-    }
-    // Only real readable bodies enter extraction — dead/474/JS-shell URLs
-    // carry no evidence and must never appear as citable [PAGE] sources.
-    if (text.length >= 250 && !isErrorOrBlockPageText(text)) {
-      parts.push(`[PAGE ${r.url}]\n${text.slice(0, 8000)}`);
-    }
-  });
+    );
+    const extraPages = extra
+      .filter((r) => {
+        if (tried.has(r.url)) return false;
+        tried.add(r.url);
+        return !deps.db.isMarketUrlRejected(market.address, r.url);
+      })
+      .slice(0, MAX_PAGES_PER_MARKET);
+    await fetchPagesIntoParts(extraPages);
+  }
   return parts.join("\n\n---\n\n").slice(0, 30_000);
 }
 
@@ -2157,6 +2223,8 @@ export async function runResearchCycle(
             : 0) +
           breakingBoost +
           (opts.sniper || ranking.isNewMarket ? 1000 : 0) +
+          // Untouched 0-submission market — jump the front of the queue.
+          (deps.db.totalSubmissionsOnMarket(market.address) === 0 ? 500 : 0) +
           ranking.judgementRemainingUsd;
         const scores: ScoreCandidate = {
           novelty: 0,
@@ -2624,13 +2692,18 @@ async function drainSubmitQueueInner(
             },
           ]
         : [];
+    // Truncation-strike lock: raw-JSON API links are stripped (never swapped
+    // for an unverified URL) and oversized CSVs compact to header + leading
+    // rows so the judge's truncating reader always sees the verified figures.
+    const sanitized = await sanitizeSubmitLinksAndFiles({ links, files, note });
     // Judge readability gate — bot-walled/JS-only sources get a dated quote
-    // + a Playwright screenshot attachment (never exceeding the 3-item cap).
+    // + a Playwright screenshot attachment (never exceeding the 3-item cap;
+    // a stripped raw-JSON link also never gets a screenshot attempt).
     const readable = await applyJudgeReadability({
-      url: links[0] ?? null,
+      url: sanitized.links[0] ?? null,
       note,
-      links,
-      files,
+      links: sanitized.links,
+      files: sanitized.files,
       artifactsDir: deps.cfg.artifactsDir,
     });
     if (readable.check?.blockedErrorPage) {
@@ -2645,6 +2718,7 @@ async function drainSubmitQueueInner(
       claim: c.claim ?? undefined,
       direction: c.direction ?? undefined,
       sourceUrl: c.sourceUrl,
+      sourceType: c.sourceType,
       note,
       materialDelta: c.rationale?.includes('"materialDelta":true')
         ? true
@@ -2673,7 +2747,7 @@ async function drainSubmitQueueInner(
     try {
       const res = await delphi.submitEvidence({
         note,
-        links,
+        links: sanitized.links,
         files: finalFiles,
         marketAddress: c.marketAddress,
         idempotencyKey: idemKey,
