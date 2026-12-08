@@ -414,7 +414,7 @@ describe("A6: Leader Spy correlation", () => {
   });
 });
 
-describe("A2: drainSubmitQueue — 5/hr with 1-slot reserve until :35 UTC", () => {
+describe("A2: drainSubmitQueue — 5/hr with 1-slot reserve until :48 UTC", () => {
   const liveCfg = { ...cfg, dryRun: false } as Config;
   const delphi = (left: number) =>
     ({
@@ -463,12 +463,12 @@ describe("A2: drainSubmitQueue — 5/hr with 1-slot reserve until :35 UTC", () =
         .get(id) as { s: string }
     ).s;
 
-  it("holds the last slot for a NORMAL candidate before :35", async () => {
+  it("holds the last slot for a NORMAL candidate before :48", async () => {
     const db = new DelphiDb(":memory:");
     const id = seedQueued(db);
     // Slot-1 candidates (0 submissions on the market) are urgent and may
     // always dip into the reserve — seed a prior submission so this one is
-    // a slot-2 NORMAL candidate still subject to the :35 hold.
+    // a slot-2 NORMAL candidate still subject to the :48 hold.
     const now = new Date().toISOString();
     (db as unknown as { db: import("better-sqlite3").Database }).db
       .prepare(
@@ -498,13 +498,13 @@ describe("A2: drainSubmitQueue — 5/hr with 1-slot reserve until :35 UTC", () =
     expect(candStatus(db, id)).toBe("submitted");
   });
 
-  it("releases the reserve to the best queued candidate at :35+", async () => {
+  it("releases the reserve to the best queued candidate at :48+", async () => {
     const db = new DelphiDb(":memory:");
     const id = seedQueued(db);
     const d = delphi(1);
     const sent = await drainSubmitQueue(
       { db, cfg: liveCfg, delphi: d },
-      { utcMinute: 40 },
+      { utcMinute: 50 },
     );
     expect(sent).toBe(1);
     expect(candStatus(db, id)).toBe("submitted");

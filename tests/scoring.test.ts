@@ -293,7 +293,7 @@ describe("evaluateQualityGate", () => {
   });
 });
 
-describe("canUseHourlySlot (4 normal + 1 reserve, released at :35)", () => {
+describe("canUseHourlySlot (4 normal + 1 reserve, released at :48)", () => {
   const perHour = 5;
 
   it("allows spending normal slots early", () => {
@@ -308,7 +308,7 @@ describe("canUseHourlySlot (4 normal + 1 reserve, released at :35)", () => {
     ).toBe(true);
   });
 
-  it("protects the 1 reserve slot before :35", () => {
+  it("protects the 1 reserve slot before :48", () => {
     expect(
       canUseHourlySlot({
         submitsLeftThisHour: 1,
@@ -342,7 +342,7 @@ describe("canUseHourlySlot (4 normal + 1 reserve, released at :35)", () => {
     ).toBe(true);
   });
 
-  it("releases the unused reserve at :35 UTC", () => {
+  it("releases the unused reserve at :48 UTC", () => {
     expect(
       canUseHourlySlot({
         submitsLeftThisHour: 2,

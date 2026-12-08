@@ -8,6 +8,14 @@ import { readFileSync } from "node:fs";
 import { fetchPageContent } from "./playwrightFetch.js";
 import { isErrorOrBlockPageText } from "../utils/sanitize.js";
 
+// PDF deep-reader helpers live in pdfExtract.ts (no import cycle with
+// playwrightFetch) — re-exported here per the Edge-3 contract.
+export {
+  MAX_PDF_BYTES,
+  extractPdfTextFromBuffer,
+  isPdfUrl,
+} from "./pdfExtract.js";
+
 const UA = "Mozilla/5.0 (compatible; DelphiJudgeCheck/1.0)";
 const TIMEOUT_MS = 12_000;
 const MIN_READABLE_CHARS = 250;

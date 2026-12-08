@@ -26,6 +26,7 @@ import {
 } from "./pipeline/researcher.js";
 import {
   discoverWatchedSourcesForMarket,
+  pollOfficialRssFeeds,
   pollWatchedSources,
 } from "./pipeline/sourceWatcher.js";
 import { isReleaseMarket } from "./pipeline/factChecks.js";
@@ -80,6 +81,7 @@ const HOUSEKEEP_MS = 5 * 60 * 1000;
 const ARTIFACT_MAX_AGE_MS = 48 * 60 * 60 * 1000; // delete artifacts older than 48h
 const CALENDAR_REBUILD_INTERVAL_MS = 3 * 60 * 60 * 1000; // 3h snipe-calendar rebuild
 const SOURCE_WATCH_INTERVAL_MS = 5 * 1000; // 5s watcher tick — release-race 5s GitHub cadence actually lands every 5s
+const RSS_WATCH_INTERVAL_MS = 60 * 1000; // 60s official RSS/Atom watcher
 const SEARCH_SWEEP_INTERVAL_MS = 8 * 60 * 1000; // 8m periodic refresh
 const MASTER_TICK_MS = 5 * 1000; // ONE master tick for every scheduled task
 const MAX_WORKER_CONCURRENCY = 10; // market workers never block each other
@@ -583,6 +585,68 @@ async function handleTerminalSubmission(
 /** A sweep with no passing evidence backs the market off for 25 minutes. */
 export const NO_NEW_EVIDENCE_COOLDOWN_MS = 25 * 60 * 1000;
 
+/** Brand-new untouched $20+ judgement-pot market — zero-second blitz lane. */
+export function isBrandNewFullPotMarket(m: CompetitionMarket): boolean {
+  return (
+    m.status === "open" &&
+    m.evidenceOpen === true &&
+    Number(m.pots.judgement) >= 20_000_000 &&
+    Number(m.potsRemaining.judgement) >= Number(m.pots.judgement)
+  );
+}
+
+export type WorkTriggerKind =
+  | "periodic"
+  | "new_market_blitz"
+  | "pot_shock"
+  | "rss_trigger"
+  | "source_change"
+  | "settlement_sniper";
+
+export interface QueueableWorkItem {
+  market: CompetitionMarket;
+  ranking?: MarketRanking;
+  priority: number;
+  reason: string;
+  triggerKind?: WorkTriggerKind;
+  rssItem?: {
+    title: string;
+    url: string;
+    pubDate?: string;
+    summary?: string;
+  };
+  potShockContext?: string;
+}
+
+/**
+ * Priority-queue upsert — a market already queued at a LOWER priority gets
+ * upgraded in place (priority/reason/trigger merged, queue re-sorted) so a
+ * breaking 150/160/200 trigger never waits behind a routine 10/50 entry.
+ * Returns what happened — "enqueued" | "upgraded" | "kept" (dup at >= prio).
+ */
+export function upsertWorkItem(
+  queue: QueueableWorkItem[],
+  item: QueueableWorkItem,
+): "enqueued" | "upgraded" | "kept" {
+  const existing = queue.find(
+    (w) => w.market.address === item.market.address,
+  );
+  if (existing) {
+    if (item.priority <= existing.priority) return "kept";
+    existing.priority = item.priority;
+    existing.reason = item.reason;
+    existing.triggerKind = item.triggerKind ?? existing.triggerKind;
+    existing.rssItem = item.rssItem ?? existing.rssItem;
+    existing.potShockContext =
+      item.potShockContext ?? existing.potShockContext;
+    queue.sort((a, b) => b.priority - a.priority);
+    return "upgraded";
+  }
+  queue.push(item);
+  queue.sort((a, b) => b.priority - a.priority);
+  return "enqueued";
+}
+
 export function isOnNoNewCooldown(
   db: { lastNoNewAt?(address: string): string | null },
   address: string,
@@ -902,13 +966,7 @@ export function startScheduler(deps: SchedulerDeps): () => void {
   // never blocks others, and a market never runs concurrently with itself.
   // ---------------------------------------------------------------------
 
-  interface WorkItem {
-    market: CompetitionMarket;
-    ranking?: MarketRanking;
-    priority: number;
-    reason: string;
-  }
-  const workQueue: WorkItem[] = [];
+  const workQueue: QueueableWorkItem[] = [];
   const queuedAddrs = new Set<string>();
   const inFlightMarkets = new Set<string>();
 
@@ -922,20 +980,51 @@ export function startScheduler(deps: SchedulerDeps): () => void {
     r: { market: CompetitionMarket; ranking?: MarketRanking },
     priority: number,
     reason: string,
+    extra: Pick<
+      QueueableWorkItem,
+      "triggerKind" | "rssItem" | "potShockContext"
+    > = {},
   ): void => {
     const addr = r.market.address;
-    if (inFlightMarkets.has(addr) || queuedAddrs.has(addr)) return;
+    if (inFlightMarkets.has(addr)) return;
+    // A higher-priority trigger upgrades the queued item in place —
+    // a market already waiting at 10/50 must jump to 150/160/200 when a
+    // breaking event fires instead of silently staying behind.
+    if (queuedAddrs.has(addr)) {
+      const action = upsertWorkItem(workQueue, {
+        market: r.market,
+        ranking: r.ranking,
+        priority,
+        reason,
+        ...extra,
+      });
+      if (action === "upgraded") void pumpWorkers();
+      return;
+    }
     // Periodic sweeps respect the 25-min no-new-evidence cooldown; live
     // source_change / new_market_30m triggers always bypass it.
     if (reason === "periodic" && isOnNoNewCooldown(deps.db, addr)) return;
     queuedAddrs.add(addr);
-    workQueue.push({ market: r.market, ranking: r.ranking, priority, reason });
-    workQueue.sort((a, b) => b.priority - a.priority);
+    upsertWorkItem(workQueue, {
+      market: r.market,
+      ranking: r.ranking,
+      priority,
+      reason,
+      ...extra,
+    });
     void pumpWorkers();
   };
 
   const pumpWorkers = (): void => {
-    while (workQueue.length > 0 && inFlightMarkets.size < MAX_WORKER_CONCURRENCY) {
+    while (workQueue.length > 0) {
+      const head = workQueue[0]!;
+      // Dedicated blitz preemption slot: a priority-200 head item starts
+      // IMMEDIATELY even when all normal sweep workers are occupied.
+      const limit =
+        head.priority >= 200
+          ? MAX_WORKER_CONCURRENCY + 1
+          : MAX_WORKER_CONCURRENCY;
+      if (inFlightMarkets.size >= limit) break;
       const item = workQueue.shift()!;
       queuedAddrs.delete(item.market.address);
       if (inFlightMarkets.has(item.market.address)) continue;
@@ -969,6 +1058,23 @@ export function startScheduler(deps: SchedulerDeps): () => void {
                 qualifyMode:
                   deps.db.getState("qualify_mode_active") === "1",
                 limits: latestLimits ?? undefined,
+                newMarketBlitz: item.triggerKind === "new_market_blitz",
+                useSerperNews:
+                  item.triggerKind === "settlement_sniper" ||
+                  item.triggerKind === "rss_trigger" ||
+                  item.triggerKind === "pot_shock",
+                potShockContext: item.potShockContext,
+                rssTrigger: item.rssItem,
+                tier1QueueFlag:
+                  item.triggerKind === "new_market_blitz"
+                    ? "sniper"
+                    : item.triggerKind === "rss_trigger"
+                      ? "rss"
+                      : item.triggerKind === "pot_shock"
+                        ? "pot_shock"
+                        : item.triggerKind === "settlement_sniper"
+                          ? "settlement_sniper"
+                          : undefined,
               },
             );
           }
@@ -1052,8 +1158,14 @@ export function startScheduler(deps: SchedulerDeps): () => void {
           res.rankedOpenMarkets.map((r) => [r.market.address, r] as const),
         );
         for (const m of res.newMarkets) {
+          if (m.status !== "open" || !m.evidenceOpen) continue;
+          // Zero-second blitz — a brand-new open market NEVER waits out
+          // the 25-min no-new-evidence cooldown and jumps every queue.
+          deps.db.clearMarketNoNewEvidence(m.address);
           const r = rankedBy.get(m.address);
-          if (r) enqueue(r, 100, "new_market");
+          enqueue(r ?? { market: m }, 200, "new_market_blitz", {
+            triggerKind: "new_market_blitz",
+          });
         }
       }
     }
@@ -1070,6 +1182,36 @@ export function startScheduler(deps: SchedulerDeps): () => void {
           deps.db.totalSubmissionsOnMarket(r.market.address) === 0
         ) {
           enqueue(r, 100, "new_market_30m");
+        }
+      }
+      // Live pot-drop / odds-shock radar — a competitor's submission or a
+      // >=5-point odds swing fires an immediate follow-up pass (5-min dedup).
+      for (const shock of res.shockedMarkets) {
+        const key = `pot_shock_last_ms_${shock.market.address}`;
+        const lastMs = Number(deps.db.getState(key) ?? "0");
+        if (lastMs > 0 && Date.now() - lastMs < 5 * 60_000) continue;
+        deps.db.setState(key, String(Date.now()));
+        deps.db.clearMarketNoNewEvidence(shock.market.address);
+        const r = latestRanked.find(
+          (x) => x.market.address === shock.market.address,
+        );
+        enqueue(r ?? { market: shock.market }, 160, "pot_shock", {
+          triggerKind: "pot_shock",
+          potShockContext: shock.reason,
+        });
+      }
+      // Final-3h settlement-pot sniper — a contested market with an intact
+      // settlement pot jumps the queue even when judgement is drained
+      // (10-min per-market pacing so 30s polls don't burn Serper every tick).
+      for (const r of res.rankedOpenMarkets) {
+        if (r.ranking.isSettlementSniper) {
+          const skey = `settlement_sniper_last_ms_${r.market.address}`;
+          const lastMs = Number(deps.db.getState(skey) ?? "0");
+          if (lastMs > 0 && Date.now() - lastMs < 10 * 60_000) continue;
+          deps.db.setState(skey, String(Date.now()));
+          enqueue(r, 140, "settlement_sniper", {
+            triggerKind: "settlement_sniper",
+          });
         }
       }
     }
@@ -1129,11 +1271,51 @@ export function startScheduler(deps: SchedulerDeps): () => void {
     );
   };
 
+  /** rssWatch (60s) — live official RSS/Atom feeds; a fresh <item> is a
+   *  breaking primary event worth an immediate priority-150 pass. */
+  const rssWatch = async () => {
+    await featureGuard.runGuarded(
+      "sourceWatcher",
+      "src/pipeline/sourceWatcher.ts",
+      "SOURCE_WATCHER_ENABLED",
+      async () => {
+        if (deps.cfg.sourceWatcherEnabled === false) return;
+        const { triggers } = await pollOfficialRssFeeds(
+          deps.db,
+          latestRanked.map((r) => r.market),
+        );
+        for (const t of triggers) {
+          deps.db.clearMarketNoNewEvidence(t.marketAddress);
+          const r = latestRanked.find(
+            (x) => x.market.address === t.marketAddress,
+          );
+          if (r) {
+            enqueue(r, 150, "rss_trigger", {
+              triggerKind: "rss_trigger",
+              rssItem: {
+                title: t.title,
+                url: t.url,
+                pubDate: t.pubDate,
+                summary: t.summary,
+              },
+            });
+          }
+        }
+      },
+    );
+  };
+
   /** searchSweep (8m) — full-market rotation back into the pool at priority 10. */
   const searchSweep = async () => {
     await syncQualifyMode(deps.db, deps.telegram).catch(() => undefined);
     for (const r of selectNextSweepBatch(latestRanked, deps.db, 20)) {
-      enqueue(r, 10, "periodic");
+      if (r.ranking?.isSettlementSniper) {
+        enqueue(r, 140, "settlement_sniper", {
+          triggerKind: "settlement_sniper",
+        });
+      } else {
+        enqueue(r, 10, "periodic");
+      }
     }
   };
 
@@ -1335,6 +1517,9 @@ export function startScheduler(deps: SchedulerDeps): () => void {
     }
     if (due("sourceWatch", SOURCE_WATCH_INTERVAL_MS)) {
       runTask("sourceWatch", sourceWatch);
+    }
+    if (due("rssWatch", RSS_WATCH_INTERVAL_MS)) {
+      runTask("rssWatch", rssWatch);
     }
     if (due("searchSweep", SEARCH_SWEEP_INTERVAL_MS)) {
       runTask("searchSweep", searchSweep);

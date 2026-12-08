@@ -1,6 +1,12 @@
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Browser } from "playwright";
+import {
+  MAX_PDF_BYTES,
+  extractPdfTextFromBuffer,
+  hasPdfHeader,
+  isPdfUrl,
+} from "./pdfExtract.js";
 
 const UA = "cg-research-miner/1.0 (+https://delphi.fyi)";
 const MAX_TEXT_CHARS = 40_000;
@@ -41,6 +47,8 @@ export interface FetchPageOpts {
   timeoutMs?: number;
   /** HostGuard-wrapped fetch (rate spacing + block detection). */
   fetchFn?: typeof fetch;
+  /** Test-only PDF text extractor override (default: pdftotext/pypdf). */
+  extractPdfFn?: (buf: Buffer) => Promise<string>;
 }
 
 function isProbablyJsRendered(url: string, html: string): boolean {
@@ -236,6 +244,35 @@ export async function fetchPageContent(
       });
       const ct = res.headers.get("content-type") ?? "";
       const lastMod = res.headers.get("last-modified") ?? undefined;
+      // Official PDFs carry real evidence — deep-read them with pdftotext,
+      // never hand raw binary (or a .pdf URL) to Playwright Chromium.
+      if (res.ok && (ct.includes("application/pdf") || isPdfUrl(res.url || url))) {
+        const empty = (): PageContent => ({
+          url,
+          finalUrl: res.url || url,
+          contentType: ct || "application/pdf",
+          text: "",
+          rendered: "http",
+          httpStatus: res.status,
+          updatedAtUtc: lastMod,
+        });
+        const cl = Number(res.headers.get("content-length") ?? "0");
+        if (Number.isFinite(cl) && cl > MAX_PDF_BYTES) return empty();
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (buf.byteLength > MAX_PDF_BYTES || !hasPdfHeader(buf)) return empty();
+        const text = await extractPdfTextFromBuffer(buf, {
+          extractPdfFn: opts.extractPdfFn,
+        });
+        return {
+          url,
+          finalUrl: res.url || url,
+          contentType: "application/pdf",
+          text: text.slice(0, MAX_TEXT_CHARS),
+          rendered: "http",
+          httpStatus: res.status,
+          updatedAtUtc: lastMod,
+        };
+      }
       if (res.ok && !ct.includes("text/html")) {
         const text = await res.text();
         return {

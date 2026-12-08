@@ -23,6 +23,69 @@ export interface MarketsFetchResult {
   etag?: string | null;
   /** HTTP 304 — caller keeps its last rankedOpenMarkets. */
   notModified?: boolean;
+  /** Live pot-drop / odds-shock events detected on this poll. */
+  shockedMarkets: MarketShockEvent[];
+}
+
+/**
+ * Pot-drop / odds-shock event — a competitor's submission drained judgement
+ * pot dollars, or the crowd moved yes-odds by >=5 points. Both are live
+ * signals worth an immediate follow-up research pass.
+ */
+export interface MarketShockEvent {
+  market: CompetitionMarket;
+  oddsShock: boolean;
+  potDrop: boolean;
+  oddsDelta: number;
+  potDropUsd: number;
+  reason: string;
+}
+
+/**
+ * Compare the pre-upsert row with the new payload: fires only on open,
+ * evidence-live markets when |ΔoddsYes| >= 0.05 OR the remaining judgement
+ * pot strictly decreased.
+ */
+export function detectPotDropOrOddsShock(
+  prev: {
+    oddsYes: number | null;
+    potRemainingJudgement: string | null;
+  },
+  next: CompetitionMarket,
+): MarketShockEvent | null {
+  if (next.status !== "open" || !next.evidenceOpen) return null;
+  const oddsDelta =
+    prev.oddsYes !== null ? Math.abs(next.odds.yes - prev.oddsYes) : 0;
+  const oddsShock = oddsDelta >= 0.05;
+  const potDropMicro =
+    prev.potRemainingJudgement !== null
+      ? Math.max(
+          0,
+          Number(prev.potRemainingJudgement) -
+            Number(next.potsRemaining.judgement),
+        )
+      : 0;
+  const potDrop = potDropMicro > 0;
+  if (!oddsShock && !potDrop) return null;
+  const bits: string[] = [];
+  if (oddsShock) {
+    bits.push(
+      `yes odds moved ${(oddsDelta * 100).toFixed(1)}pts (${prev.oddsYes} -> ${next.odds.yes})`,
+    );
+  }
+  if (potDrop) {
+    bits.push(
+      `judgement pot dropped $${(potDropMicro / 1e6).toFixed(2)} (${prev.potRemainingJudgement} -> ${next.potsRemaining.judgement})`,
+    );
+  }
+  return {
+    market: next,
+    oddsShock,
+    potDrop,
+    oddsDelta,
+    potDropUsd: potDropMicro / 1e6,
+    reason: bits.join("; "),
+  };
 }
 
 const UA = "cg-research-miner/1.0";
@@ -141,6 +204,7 @@ export async function fetchAndStoreMarkets(
       newlySettledMarkets: [],
       rankedOpenMarkets: [],
       skippedUsNws: 0,
+      shockedMarkets: [],
       etag: res.headers.get("etag") ?? opts.etag ?? null,
       notModified: true,
     };
@@ -151,13 +215,26 @@ export async function fetchAndStoreMarkets(
 
   const newMarkets: CompetitionMarket[] = [];
   const newlySettledMarkets: CompetitionMarket[] = [];
+  const shockedMarkets: MarketShockEvent[] = [];
   const perMarketLimit = opts.submissionsPerMarket ?? 3;
   const nowMs = Date.now();
 
   for (const m of markets) {
-    const { inserted, becameSettled } = db.upsertMarket(m);
+    const {
+      inserted,
+      becameSettled,
+      prevOddsYes,
+      prevPotRemainingJudgement,
+    } = db.upsertMarket(m);
     if (inserted) newMarkets.push(m);
     if (becameSettled) newlySettledMarkets.push(m);
+    if (!inserted) {
+      const shock = detectPotDropOrOddsShock(
+        { oddsYes: prevOddsYes, potRemainingJudgement: prevPotRemainingJudgement },
+        m,
+      );
+      if (shock) shockedMarkets.push(shock);
+    }
     // 15-min pot tracker snapshot for every open market.
     if (m.status === "open") db.insertMarketSnapshot(m);
   }
@@ -182,6 +259,7 @@ export async function fetchAndStoreMarkets(
     newlySettledMarkets,
     rankedOpenMarkets,
     skippedUsNws,
+    shockedMarkets,
     etag,
     notModified: false,
   };

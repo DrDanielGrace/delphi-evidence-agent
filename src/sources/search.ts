@@ -24,6 +24,7 @@ export interface SearchResult {
   source:
     | "gemini_grounding"
     | "serper"
+    | "serper_news"
     | "tavily"
     | "searxng"
     | "subq_search"
@@ -361,6 +362,126 @@ async function serperSearch(
       publishedDate: r.date,
       source: "serper" as const,
     }));
+}
+
+/**
+ * Serper /news — the breaking-speed endpoint. Separate from /search: returns
+ * `json.news` items with `date`/`source` fields, tuned for minutes-old
+ * headlines on blitz/pot-shock/urgent-cutoff triggers.
+ */
+export async function serperNewsSearch(
+  query: string,
+  apiKey: string,
+  opts: {
+    hl?: string;
+    gl?: string;
+    tbs?: string;
+    fetchFn?: typeof fetch;
+  } = {},
+): Promise<SearchResult[]> {
+  const res = await (opts.fetchFn ?? fetch)("https://google.serper.dev/news", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-API-KEY": apiKey,
+      "User-Agent": UA,
+    },
+    body: JSON.stringify({
+      q: query,
+      num: 6,
+      hl: opts.hl,
+      gl: opts.gl,
+      tbs: opts.tbs ?? "qdr:d",
+    }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!res.ok) throw new Error(`Serper /news HTTP ${res.status}`);
+  const json = (await res.json()) as {
+    news?: {
+      title?: string;
+      link?: string;
+      snippet?: string;
+      date?: string;
+      source?: string;
+    }[];
+  };
+  return (json.news ?? [])
+    .filter((r) => r.link)
+    .map((r) => ({
+      title: r.title ?? r.link!,
+      url: r.link!,
+      snippet: r.snippet,
+      publishedDate: r.date,
+      source: "serper_news" as const,
+    }));
+}
+
+/** Categories where a paid /news call earns its credit — official-doc-heavy. */
+export const SERPER_NEWS_CATEGORIES = new Set([
+  "votes_government",
+  "cities_local",
+  "local_language",
+  "niche_communities",
+]);
+
+const SERPER_NEWS_CACHE_TTL_MS = 5 * 60_000;
+
+/**
+ * Quota-guarded Serper /news wrapper: 5-min search_cache hit first, atomic
+ * serper-quota reserve, redirect-unwrap via cleanResultUrl, non-empty results
+ * cached so repeat triggers never double-spend.
+ */
+export async function searchBreakingNews(
+  query: string,
+  db: DelphiDb,
+  cfg: Config,
+  opts: {
+    hl?: string;
+    gl?: string;
+    tbs?: "qdr:h" | "qdr:d";
+    mode?: QuotaMode;
+    fetchFn?: typeof fetch;
+  } = {},
+): Promise<SearchResult[]> {
+  if (!cfg.serperApiKey) return [];
+  const cached = db.getSearchCache(
+    query,
+    "serper_news",
+    SERPER_NEWS_CACHE_TTL_MS,
+  );
+  if (cached) return cached as SearchResult[];
+  // /news doesn't understand the site: operator — validate, then de-scope.
+  let q = validateSearchQuery(query);
+  if (q === null) {
+    q = validateSearchQuery(
+      query.replace(/site:\S+\s*/g, "").replace(/\s{2,}/g, " ").trim(),
+    );
+  }
+  if (q === null) return [];
+  const res = db.tryReserveQuota("serper", {
+    mode: opts.mode,
+    meta: `news:${q.slice(0, 100)}`,
+  });
+  if (!res.allowed) return [];
+  let results: SearchResult[] = [];
+  try {
+    results = await serperNewsSearch(q, cfg.serperApiKey, {
+      hl: opts.hl,
+      gl: opts.gl,
+      tbs: opts.tbs ?? "qdr:d",
+      fetchFn: opts.fetchFn,
+    });
+  } catch {
+    results = [];
+  }
+  results = results
+    .map((r) => {
+      const clean = cleanResultUrl(r.url);
+      return clean ? { ...r, url: clean } : null;
+    })
+    .filter((r): r is SearchResult => r !== null);
+  if (results.length > 0) db.putSearchCache(query, "serper_news", results);
+  return results;
 }
 
 // ---------------------------------------------------------------------------
@@ -966,6 +1087,8 @@ export async function fetchSanitizedPage(
     ttlMs?: number;
     captureScreenshot?: boolean;
     fetchFn?: typeof fetch;
+    /** Test-only PDF text extractor override. */
+    extractPdfFn?: (buf: Buffer) => Promise<string>;
   },
 ): Promise<string> {
   const ttl = opts.ttlMs ?? URL_CACHE_TTL_MS;
@@ -975,6 +1098,7 @@ export async function fetchSanitizedPage(
     artifactsDir: opts.artifactsDir,
     captureScreenshot: opts.captureScreenshot,
     fetchFn: opts.fetchFn,
+    extractPdfFn: opts.extractPdfFn,
   });
   const text = sanitizeScrapedText(page.text);
   // Error/block pages (403/404/429/474/5xx, Cloudflare walls, captchas) are

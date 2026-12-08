@@ -880,3 +880,349 @@ function processFetched(
     inBurst,
   };
 }
+
+// ---------------------------------------------------------------------------
+// OFFICIAL RSS/ATOM WATCHER — 60s poll of live-verified official feeds.
+// A fresh <item>/<entry> on a parliament/statistics/court/agency feed is a
+// breaking primary event: trigger a priority-150 research pass on the
+// matching open market(s) in near-real time.
+// ---------------------------------------------------------------------------
+
+const RSS_UA = "cg-research-miner/1.0 (evidence miner; contact via delphi)";
+
+export interface OfficialRssFeed {
+  id: string;
+  url: string;
+  domains: string[];
+  keywords: string[];
+}
+
+export interface FeedItem {
+  title: string;
+  link: string;
+  pubDate?: string;
+  guid?: string;
+  summary?: string;
+}
+
+export interface RssWatchTrigger {
+  feedId: string;
+  marketAddress: string;
+  title: string;
+  url: string;
+  pubDate?: string;
+  summary?: string;
+}
+
+export const OFFICIAL_RSS_FEEDS: OfficialRssFeed[] = [
+  {
+    id: "bundestag_hib",
+    url: "https://www.bundestag.de/static/appdata/includes/rss/hib.rss",
+    domains: ["bundestag.de"],
+    keywords: [
+      "bundestag",
+      "bt-drs",
+      "drucksache",
+      "pflegeneuordnungsgesetz",
+      "transplantationsgesetz",
+    ],
+  },
+  {
+    id: "bundestag_aktuell",
+    url: "https://www.bundestag.de/static/appdata/includes/rss/aktuellethemen.rss",
+    domains: ["bundestag.de"],
+    keywords: ["bundestag"],
+  },
+  {
+    id: "riigikogu",
+    url: "https://www.riigikogu.ee/feed/",
+    domains: ["riigikogu.ee"],
+    keywords: ["riigikogu", "estonia"],
+  },
+  {
+    id: "uk_ons",
+    url: "https://www.ons.gov.uk/releasecalendar?rss",
+    domains: ["ons.gov.uk"],
+    keywords: ["ons", "uk ons", "monthly gdp"],
+  },
+  {
+    id: "uk_gov",
+    url: "https://www.gov.uk/search/news-and-communications.atom",
+    domains: ["gov.uk", "ons.gov.uk"],
+    keywords: ["uk government"],
+  },
+  {
+    id: "usda_nass",
+    url: "https://www.nass.usda.gov/rss/news.xml",
+    domains: ["usda.gov", "fas.usda.gov"],
+    keywords: ["usda", "wasde", "wheat", "export sales"],
+  },
+  {
+    id: "eia_today",
+    url: "https://www.eia.gov/rss/todayinenergy.xml",
+    domains: ["eia.gov"],
+    keywords: ["eia", "gas storage"],
+  },
+  {
+    id: "eia_press",
+    url: "https://www.eia.gov/rss/press_rss.xml",
+    domains: ["eia.gov"],
+    keywords: ["eia", "natural gas"],
+  },
+  {
+    id: "fed_monetary",
+    url: "https://www.federalreserve.gov/feeds/press_monetary.xml",
+    domains: ["federalreserve.gov"],
+    keywords: ["fomc", "federal reserve"],
+  },
+  {
+    id: "boc_press",
+    url: "https://www.bankofcanada.ca/content_type/press-releases/feed/",
+    domains: ["bankofcanada.ca"],
+    keywords: ["bank of canada", "overnight rate"],
+  },
+  {
+    id: "senat_fr",
+    url: "https://www.senat.fr/rss/presse.xml",
+    domains: ["senat.fr", "legifrance.gouv.fr", "assemblee-nationale.fr"],
+    keywords: ["french senate", "plf 2027", "plfss", "49.3"],
+  },
+  {
+    id: "toronto_city",
+    url: "https://www.toronto.ca/feed/",
+    domains: ["toronto.ca"],
+    keywords: ["toronto city council", "toronto"],
+  },
+  {
+    id: "un_press",
+    url: "https://press.un.org/en/rss.xml",
+    domains: ["un.org", "securitycouncilreport.org"],
+    keywords: ["security council", "sudan", "1591"],
+  },
+  {
+    id: "senado_br",
+    url: "https://www12.senado.leg.br/noticias/feed/todasnoticias/RSS",
+    domains: ["senado.leg.br"],
+    keywords: ["brazil's federal senate", "pl 2.331", "streaming"],
+  },
+  {
+    id: "rada_ua",
+    url: "https://www.rada.gov.ua/rss/news/Novyny",
+    domains: ["rada.gov.ua"],
+    keywords: ["verkhovna rada", "ukraine"],
+  },
+];
+
+const stripCdata = (s: string) =>
+  s.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1");
+const decodeXmlEntities = (s: string) =>
+  s
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;|&apos;/g, "'")
+    .replace(/&#x27;/gi, "'")
+    .replace(/&amp;/g, "&");
+const tagText = (body: string, tag: string): string | undefined => {
+  const m = new RegExp(
+    `<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`,
+    "i",
+  ).exec(body);
+  return m ? decodeXmlEntities(stripCdata(m[1]!).trim()) : undefined;
+};
+
+/**
+ * Pure-regex feed parser (zero npm): RSS 2.0 `<item>`, Atom `<entry>` with
+ * `<link href="..."/>`, and RDF `<item rdf:about="...">` (Bank of Canada).
+ * CDATA stripped, basic entities decoded.
+ */
+export function parseFeedItems(xml: string): FeedItem[] {
+  const out: FeedItem[] = [];
+  for (const m of xml.matchAll(/<item(?:\s[^>]*)?>([\s\S]*?)<\/item>/gi)) {
+    const body = m[1]!;
+    const about = /rdf:about="([^"]+)"/i.exec(m[0])?.[1];
+    const title = tagText(body, "title");
+    const link =
+      tagText(body, "link") ?? (about ? decodeXmlEntities(about) : undefined);
+    if (!title && !link) continue;
+    out.push({
+      title: title ?? link ?? "",
+      link: link ?? "",
+      pubDate:
+        tagText(body, "pubDate") ??
+        tagText(body, "dc:date") ??
+        tagText(body, "date"),
+      guid: tagText(body, "guid"),
+      summary: tagText(body, "description")?.slice(0, 400),
+    });
+  }
+  for (const m of xml.matchAll(/<entry(?:\s[^>]*)?>([\s\S]*?)<\/entry>/gi)) {
+    const body = m[1]!;
+    const title = tagText(body, "title");
+    const href = /<link[^>]+href="([^"]+)"[^>]*\/?>/i.exec(body)?.[1];
+    if (!title && !href) continue;
+    out.push({
+      title: title ?? href ?? "",
+      link: href ? decodeXmlEntities(href) : "",
+      pubDate: tagText(body, "updated") ?? tagText(body, "published"),
+      guid: tagText(body, "id"),
+      summary: (tagText(body, "summary") ?? tagText(body, "content"))?.slice(
+        0,
+        400,
+      ),
+    });
+  }
+  return out;
+}
+
+/**
+ * Feeds worth polling right now: any feed whose domains appear in an open
+ * market's dataSources OR whose keywords appear in the question/criteria.
+ */
+export function activeOfficialRssFeedsForMarkets(
+  markets: CompetitionMarket[],
+): { feed: OfficialRssFeed; markets: CompetitionMarket[] }[] {
+  const open = markets.filter(
+    (m) => m.status === "open" && m.evidenceOpen === true,
+  );
+  const out: { feed: OfficialRssFeed; markets: CompetitionMarket[] }[] = [];
+  for (const feed of OFFICIAL_RSS_FEEDS) {
+    const matched = open.filter((m) => {
+      const hosts = (m.dataSources ?? []).map((u) =>
+        hostOf(u).replace(/^www\./, ""),
+      );
+      const text =
+        `${m.question}\n${m.resolutionCriteria ?? ""}`.toLowerCase();
+      return (
+        hosts.some((h) =>
+          feed.domains.some((d) => h === d || h.endsWith(`.${d}`)),
+        ) || feed.keywords.some((k) => text.includes(k.toLowerCase()))
+      );
+    });
+    if (matched.length) out.push({ feed, markets: matched });
+  }
+  return out;
+}
+
+/** Question entity tokens for item→market matching on multi-market feeds. */
+function marketEntityTokens(m: CompetitionMarket): string[] {
+  const toks =
+    m.question.match(/\b[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ0-9'&.-]{3,}\b/g) ?? [];
+  const STOP = new Set([
+    "will", "does", "did", "this", "that", "with", "from", "after", "before",
+    "under", "over", "above", "below", "between", "during", "within", "have",
+    "pass", "vote", "bill", "state", "final", "house", "december", "november",
+    "january",
+  ]);
+  return [...new Set(toks.map((t) => t.toLowerCase()))].filter(
+    (t) => !STOP.has(t),
+  );
+}
+
+function matchRssItemToMarkets(
+  feed: OfficialRssFeed,
+  markets: CompetitionMarket[],
+  item: FeedItem,
+): CompetitionMarket[] {
+  if (markets.length <= 1) return markets;
+  const blob = `${item.title} ${item.summary ?? ""}`.toLowerCase();
+  const matched = markets.filter((m) => {
+    const q = `${m.question} ${m.resolutionCriteria ?? ""}`.toLowerCase();
+    return (
+      feed.keywords.some(
+        (k) => blob.includes(k.toLowerCase()) && q.includes(k.toLowerCase()),
+      ) || marketEntityTokens(m).some((t) => blob.includes(t))
+    );
+  });
+  if (matched.length) return matched;
+  // Very specific parliamentary feed: bill/plenum/vote items apply to every
+  // open Bundestag market even without a literal keyword overlap.
+  if (
+    feed.id === "bundestag_hib" &&
+    /\bbill|plenum|vote|drucksache|ausschuss|bundestag\b/i.test(blob)
+  ) {
+    return markets;
+  }
+  return [];
+}
+
+/**
+ * Poll all active official feeds. Items dedupe via source_freshness rows
+ * keyed `__rss_seen__` / `rss:<feedId>:<hash16>` — a `previous` row means
+ * seen before. The first-ever poll per feed seeds silently (0 triggers).
+ */
+export async function pollOfficialRssFeeds(
+  db: DelphiDb,
+  markets: CompetitionMarket[],
+  opts: {
+    fetchFn?: typeof fetch;
+    nowMs?: number;
+    skipInitialSeed?: boolean;
+  } = {},
+): Promise<{ triggers: RssWatchTrigger[]; activeFeedCount: number }> {
+  const fetchFn = opts.fetchFn ?? fetch;
+  const nowMs = opts.nowMs ?? Date.now();
+  const active = activeOfficialRssFeedsForMarkets(markets);
+  db.setState("active_rss_feeds_count", String(active.length));
+  const triggers: RssWatchTrigger[] = [];
+
+  const pollOne = async ({
+    feed,
+    markets: mts,
+  }: (typeof active)[number]): Promise<void> => {
+    let xml: string;
+    try {
+      const res = await fetchFn(feed.url, {
+        headers: {
+          "User-Agent": RSS_UA,
+          Accept:
+            "application/rss+xml,application/atom+xml,application/xml,text/xml,*/*",
+        },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!res.ok) return;
+      xml = await res.text();
+    } catch {
+      return;
+    }
+    const items = parseFeedItems(xml).slice(0, 50);
+    const seeded = db.getState(`rss_seeded_${feed.id}`) === "1";
+    for (const item of items) {
+      const hash = createHash("sha256")
+        .update(item.link || item.guid || item.title)
+        .digest("hex")
+        .slice(0, 16);
+      const pubMs = item.pubDate ? Date.parse(item.pubDate) : NaN;
+      const updatedUtc = new Date(
+        Number.isFinite(pubMs) ? pubMs : nowMs,
+      ).toISOString();
+      const f = db.touchSourceFreshness(
+        "__rss_seen__",
+        `rss:${feed.id}:${hash}`,
+        updatedUtc,
+        hash,
+      );
+      if (!seeded && !opts.skipInitialSeed) continue; // silent seed poll
+      if (f.previous !== null) continue; // already seen
+      for (const m of matchRssItemToMarkets(feed, mts, item)) {
+        triggers.push({
+          feedId: feed.id,
+          marketAddress: m.address,
+          title: item.title,
+          url: item.link,
+          pubDate: item.pubDate,
+          summary: item.summary,
+        });
+      }
+    }
+    if (!seeded) db.setState(`rss_seeded_${feed.id}`, "1");
+  };
+
+  // Bounded ~6-way parallelism — feeds are small XML, never worth a queue.
+  for (let i = 0; i < active.length; i += 6) {
+    await Promise.allSettled(
+      active.slice(i, i + 6).map((a) => pollOne(a)),
+    );
+  }
+  return { triggers, activeFeedCount: active.length };
+}

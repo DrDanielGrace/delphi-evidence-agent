@@ -110,6 +110,8 @@ export interface MarketRanking {
   totalPotDroppedUsd?: number;
   /** 1–2 prior submissions + 0.5–5h to cutoff: second-shot same-direction window. */
   secondShot?: boolean;
+  /** Contested final-3h settlement-pot sniper — judgement pot may be $0. */
+  isSettlementSniper?: boolean;
 }
 
 export interface QualityGateState {

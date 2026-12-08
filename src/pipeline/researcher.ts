@@ -10,6 +10,7 @@ import {
 import {
   DEFAULT_QUALITY_GATE,
   expectedMoveNats,
+  isFinal3hSettlementSniper,
   isRhinePegelonlineMarket,
   RESERVE_RELEASE_MINUTE_UTC,
   scoreOddsOpportunity,
@@ -64,7 +65,10 @@ import {
   QUALIFY_DAILY_CAP,
   syncQualifyMode,
 } from "./qualifyMode.js";
-import { applyJudgeReadability } from "../sources/judgeReadability.js";
+import {
+  applyJudgeReadability,
+  isPdfUrl,
+} from "../sources/judgeReadability.js";
 import { candidateIdempotencyKey } from "../utils/idempotency.js";
 import {
   buildCleanFallbackQueryPlan,
@@ -72,6 +76,8 @@ import {
   fetchSanitizedPage,
   isAllowedEvidenceDomain,
   isOfficialPrimaryDomain,
+  searchBreakingNews,
+  SERPER_NEWS_CATEGORIES,
   searchWeb,
   validateSearchQuery,
   verifiedSiteDomainsForMarket,
@@ -221,12 +227,73 @@ export function deadMarketBlockReason(
 ): string | null {
   if (isRhinePegelonlineMarket(market)) return "rhine_pegelonline";
   if (!market.evidenceOpen || market.status !== "open") return "dead_market";
-  if (Number(market.potsRemaining.judgement) <= 0) return "pot_empty";
+  if (Number(market.potsRemaining.judgement) <= 0) {
+    // Contested Final-3h settlement sniper stays live on a drained judgement
+    // pot — the intact settlement pot still pays a winning submission.
+    const cutoffMs = Date.parse(market.evidenceCutoffAt);
+    const hoursToCutoff = (cutoffMs - nowMs) / 3600e3;
+    const contestedFinal3h =
+      hoursToCutoff > 0 &&
+      hoursToCutoff <= 3 &&
+      market.odds.yes >= 0.2 &&
+      market.odds.yes <= 0.8 &&
+      Number(market.potsRemaining.settlement ?? "0") > 0;
+    if (!contestedFinal3h) return "pot_empty";
+  }
   const cutoffMs = Date.parse(market.evidenceCutoffAt);
   if (Number.isFinite(cutoffMs) && nowMs >= cutoffMs) {
     return "past_evidence_cutoff";
   }
   return null;
+}
+
+/**
+ * Tier-1 Alpha candidate — the 4 fast-lane conditions that may spend the
+ * held-back final hourly slot before RESERVE_RELEASE_MINUTE_UTC:
+ *   1. brand-new $20 market (<15m old, untouched pot)
+ *   2. 60s RSS / pot-shock / sniper trigger flag
+ *   3. official-PDF finding (queueFlag "pdf" or a .pdf sourceUrl)
+ *   4. Final-3h settlement-pot sniper
+ */
+export function isTier1AlphaCandidate(
+  candidate: { queueFlag?: string | null; sourceUrl?: string | null },
+  market: CompetitionMarket | null,
+  opts: { nowMs?: number; marketSubmissionsCount?: number } = {},
+): boolean {
+  const nowMs = opts.nowMs ?? Date.now();
+  if (
+    market &&
+    market.listedAt &&
+    nowMs - Date.parse(market.listedAt) <= 15 * 60_000 &&
+    Number(market.pots.judgement) >= 20_000_000 &&
+    Number(market.potsRemaining.judgement) >= Number(market.pots.judgement)
+  ) {
+    return true;
+  }
+  if (
+    candidate.queueFlag === "sniper" ||
+    candidate.queueFlag === "rss" ||
+    candidate.queueFlag === "pot_shock"
+  ) {
+    return true;
+  }
+  if (
+    candidate.queueFlag === "pdf" ||
+    (candidate.sourceUrl != null && isPdfUrl(candidate.sourceUrl))
+  ) {
+    return true;
+  }
+  if (
+    candidate.queueFlag === "settlement_sniper" ||
+    (market !== null &&
+      isFinal3hSettlementSniper(market, {
+        nowMs,
+        existingSubmissionsOnMarket: opts.marketSubmissionsCount ?? 0,
+      }))
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export interface SubmitCandidateLike {
@@ -738,7 +805,7 @@ export async function resolveMarketQueryPlan(
 export async function gatherPrimaryContent(
   market: CompetitionMarket,
   plan: QueryPlan,
-  official: OfficialApiResult[],
+  official: OfficialApiResult[] | Promise<OfficialApiResult[]>,
   deps: ResearchDeps,
   lp: LocalPrimaryPlan | null = null,
   native?: { hl: string; gl: string } | null,
@@ -757,8 +824,28 @@ export async function gatherPrimaryContent(
     /** Pure direct-feed market: NEVER run searchWeb — the official API
      *  payload is the entire evidence bundle. */
     skipWebSearch?: boolean;
+    /** Zero-second new-market blitz — official may still be in flight. */
+    newMarketBlitz?: boolean;
+    /** Brand-new market — arms Serper /news alongside web queries. */
+    isNewMarket?: boolean;
+    /** <=6h to cutoff — arms Serper /news at qdr:h. */
+    isUrgentCutoff?: boolean;
+    /** Scheduler hint to arm Serper /news for this pass. */
+    useSerperNews?: boolean;
+    /** Pot-drop/odds-shock trigger context — Serper /news qdr:h. */
+    potShockContext?: string;
+    /** Breaking official-feed item that fired this pass — fetched first. */
+    rssTrigger?: {
+      title: string;
+      url: string;
+      pubDate?: string;
+      summary?: string;
+    };
+    /** PDF text extractor override (test injection). */
+    extractPdfFn?: (buf: Buffer) => Promise<string>;
   } = {},
 ): Promise<string> {
+  const officialP = Promise.resolve(official);
   const parts: string[] = [];
   if (opts.preEvent) {
     parts.push(
@@ -769,11 +856,22 @@ export async function gatherPrimaryContent(
         "preliminary official notices). Do not invent outcomes or projections.",
     );
   }
-  for (const o of official) {
+  if (opts.potShockContext) {
     parts.push(
-      `[OFFICIAL API: ${o.fetcher}] ${o.title}\n${o.summary}\nsource: ${o.sourceUrl}` +
-        (o.mathSummary ? `\ncalc: ${o.mathSummary}` : "") +
-        (o.csvPath ? `\nattached CSV: ${o.csvPath}` : ""),
+      "[POT-DROP / ODDS-SHOCK FOLLOW-UP] " +
+        opts.potShockContext +
+        " — target the primary official record or counter-evidence; do NOT " +
+        "duplicate whatever just moved the pot.",
+    );
+  }
+  if (opts.rssTrigger?.url) {
+    parts.push(
+      `[BREAKING RSS ITEM] ${opts.rssTrigger.title}` +
+        (opts.rssTrigger.pubDate
+          ? ` (published ${opts.rssTrigger.pubDate})`
+          : "") +
+        `\nurl: ${opts.rssTrigger.url}` +
+        (opts.rssTrigger.summary ? `\n${opts.rssTrigger.summary}` : ""),
     );
   }
 
@@ -781,6 +879,13 @@ export async function gatherPrimaryContent(
   // the evidence; web search would only burn queries on a feed we already
   // hold.
   if (opts.skipWebSearch) {
+    for (const o of await officialP) {
+      parts.push(
+        `[OFFICIAL API: ${o.fetcher}] ${o.title}\n${o.summary}\nsource: ${o.sourceUrl}` +
+          (o.mathSummary ? `\ncalc: ${o.mathSummary}` : "") +
+          (o.csvPath ? `\nattached CSV: ${o.csvPath}` : ""),
+      );
+    }
     return parts.join("\n\n---\n\n").slice(0, 30_000);
   }
 
@@ -830,6 +935,36 @@ export async function gatherPrimaryContent(
     }
   };
 
+  // Serper /news breaking-speed lane — arms on brand-new markets, <=6h
+  // cutoffs, pot-shocks, and top-20 markets in fast-news categories; the
+  // hour-recency window fires on shocks/cutoffs, day window elsewhere.
+  const wantsBreakingNews =
+    !!deps.cfg.serperApiKey &&
+    (opts.newMarketBlitz === true ||
+      opts.isNewMarket === true ||
+      opts.isUrgentCutoff === true ||
+      opts.useSerperNews === true ||
+      Boolean(opts.potShockContext) ||
+      (opts.allowPaidSearch === true &&
+        SERPER_NEWS_CATEGORIES.has(market.category ?? "")));
+  const newsBatch = wantsBreakingNews
+    ? searchBreakingNews(
+        plan.keyEntity ?? planQueries[0] ?? market.question.slice(0, 80),
+        deps.db,
+        deps.cfg,
+        {
+          hl: lp ? lp.hl : (native?.hl ?? undefined),
+          gl: lp ? lp.gl : (native?.gl ?? undefined),
+          tbs: opts.potShockContext || opts.isUrgentCutoff ? "qdr:h" : "qdr:d",
+          mode: opts.mode,
+        },
+      )
+        .then((rs) => {
+          results.push(...rs);
+        })
+        .catch(() => {})
+    : Promise.resolve();
+
   // Official-domain (site:-restricted) queries first — all in parallel; if
   // ALL of them come back empty, retry de-scoped so the official site is
   // still found by name.
@@ -843,9 +978,19 @@ export async function gatherPrimaryContent(
     await Promise.allSettled(broad.map((q) => runQuery(q)));
   }
   const planCap = Math.max(1, MAX_QUERIES_PER_MARKET - Math.min(lpQueries.length, 2));
-  await Promise.allSettled(
-    planQueries.slice(0, planCap).map((q) => runQuery(q)),
-  );
+  await Promise.all([
+    Promise.allSettled(planQueries.slice(0, planCap).map((q) => runQuery(q))),
+    newsBatch,
+  ]);
+  // Official API payloads emit AFTER the search kickoff — a blitz pass
+  // leaves the official fetch in flight while queries already run.
+  for (const o of await officialP) {
+    parts.push(
+      `[OFFICIAL API: ${o.fetcher}] ${o.title}\n${o.summary}\nsource: ${o.sourceUrl}` +
+        (o.mathSummary ? `\ncalc: ${o.mathSummary}` : "") +
+        (o.csvPath ? `\nattached CSV: ${o.csvPath}` : ""),
+    );
+  }
   const seen = new Set<string>();
   const unique = results.filter((r) => {
     if (seen.has(r.url)) return false;
@@ -865,6 +1010,20 @@ export async function gatherPrimaryContent(
     }
   };
   unique.sort((a, b) => depth(b.url) - depth(a.url));
+  // The breaking official-feed item leads the fetch list — it is the
+  // primary document that just fired this pass.
+  if (
+    opts.rssTrigger?.url &&
+    !unique.some((u) => u.url === opts.rssTrigger!.url)
+  ) {
+    unique.unshift({
+      title: opts.rssTrigger.title,
+      url: opts.rssTrigger.url,
+      snippet: opts.rssTrigger.summary ?? "",
+      source: "searxng",
+      publishedDate: opts.rssTrigger.pubDate,
+    });
+  }
   // Top pages fetched in parallel through the 6h url_cache
   // (fetchSanitizedPage sanitizes + caches — repeat cycles cost zero fetches).
   const topPages = unique.slice(0, MAX_PAGES_PER_MARKET);
@@ -872,6 +1031,7 @@ export async function gatherPrimaryContent(
     topPages.map((r) =>
       fetchSanitizedPage(r.url, deps.db, {
         artifactsDir: deps.cfg.artifactsDir,
+        extractPdfFn: opts.extractPdfFn,
       }),
     ),
   );
@@ -1225,6 +1385,27 @@ export interface ResearchCycleOpts {
    * also enables it for the top-20 highest-EV markets.
    */
   allowPaidSearch?: boolean;
+  /**
+   * Zero-second new-market blitz (scheduler priority-200 trigger):
+   * official APIs, Serper /news, and SearXNG queries run fully in
+   * parallel on the fallback keyword plan — no serialized LLM planning.
+   */
+  newMarketBlitz?: boolean;
+  /** Scheduler hint to arm Serper /news for this pass. */
+  useSerperNews?: boolean;
+  /** Pot-drop / odds-shock trigger context (scheduler priority-160). */
+  potShockContext?: string;
+  /** Breaking official RSS/Atom item that fired this pass. */
+  rssTrigger?: {
+    title: string;
+    url: string;
+    pubDate?: string;
+    summary?: string;
+  };
+  /** Tier-1 queue flag stamped onto passing candidates from the trigger. */
+  tier1QueueFlag?: "sniper" | "rss" | "pot_shock" | "settlement_sniper";
+  /** PDF text extractor override (test injection). */
+  extractPdfFn?: (buf: Buffer) => Promise<string>;
 }
 
 export async function runResearchCycle(
@@ -1347,7 +1528,10 @@ export async function runResearchCycle(
       const allowPaidSearch =
         opts.allowPaidSearch ??
         (opts.sniper === true || ranking.isUrgentCutoff === true);
-      const official = await fetchOfficialEvidence(
+      // Blitz launches the official fetch immediately and resolves it
+      // lazily — searches run fully in parallel instead of serializing
+      // behind the slowest fetcher.
+      const fpP = fetchOfficialEvidence(
         market,
         deps.cfg.artifactsDir,
         {
@@ -1357,45 +1541,99 @@ export async function runResearchCycle(
           mode: quotaMode,
         },
         pureFeed ? { skipFetchers: new Set(["votes-gov-local"]) } : undefined,
-      );
-      // Persist the recipe's expected-release estimate so sourceWatcher's
-      // nearExpectedRelease 5s cadence is driven by live milestone/cadence data.
-      const expectedUtc = official.find((o) => o.expectedReleaseUtc)
-        ?.expectedReleaseUtc;
-      if (expectedUtc) {
-        deps.db.setState(
-          `release_expected_utc_${market.address}`,
-          expectedUtc,
-        );
-      }
-      // Track source freshness — a newer timestamp feeds the +150 ranking
-      // boost next cycle. The payload fingerprint also detects an
-      // UNCHANGED API body: identical responses are filtered out below so
-      // they never reach the extractor or burn an LLM call again.
-      const changedFetchers = new Set<string>();
-      for (const o of official) {
-        const updated = o.sourceUpdatedAtUtc ?? o.retrievedAtUtc;
-        if (updated) {
-          const f = deps.db.touchSourceFreshness(
-            market.address,
-            o.fetcher,
-            updated,
-            fingerprintOfficialResult(o),
+      ).then((official) => {
+        // Persist the recipe's expected-release estimate so sourceWatcher's
+        // nearExpectedRelease 5s cadence is driven by live milestone data.
+        const expectedUtc = official.find((o) => o.expectedReleaseUtc)
+          ?.expectedReleaseUtc;
+        if (expectedUtc) {
+          deps.db.setState(
+            `release_expected_utc_${market.address}`,
+            expectedUtc,
           );
-          if (f.changed) changedFetchers.add(o.fetcher);
-          if (f.isNewer && f.previous !== null) {
-            note(
-              `[${market.address}] source freshened: ${o.fetcher} ${f.previous} -> ${updated}`,
+        }
+        // Track source freshness — a newer timestamp feeds the +150 ranking
+        // boost next cycle. The payload fingerprint also detects an
+        // UNCHANGED API body: identical responses are filtered out below so
+        // they never reach the extractor or burn an LLM call again.
+        const changedFetchers = new Set<string>();
+        for (const o of official) {
+          const updated = o.sourceUpdatedAtUtc ?? o.retrievedAtUtc;
+          if (updated) {
+            const f = deps.db.touchSourceFreshness(
+              market.address,
+              o.fetcher,
+              updated,
+              fingerprintOfficialResult(o),
             );
+            if (f.changed) changedFetchers.add(o.fetcher);
+            if (f.isNewer && f.previous !== null) {
+              note(
+                `[${market.address}] source freshened: ${o.fetcher} ${f.previous} -> ${updated}`,
+              );
+            }
           }
         }
+        // Unchanged official payloads are dropped before they can generate
+        // a duplicate candidate — a routine noon re-poll of the same
+        // numbers is not new evidence.
+        return {
+          official,
+          freshOfficial: official.filter((o) =>
+            changedFetchers.has(o.fetcher),
+          ),
+        };
+      });
+
+      // Pre-event hint + page maps are needed by both paths — compute
+      // before the blitz branch launches its early gather.
+      const preEvent =
+        deps.db.nextReleaseForMarket(market.address)?.snipeMode ===
+          "pre_event" ||
+        (Number.isFinite(Date.parse(market.closesAt)) &&
+          Number.isFinite(Date.parse(market.evidenceCutoffAt)) &&
+          Date.parse(market.closesAt) > Date.parse(market.evidenceCutoffAt));
+      const urlHashes = new Map<string, string>();
+      const updatedAtByUrl = new Map<string, string>();
+      const urlTexts = new Map<string, string>();
+
+      let plan!: QueryPlan;
+      let primaryContent!: string;
+      if (opts.newMarketBlitz) {
+        // Zero-second blitz: official + Serper /news + SearXNG all in
+        // flight at once on the keyword plan — no serialized LLM planning.
+        plan = buildCleanFallbackQueryPlan(
+          market,
+          lp,
+          native,
+          officialUrlFor(market),
+        );
+        primaryContent = await gatherPrimaryContent(
+          market,
+          plan,
+          fpP.then((x) => x.freshOfficial),
+          deps,
+          lp,
+          native,
+          {
+            mode: quotaMode,
+            preEvent,
+            urlHashes,
+            updatedAtByUrl,
+            urlTexts,
+            allowPaidSearch: true,
+            newMarketBlitz: true,
+            isNewMarket: true,
+            isUrgentCutoff: ranking.isUrgentCutoff,
+            useSerperNews: opts.useSerperNews,
+            potShockContext: opts.potShockContext,
+            rssTrigger: opts.rssTrigger,
+            extractPdfFn: opts.extractPdfFn,
+          },
+        );
       }
-      // Unchanged official payloads are dropped before they can generate a
-      // duplicate candidate — a routine noon re-poll of the same numbers
-      // is not new evidence.
-      const freshOfficial = official.filter((o) =>
-        changedFetchers.has(o.fetcher),
-      );
+
+      const { official, freshOfficial } = await fpP;
       // Estimated-direction lock: a verified official-API reading vs the
       // market threshold fixes the side even before our first submit —
       // settlement netting makes hedged opposite-direction notes a loss.
@@ -1411,13 +1649,15 @@ export async function runResearchCycle(
         );
       }
 
-      // 2. Query plan — pure direct-feed markets need ZERO search queries:
-      //    the official API payload IS the evidence, so LLM planning and
-      //    web search are both skipped. Everything else resolves a cached
-      //    6h LLM plan (free providers only) with the keyword fallback.
-      const plan: QueryPlan = pureFeed
-        ? buildCleanFallbackQueryPlan(market, lp, native, officialUrlFor(market))
-        : await resolveMarketQueryPlan(market, deps, lp, native, potDropping);
+      if (!opts.newMarketBlitz) {
+        // 2. Query plan — pure direct-feed markets need ZERO search queries:
+        //    the official API payload IS the evidence, so LLM planning and
+        //    web search are both skipped. Everything else resolves a cached
+        //    6h LLM plan (free providers only) with the keyword fallback.
+        plan = pureFeed
+          ? buildCleanFallbackQueryPlan(market, lp, native, officialUrlFor(market))
+          : await resolveMarketQueryPlan(market, deps, lp, native, potDropping);
+      }
 
       // 3. Novelty context: mainstream headlines + real dataSource snippets +
       //    own submissions (local DB AND server-side, to never self-duplicate).
@@ -1449,32 +1689,32 @@ export async function runResearchCycle(
       //    run FIRST (SearXNG -> Serper hl/gl -> Tavily -> Grounding -> RSS),
       //    then the generic plan queries fill the rest. Markets whose key
       //    event lands after the evidence cutoff get the pre-event hint.
-      const preEvent =
-        deps.db.nextReleaseForMarket(market.address)?.snipeMode ===
-          "pre_event" ||
-        (Number.isFinite(Date.parse(market.closesAt)) &&
-          Number.isFinite(Date.parse(market.evidenceCutoffAt)) &&
-          Date.parse(market.closesAt) > Date.parse(market.evidenceCutoffAt));
-      const urlHashes = new Map<string, string>();
-      const updatedAtByUrl = new Map<string, string>();
-      const urlTexts = new Map<string, string>();
-      const primaryContent = await gatherPrimaryContent(
-        market,
-        plan,
-        freshOfficial,
-        deps,
-        lp,
-        native,
-        {
-          mode: quotaMode,
-          preEvent,
-          urlHashes,
-          updatedAtByUrl,
-          urlTexts,
-          allowPaidSearch,
-          skipWebSearch: pureFeed !== null,
-        },
-      );
+      //    (Blitz passes already gathered in parallel above.)
+      if (!opts.newMarketBlitz) {
+        primaryContent = await gatherPrimaryContent(
+          market,
+          plan,
+          freshOfficial,
+          deps,
+          lp,
+          native,
+          {
+            mode: quotaMode,
+            preEvent,
+            urlHashes,
+            updatedAtByUrl,
+            urlTexts,
+            allowPaidSearch,
+            skipWebSearch: pureFeed !== null,
+            isNewMarket: ranking.isNewMarket,
+            isUrgentCutoff: ranking.isUrgentCutoff,
+            useSerperNews: opts.useSerperNews,
+            potShockContext: opts.potShockContext,
+            rssTrigger: opts.rssTrigger,
+            extractPdfFn: opts.extractPdfFn,
+          },
+        );
+      }
 
       // Self-report coverage gaps: a non-pure-feed market that found no
       // usable page text AND no changed official payload is a query-plan
@@ -2010,13 +2250,18 @@ export async function runResearchCycle(
           queuePriority,
           attachmentPath: csvPath,
           queueFlag:
-            opts.sniper || ranking.isNewMarket
+            opts.tier1QueueFlag ??
+            (opts.sniper || ranking.isNewMarket
               ? "sniper"
-              : ranking.secondShot
-                ? "cutoff"
-                : relaxedOnly
-                  ? "qualify"
-                  : undefined,
+              : ranking.isSettlementSniper
+                ? "settlement_sniper"
+                : candidate.sourceUrl && isPdfUrl(candidate.sourceUrl)
+                  ? "pdf"
+                  : ranking.secondShot
+                    ? "cutoff"
+                    : relaxedOnly
+                      ? "qualify"
+                      : undefined),
           qualifyMode: relaxedOnly,
           checkerProvider: factRes.checkerProvider,
         });
@@ -2330,21 +2575,18 @@ async function drainSubmitQueueInner(
     if (left <= 0) break;
 
     const market = deps.db.getMarket(c.marketAddress);
-    // Snipers/new/urgent-cutoff candidates may dip into the 1-slot reserve
-    // at any minute; normal candidates must leave it alone until :35 UTC.
-    // A Slot-1 submit (market with ZERO of our submissions) is also urgent —
-    // empty markets should never stall behind the reserve hold.
-    const urgent =
-      c.queueFlag === "sniper" ||
-      c.queueFlag === "cutoff" ||
-      deps.db.totalSubmissionsOnMarket(c.marketAddress) === 0 ||
-      (market
-        ? Date.parse(market.evidenceCutoffAt) - Date.now() <= 6 * 3600e3 ||
-          (market.listedAt &&
-            Date.now() - Date.parse(market.listedAt) <= 60 * 60e3)
-        : false);
+    // 4+1 slot allocation: Slots 1–4 fire immediately for any passing
+    // candidate; Slot 5 holds for Tier-1 Alpha fast lanes until
+    // RESERVE_RELEASE_MINUTE_UTC (:48), then releases to the highest-
+    // priority queued candidate so zero slots are wasted.
+    const tier1Alpha = isTier1AlphaCandidate(c, market, {
+      nowMs: Date.now(),
+      marketSubmissionsCount: deps.db.totalSubmissionsOnMarket(
+        c.marketAddress,
+      ),
+    });
     const reserveHold =
-      !urgent && minute < RESERVE_RELEASE_MINUTE_UTC ? 1 : 0;
+      !tier1Alpha && minute < RESERVE_RELEASE_MINUTE_UTC ? 1 : 0;
     if (left <= reserveHold) continue;
     if (!market || !market.evidenceOpen || !c.note || !c.direction) {
       deps.db.updateCandidateStatus(c.id, "stale");

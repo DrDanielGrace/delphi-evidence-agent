@@ -160,6 +160,7 @@ export function buildNoteWriterPrompt(
     (opts.potDropping ? `\n${POT_DROPPING_NOTE}\n` : "") +
     (opts.secondShot ? `\n${SECOND_SHOT_NOTE}\n` : "") +
     `\nThe note must follow this exact structure (max 1,500 chars — one note = one dated development, plain factual prose):\n` +
+    `THRESHOLD-GAP MATH (MANDATORY): For EVERY numerical, vote, count, pace, or percentage market, the FIRST 2 SENTENCES of the note MUST lead with explicit threshold-gap math — cite the exact verified reading/tally, the exact market threshold from the question/criteria, AND the computed gap/margin/pace (e.g. live Wikipedia article count + 24h net rate vs gap to target; verified whip/seat count vs majority threshold; upstream crop/CPI estimate vs target threshold). NEVER open with a bare single number and NO gap math.\n` +
     `1. Dated fact: pack 2-3 concrete dated facts, exact numbers, or verbatim quotes from the source (e.g. the exact committee vote count and date, the exact MW reading vs the market threshold, the exact match score and points needed to clinch, the exact % vs target).\n` +
     `2. Primary source: publisher, exact publication/update date, direct official URL. For non-English sources, quote the EXACT original-language line first, then its English translation.\n` +
     `3. Relevance to resolution criteria: tie the fact directly to the named clause in the resolution criteria.\n` +
@@ -169,6 +170,7 @@ export function buildNoteWriterPrompt(
     `- NEVER ask for a verdict or a probability shift.\n` +
     `- NEVER include opinions, speculation, or prediction-market/bookmaker odds.\n` +
     `- NEVER write a note that merely restates a single raw reading, a public agency forecast anyone could copy, or our own projection/extrapolation built solely from already-public gauge/weather/historical data — every note MUST carry a NEWLY PUBLISHED primary fact (fresh filing, docket, vote, court order, council officer report, regulator decision, or newly released official statistic) the forecaster lacks.\n` +
+    `- NEVER write a bare single number with no threshold-gap math — every numerical market note must state verified reading vs market threshold vs computed gap.\n` +
     `- NEVER mention internal pipeline words like "candidate", "candidate record", "dateUtc", "isLocalLanguage", "originalQuote", "englishQuote", "mathSummary", or "CSV preview". Write clean, publication-grade factual prose directly citing the real-world source, data, and calculation.\n` +
     `- Only include an original-language quote with its English translation when the candidate's isLocalLanguage field is true AND originalQuote is non-empty; otherwise do not mention translation or missing quotes at all.\n`;
   const mid =

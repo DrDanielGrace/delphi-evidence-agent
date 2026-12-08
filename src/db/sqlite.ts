@@ -551,11 +551,24 @@ export class DelphiDb {
    * Upserts a market. Returns whether the row is brand-new (first time seen)
    * and whether it transitioned to a settled/closed state in this update.
    */
-  upsertMarket(m: CompetitionMarket): { inserted: boolean; becameSettled: boolean } {
+  upsertMarket(m: CompetitionMarket): {
+    inserted: boolean;
+    becameSettled: boolean;
+    prevOddsYes: number | null;
+    prevPotRemainingJudgement: string | null;
+  } {
     const existing = this.db
-      .prepare("SELECT status, settled, first_seen_at FROM markets WHERE address = ?")
+      .prepare(
+        "SELECT status, settled, first_seen_at, odds_yes, pot_remaining_judgement FROM markets WHERE address = ?",
+      )
       .get(m.address) as
-      | { status: string; settled: string | null; first_seen_at: string }
+      | {
+          status: string;
+          settled: string | null;
+          first_seen_at: string;
+          odds_yes: number | null;
+          pot_remaining_judgement: string | null;
+        }
       | undefined;
 
     const now = nowIso();
@@ -633,7 +646,12 @@ export class DelphiDb {
         rawJson: JSON.stringify(m),
       });
 
-    return { inserted: !existing, becameSettled: isSettled && !wasSettled };
+    return {
+      inserted: !existing,
+      becameSettled: isSettled && !wasSettled,
+      prevOddsYes: existing?.odds_yes ?? null,
+      prevPotRemainingJudgement: existing?.pot_remaining_judgement ?? null,
+    };
   }
 
   getMarket(address: string): MarketRow | null {

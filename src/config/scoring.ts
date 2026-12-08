@@ -31,7 +31,7 @@ export const DEFAULT_QUALITY_GATE: QualityGateState = {
 };
 export const NORMAL_SUBMITS_PER_HOUR = 4;
 export const RESERVE_SUBMITS_PER_HOUR = 1;
-export const RESERVE_RELEASE_MINUTE_UTC = 35;
+export const RESERVE_RELEASE_MINUTE_UTC = 48;
 export const QUALIFY_MIN_JUDGED = 10;
 export const QUALIFY_MIN_MARKETS = 3;
 /** Competition qualification deadline (10 judged across 3+ markets). */
@@ -253,6 +253,43 @@ export function isLocalLanguageOfficialMarket(
  *        (2) active Release Sniper window (-15m..+2h)      +50000,
  *        (3) pre-cutoff rush (<=6h to evidenceCutoffAt)   +25000.
  */
+/**
+ * Final-3h Settlement-Pot Sniper — a contested market inside its last 3h
+ * with an intact settlement pot stays a Tier-1 target even when the
+ * judgement pot is drained to $0: a settlement submission still pays.
+ */
+export function isFinal3hSettlementSniper(
+  market: CompetitionMarket,
+  ctx: { nowMs: number } & Partial<
+    Pick<
+      MarketScoreCtx,
+      | "existingSubmissionsOnMarket"
+      | "remainingSlotsOnMarket"
+      | "isUsNwsRiver"
+      | "zeroPaySameSource"
+    >
+  >,
+): boolean {
+  const cutoffMs = Date.parse(market.evidenceCutoffAt);
+  const hoursToCutoff = (cutoffMs - ctx.nowMs) / MS_PER_HOUR;
+  return (
+    market.evidenceOpen === true &&
+    market.status === "open" &&
+    hoursToCutoff > 0.15 &&
+    hoursToCutoff <= 3 &&
+    market.odds.yes >= 0.2 &&
+    market.odds.yes <= 0.8 &&
+    (ctx.existingSubmissionsOnMarket ?? 0) < 3 &&
+    ctx.remainingSlotsOnMarket !== 0 &&
+    Number(
+      market.potsRemaining.settlement ?? market.pots.settlement ?? "0",
+    ) > 0 &&
+    !ctx.isUsNwsRiver &&
+    !isRiverGaugeMarket(market) &&
+    !ctx.zeroPaySameSource
+  );
+}
+
 export function scoreMarketForRanking(
   market: CompetitionMarket,
   ctx: MarketScoreCtx,
@@ -271,15 +308,18 @@ export function scoreMarketForRanking(
     (judgementRemainingUsd < 1.0 ||
       (potFullness < 0.1 && judgementRemainingUsd < 2.0));
 
+  const settlementSniper = isFinal3hSettlementSniper(market, ctx);
+
   // Dead/banned markets never rank: empty pot, closed, ALL river/gauge
   // markets, and markets where we already earned $0 from the same source.
+  // A Final-3h settlement sniper overrides the drained judgement-pot gate —
+  // its intact settlement pot still pays for a winning submission.
   const eligible =
     market.evidenceOpen &&
     market.status === "open" &&
     hoursToCutoff > 0.15 &&
     ctx.remainingSlotsOnMarket !== 0 &&
-    judgementRemainingUsd > 0 &&
-    !drainedPot &&
+    (settlementSniper || (judgementRemainingUsd > 0 && !drainedPot)) &&
     !ctx.isUsNwsRiver &&
     !isRiverGaugeMarket(market) &&
     !ctx.zeroPaySameSource;
@@ -309,11 +349,13 @@ export function scoreMarketForRanking(
     : catMult;
   // Pot multiplier: untouched big pots rank first; falling pots demote
   // (competitors already took the obvious fact) unless a snipe window is on.
-  const potMultiplier = !potPriority
-    ? 1
-    : potFullness >= 0.9
-      ? 1.35
-      : (potFullness < 0.85 ||
+  const potMultiplier = settlementSniper
+    ? 1.35
+    : !potPriority
+      ? 1
+      : potFullness >= 0.9
+        ? 1.35
+        : (potFullness < 0.85 ||
           ((ctx.potDrop24hUsd ?? 0) >= POT_DROP_24H_MIN_USD ||
             (Number(market.pots.judgement) - Number(market.potsRemaining.judgement)) /
               1e6 >=
@@ -346,6 +388,9 @@ export function scoreMarketForRanking(
       sourceFocusMultiplier +
       (brandNew ? 100_000 : 0) +
       (sniperActive ? 50_000 : 0) +
+      // Final-3h settlement-pot sniper: beats pre-cutoff rush (+250k) and
+      // empty-market blitz (+200k) — a live payout window always wins.
+      (settlementSniper ? 350_000 : 0) +
       // Final-6h pre-cutoff sniper: beats untouched-market blitz (+200k)
       // every time — a closing market always jumps to the queue front.
       (preCutoffRush ? 250_000 : 0) +
@@ -355,7 +400,13 @@ export function scoreMarketForRanking(
     alreadySubmittedDiscount *
     potMultiplier;
 
-  const priorityTier: 1 | 2 | 3 = brandNew ? 1 : preCutoffRush ? 2 : 3;
+  const priorityTier: 1 | 2 | 3 = settlementSniper
+    ? 1
+    : brandNew
+      ? 1
+      : preCutoffRush
+        ? 2
+        : 3;
   const totalPotDroppedUsd =
     (Number(market.pots.judgement) - Number(market.potsRemaining.judgement)) / 1e6;
   const earnedPot =
@@ -373,6 +424,7 @@ export function scoreMarketForRanking(
     priorityTier,
     isNewMarket: brandNew,
     isUrgentCutoff: hoursToCutoff <= 6,
+    isSettlementSniper: settlementSniper,
     hoursToCutoff,
     judgementRemainingUsd,
     potDropping,
@@ -442,7 +494,7 @@ export function canUseHourlySlot(args: {
 
   // New markets and urgent cutoffs may dip into the reserve.
   if (isNewOrUrgent) return true;
-  // Unused reserve slots are released at :45 past the hour.
+  // Unused reserve slots are released at :48 past the hour.
   if (utcMinute >= RESERVE_RELEASE_MINUTE_UTC) return true;
   // Otherwise protect the reserve: only spend above it.
   return submitsLeftThisHour > reserveCount;
