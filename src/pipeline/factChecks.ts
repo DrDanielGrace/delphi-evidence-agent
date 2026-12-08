@@ -56,6 +56,7 @@ export interface ConsolidatedCheckResult {
   /** HARD fabrication check — the cited source must actually state the fact. */
   source_supports_fact?: boolean;
   exact_entity_match?: boolean;
+  matches_exact_subject?: boolean;
   exact_event_match?: boolean;
   matches_resolution_criteria?: number;
   adds_new_fact?: boolean;
@@ -844,7 +845,13 @@ export async function failsAlreadyKnown(
       candidate,
       0,
       0,
-      (v, _t, self) => (self ? passesSelfCheck(v) : v.likely_duplicate !== true),
+      (v, _t, self) =>
+        self
+          ? passesSelfCheck(
+              v,
+              !failsExactSubjectDeterministic(market, candidate),
+            )
+          : v.likely_duplicate !== true,
     );
     if (!pass) return true;
   }
@@ -1426,19 +1433,52 @@ function collectKnownNotes(
   return knownNotes;
 }
 
-/** DeepSeek self-check (wrote AND checked the note): every field required
- *  at the hardened 0.85 bar — including the HARD fabrication check. */
-function passesSelfCheck(v: ConsolidatedCheckResult): boolean {
+/**
+ * Subject-match verdict for one consolidated verdict. The HARD fabrication
+ * check stays strictly fail-closed on false OR missing; an explicit LLM
+ * subject rejection ALWAYS fails; an OMITTED subject field falls back to
+ * the deterministic subject check — but only when the note also adds
+ * material value at the criteria bar (a bare pass is never invented).
+ */
+function subjectCheckPassed(
+  v: ConsolidatedCheckResult,
+  critThreshold: number,
+  confThreshold: number,
+  detSubjectPassed: boolean,
+): boolean {
+  if (v.source_supports_fact !== true) return false;
+  if (typeof v.confidence !== "number" || v.confidence < confThreshold) {
+    return false;
+  }
+  const llmSubj =
+    v.exact_entity_match !== undefined
+      ? v.exact_entity_match
+      : v.matches_exact_subject;
+  if (llmSubj === false) return false;
+  if (llmSubj === true) return true;
   return (
-    v.source_supports_fact === true &&
-    v.exact_entity_match === true &&
+    detSubjectPassed &&
+    v.adds_material_value === true &&
+    typeof v.matches_resolution_criteria === "number" &&
+    v.matches_resolution_criteria >= critThreshold
+  );
+}
+
+/** DeepSeek self-check (wrote AND checked the note): every field required
+ *  at the hardened 0.85 bar — including the HARD fabrication check. An
+ *  omitted subject field may fall back to the deterministic subject check
+ *  exactly like the normal path. */
+function passesSelfCheck(
+  v: ConsolidatedCheckResult,
+  detSubjectPassed = false,
+): boolean {
+  return (
+    subjectCheckPassed(v, 0.85, 0.85, detSubjectPassed) &&
     typeof v.matches_resolution_criteria === "number" &&
     v.matches_resolution_criteria >= 0.85 &&
     v.adds_new_fact === true &&
     v.likely_duplicate !== true &&
-    v.adds_material_value === true &&
-    typeof v.confidence === "number" &&
-    v.confidence >= 0.85
+    v.adds_material_value === true
   );
 }
 
@@ -1496,6 +1536,20 @@ function fcKeyU0(
  * exactly one checker call; CheckerUnavailableError is recorded on the
  * memo (not thrown) so every gate still fails closed.
  */
+/** A checker response carrying ZERO usable verdict fields — either an
+ *  empty object or garbage that survived JSON.parse. */
+function isMalformedCheckerResult(
+  v: ConsolidatedCheckResult | null | undefined,
+): boolean {
+  return (
+    !v ||
+    (v.exact_entity_match === undefined &&
+      v.matches_exact_subject === undefined &&
+      v.source_supports_fact === undefined &&
+      v.matches_resolution_criteria === undefined)
+  );
+}
+
 async function getCheckerOutcome(
   deps: FactCheckDeps,
   market: CompetitionMarket,
@@ -1510,31 +1564,64 @@ async function getCheckerOutcome(
   };
   deps.consolidatedCheck = outcome;
   if (!deps.router) return outcome;
+  const prompt = buildConsolidatedCheckPrompt(deps, market, candidate);
+  const callChecker = (
+    label: string,
+    onlyProvider: "deepseek" | "gemini_lite" | undefined,
+  ) =>
+    deps.router!.checkGateJson<ConsolidatedCheckResult>(prompt, {
+      label,
+      mode: deps.mode,
+      onlyProvider,
+    });
   try {
-    const res = await deps.router.checkGateJson<ConsolidatedCheckResult>(
-      buildConsolidatedCheckPrompt(deps, market, candidate),
-      {
-        label: "consolidated_check",
-        mode: deps.mode,
-        onlyProvider: deps.onlyCheckerProvider,
-      },
+    const res = await callChecker(
+      "consolidated_check",
+      deps.onlyCheckerProvider,
     );
     outcome.result = res.data ?? null;
     outcome.provider = res.provider ?? null;
-    // Malformed/empty JSON is NOT a silent 0 — treat as an unavailable
-    // checker so the candidate defers instead of caching a false failure.
-    const v = outcome.result;
-    if (
-      !v ||
-      (v.exact_entity_match === undefined &&
-        v.source_supports_fact === undefined &&
-        v.matches_resolution_criteria === undefined)
-    ) {
-      console.log(
-        `[checker-zero] market=${market.address} provider=${outcome.provider ?? "?"} reason=malformed_or_empty_json`,
-      );
-      outcome.unavailable = true;
-      outcome.result = null;
+    const firstProvider = outcome.provider;
+    if (isMalformedCheckerResult(outcome.result)) {
+      // Malformed/empty JSON is NOT a silent 0 — retry once on the same
+      // provider, then fall back to DeepSeek when gemini_lite produced the
+      // bad payload (a pinned onlyCheckerProvider is never bypassed).
+      try {
+        const r2 = await callChecker(
+          "consolidated_check_retry",
+          deps.onlyCheckerProvider ??
+            (firstProvider === "gemini_lite" ? "gemini_lite" : undefined),
+        );
+        outcome.result = r2.data ?? null;
+        outcome.provider = r2.provider ?? null;
+      } catch (e) {
+        if (!(e instanceof CheckerUnavailableError)) throw e;
+      }
+      if (
+        isMalformedCheckerResult(outcome.result) &&
+        !deps.onlyCheckerProvider &&
+        firstProvider === "gemini_lite"
+      ) {
+        try {
+          const r3 = await callChecker(
+            "consolidated_check_fallback",
+            "deepseek",
+          );
+          outcome.result = r3.data ?? null;
+          outcome.provider = r3.provider ?? null;
+        } catch (e) {
+          if (!(e instanceof CheckerUnavailableError)) throw e;
+        }
+      }
+      if (isMalformedCheckerResult(outcome.result)) {
+        // STILL malformed after retry + fallback — defer the candidate
+        // instead of caching a false failure.
+        console.log(
+          `[checker-zero] market=${market.address} provider=${outcome.provider ?? "?"} reason=malformed_or_empty_json`,
+        );
+        outcome.unavailable = true;
+        outcome.result = null;
+      }
     }
   } catch (e) {
     if (e instanceof CheckerUnavailableError) outcome.unavailable = true;
@@ -1587,7 +1674,7 @@ async function consolidatedGate(
       `[checker-zero] market=${market.address} provider=${provider ?? deps.consolidatedCheck.provider ?? "?"} ` +
         `reason=${reason} scores=${JSON.stringify({
           sf: v.source_supports_fact,
-          subj: v.exact_entity_match,
+          subj: v.exact_entity_match ?? v.matches_exact_subject,
           crit: v.matches_resolution_criteria,
           dup: [v.adds_new_fact, v.likely_duplicate],
           val: v.adds_material_value,
@@ -1875,7 +1962,9 @@ export async function matchesExactSubject(
   // Pre-event bar: entity match + HARD fabrication check + confidence 0.65
   // — 0.55 on an untouched 0-sub open market. exact_event_match was dropped
   // — pre-resolution leading facts count.
-  const subjBar = isUntouchedOpenMarket(deps, market) ? 0.55 : 0.65;
+  const untouched = isUntouchedOpenMarket(deps, market);
+  const subjBar = untouched ? 0.55 : 0.65;
+  const critBar = untouched ? 0.45 : 0.55;
   return consolidatedGate(
     deps,
     "subj",
@@ -1883,13 +1972,12 @@ export async function matchesExactSubject(
     candidate,
     subjBar,
     subjBar,
+    // detSubjectPassed=true — failsExactSubjectDeterministic above already
+    // returned false when the deterministic subject check failed.
     (v, t, self) =>
       self
-        ? passesSelfCheck(v)
-        : v.exact_entity_match === true &&
-          v.source_supports_fact === true &&
-          typeof v.confidence === "number" &&
-          v.confidence >= t,
+        ? passesSelfCheck(v, true)
+        : subjectCheckPassed(v, critBar, t, true),
   );
 }
 
@@ -1932,7 +2020,10 @@ export async function passesMinimumValueGate(
     valBar,
     (v, t, self) =>
       self
-        ? passesSelfCheck(v)
+        ? passesSelfCheck(
+            v,
+            !failsExactSubjectDeterministic(market, candidate),
+          )
         : v.source_supports_fact === true &&
           typeof v.confidence === "number" &&
           v.confidence >= t,
@@ -2026,7 +2117,14 @@ export async function hitsResolutionCriteria(
       provider = o.provider;
       const self = provider === "deepseek" && deps.writerProvider === "deepseek";
       if (self) {
-        score = o.result !== null && passesSelfCheck(o.result) ? 1 : 0;
+        score =
+          o.result !== null &&
+          passesSelfCheck(
+            o.result,
+            !failsExactSubjectDeterministic(market, candidate),
+          )
+            ? 1
+            : 0;
       } else {
         const v = o.result?.matches_resolution_criteria;
         score = typeof v === "number" && Number.isFinite(v) ? v : null;
