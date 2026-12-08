@@ -16,6 +16,7 @@ import {
   parseSemver,
   versionMatchesTarget,
   FULL_VERSION_TOKEN_RE,
+  matchSoftwareRelease,
 } from "../sources/recipes/softwareReleases.js";
 import { createHash } from "node:crypto";
 
@@ -504,7 +505,67 @@ const EVENT_ASSERT_RE =
  * Check 8 — reject claims/notes whose core statement is that nothing
  * changed, no release/tag exists yet, zero blockers, or still pending.
  */
+const GITHUB_MILESTONE_URL_RE =
+  /^https:\/\/(?:github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/(?:milestone\/\d+|milestones\b|issues\b)|api\.github\.com\/repos\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/(?:milestones|issues)\b)/i;
+
+const MILESTONE_COUNTS_RE =
+  /\b\d[\d,]*\s+open(?:\s+(?:issues?|items?))?\s*(?:\/|,|and|;|\|)\s*\d[\d,]*\s+closed\b|\b\d[\d,]*\s+closed(?:\s+(?:issues?|items?))?\s*(?:\/|,|and|;|\|)\s*\d[\d,]*\s+open\b/i;
+
+const MILESTONE_RELEASE_ABSENCE_RE =
+  /\b(?:no\s+(?:qualifying\s+)?(?:release|tag)\b|lists?\s+no\s+v?\d|has\s+not\s+(?:yet\s+)?been\s+(?:released|tagged|published)|no\s+release\s+tagged)\b/i;
+
+/**
+ * Pre-release milestone progress is REAL directional evidence on a
+ * software-release market — "3 open / 1,469 closed, 0 release-blockers" on
+ * github.com/kubernetes/kubernetes/milestone/71 shifts the YES odds.
+ * Requires a genuine milestone/issues URL, concrete open+closed counts,
+ * no scraped chrome, no pure release-absence claim — and, with a market,
+ * the repo must be one the market references and the blob must name the
+ * target major.minor (an unrelated-version milestone never escapes).
+ */
+export function isGitHubMilestoneProgress(
+  candidate: FactCheckCandidate,
+  market?: CompetitionMarket,
+): boolean {
+  const m = GITHUB_MILESTONE_URL_RE.exec(candidate.sourceUrl ?? "");
+  if (!m) return false;
+  const blob = `${candidate.claim ?? ""} ${candidate.note ?? ""}`;
+  if (!MILESTONE_COUNTS_RE.test(blob)) return false;
+  if (CHROME_QUOTE_RE.test(blob)) return false;
+  if (MILESTONE_RELEASE_ABSENCE_RE.test(blob)) return false;
+  if (market) {
+    const owner = (m[1] ?? m[3] ?? "").toLowerCase();
+    const repo = (m[2] ?? m[4] ?? "").toLowerCase();
+    const text = `${market.question}\n${market.resolutionCriteria ?? ""}\n${(market.dataSources ?? []).join("\n")}`;
+    const refd = new Set<string>();
+    for (const r of text.matchAll(
+      /github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)/gi,
+    )) {
+      refd.add(`${r[1].toLowerCase()}/${r[2].toLowerCase()}`);
+    }
+    const sr = matchSoftwareRelease(market);
+    if (sr) refd.add(`${sr.owner.toLowerCase()}/${sr.repo.toLowerCase()}`);
+    if (!refd.has(`${owner}/${repo}`)) return false;
+    // Target-version guard — the note must name the market's major.minor.
+    const verSrc = sr?.version ?? "";
+    const ver =
+      /v?(\d+\.\d+)(?:\.\d+)?/.exec(verSrc)?.[1] ??
+      /v?(\d+\.\d+)\.\d+/.exec(text)?.[1];
+    if (
+      ver &&
+      // "v1.38.0"/"go1.27.5" count; digit-glued "11.38"/"1.380" do not.
+      !new RegExp(
+        `(?<![\\d.])${ver.replace(/\./g, "\\.")}(?:\\.\\d+)?\\b`,
+      ).test(blob)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function failsNonEventCheck(candidate: FactCheckCandidate): boolean {
+  if (isGitHubMilestoneProgress(candidate)) return false;
   if (failsReleaseCalendarOnlyCheck(candidate)) return true;
   const blob = `${candidate.claim ?? ""} ${candidate.note ?? ""}`;
   if (!NON_EVENT_RE.test(blob)) return false;
@@ -960,6 +1021,8 @@ export function failsAbsenceAsProofCheck(
   const deadlineMs =
     Date.parse(market.closesAt) || Date.parse(market.evidenceCutoffAt);
   if (!Number.isFinite(deadlineMs) || nowMs >= deadlineMs) return false;
+  // Real milestone open/closed counts are progress evidence, not absence.
+  if (isGitHubMilestoneProgress(candidate, market)) return false;
   let blob = `${candidate.claim ?? ""} ${candidate.note ?? ""}`;
   if (TAG_PUSHED_POSITIVE_RE.test(blob)) {
     blob = blob.replace(GH_RELEASE_NOT_YET_RE, "");
@@ -1192,6 +1255,9 @@ export function failsReleaseMarketCheck(
   candidate: FactCheckCandidate,
 ): boolean {
   if (!isReleaseMarket(market)) return false;
+  // Real milestone open/closed counts on the market's own repo are
+  // directional progress, not release absence.
+  if (isGitHubMilestoneProgress(candidate, market)) return false;
   let blob = `${candidate.claim ?? ""} ${candidate.note ?? ""}`;
   const q = `${market.question} ${market.resolutionCriteria ?? ""}`;
   const targetTok = new RegExp(VERSION_TOKEN_RE.source, "i").exec(q)?.[0];

@@ -963,7 +963,7 @@ export async function gatherPrimaryContent(
   // cutoffs, pot-shocks, and top-20 markets in fast-news categories; the
   // hour-recency window fires on shocks/cutoffs, day window elsewhere.
   const wantsBreakingNews =
-    !!deps.cfg.serperApiKey &&
+    (Boolean(deps.cfg.serperApiKey) || Boolean(deps.cfg.tavilyApiKey)) &&
     (opts.newMarketBlitz === true ||
       opts.isNewMarket === true ||
       opts.isUrgentCutoff === true ||
@@ -1122,7 +1122,8 @@ export async function gatherPrimaryContent(
               mode: opts.mode,
               allowPaidSearch:
                 opts.allowPaidSearch === true ||
-                Boolean(deps.cfg.serperApiKey),
+                Boolean(deps.cfg.serperApiKey) ||
+                Boolean(deps.cfg.tavilyApiKey),
               forceSinceListedAt: true,
             })),
           );

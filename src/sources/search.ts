@@ -104,7 +104,7 @@ export function isBannedSourceDomain(url: string | null | undefined): boolean {
  */
 export function isAllowedEvidenceDomain(
   url: string | null | undefined,
-  _market?: MarketRef,
+  market?: MarketRef,
 ): boolean {
   if (!url) return false;
   let p: URL;
@@ -115,7 +115,13 @@ export function isAllowedEvidenceDomain(
   }
   if (p.protocol !== "http:" && p.protocol !== "https:") return false;
   if (p.pathname.replace(/\/+$/, "").length === 0) return false; // homepage
-  return !isBannedSourceHost(p.hostname.replace(/^www\./, "").toLowerCase());
+  const host = p.hostname.replace(/^www\./, "").toLowerCase();
+  // A market's own resolution host overrides the generic junk ban — a
+  // Wikipedia-siteinfo market cites en.wikipedia.org itself.
+  for (const h of marketResolutionHosts(market)) {
+    if (host === h || host.endsWith(`.${h}`)) return true;
+  }
+  return !isBannedSourceHost(host);
 }
 
 const GITHUB_HOSTS = new Set([
@@ -128,6 +134,42 @@ type MarketRef = Pick<
   CompetitionMarket,
   "question" | "resolutionCriteria" | "dataSources"
 >;
+
+/** Real-TLD suffix filter for bare domain mentions — version strings like
+ *  "v1.38.0" / "go1.27.5" never match (numeric or unlisted tail segment). */
+const RESOLUTION_HOST_TLD_RE =
+  /^(?:org|gov|edu|com|net|io|int|eu|uk|de|fr|es|ca|jp|kr|cn|br|ee|au|ch|il|vn|pl|mx|info|fyi|dev|app|ai)$/i;
+
+/**
+ * Hosts the market itself names as resolution ground truth — every
+ * http(s) hostname plus explicit bare-domain mentions inside
+ * `dataSources` and `resolutionCriteria`. A market's own resolution host
+ * is ALWAYS an allowed evidence domain, even when it sits on the generic
+ * junk ban (en.wikipedia.org on a Wikipedia siteinfo market).
+ */
+export function marketResolutionHosts(market?: MarketRef): Set<string> {
+  const out = new Set<string>();
+  if (!market) return out;
+  const text = `${market.resolutionCriteria ?? ""}\n${(market.dataSources ?? []).join("\n")}`;
+  for (const m of text.matchAll(/https?:\/\/[^\s"'<>)\]]+/gi)) {
+    try {
+      const h = new URL(m[0]).hostname
+        .replace(/^www\./, "")
+        .toLowerCase();
+      if (h) out.add(h);
+    } catch {
+      /* unparseable URL fragment */
+    }
+  }
+  for (const m of text.matchAll(
+    /\b((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})\b/gi,
+  )) {
+    const host = m[1].replace(/^www\./, "").toLowerCase();
+    const tld = host.split(".").pop() ?? "";
+    if (RESOLUTION_HOST_TLD_RE.test(tld)) out.add(host);
+  }
+  return out;
+}
 
 function githubOwnerRepo(url: string, host: string): { owner: string; repo?: string } | null {
   try {
@@ -441,15 +483,11 @@ export async function searchBreakingNews(
     tbs?: "qdr:h" | "qdr:d";
     mode?: QuotaMode;
     fetchFn?: typeof fetch;
+    /** Tavily failover freshness window (clamped to 1..3 days). */
+    tavilyDays?: number;
   } = {},
 ): Promise<SearchResult[]> {
-  if (!cfg.serperApiKey) return [];
-  const cached = db.getSearchCache(
-    query,
-    "serper_news",
-    SERPER_NEWS_CACHE_TTL_MS,
-  );
-  if (cached) return cached as SearchResult[];
+  if (!cfg.serperApiKey && !cfg.tavilyApiKey) return [];
   // /news doesn't understand the site: operator — validate, then de-scope.
   let q = validateSearchQuery(query);
   if (q === null) {
@@ -458,29 +496,72 @@ export async function searchBreakingNews(
     );
   }
   if (q === null) return [];
-  const res = db.tryReserveQuota("serper", {
-    mode: opts.mode,
-    meta: `news:${q.slice(0, 100)}`,
-  });
-  if (!res.allowed) return [];
+  const cleanUrls = (rs: SearchResult[]): SearchResult[] =>
+    rs
+      .map((r) => {
+        const clean = cleanResultUrl(r.url);
+        return clean ? { ...r, url: clean } : null;
+      })
+      .filter((r): r is SearchResult => r !== null);
   let results: SearchResult[] = [];
-  try {
-    results = await serperNewsSearch(q, cfg.serperApiKey, {
-      hl: opts.hl,
-      gl: opts.gl,
-      tbs: opts.tbs ?? "qdr:d",
-      fetchFn: opts.fetchFn,
+  if (cfg.serperApiKey) {
+    const cached = db.getSearchCache(
+      query,
+      "serper_news",
+      SERPER_NEWS_CACHE_TTL_MS,
+    );
+    if (cached) return cached as SearchResult[];
+    const res = db.tryReserveQuota("serper", {
+      mode: opts.mode,
+      meta: `news:${q.slice(0, 100)}`,
     });
-  } catch {
-    results = [];
+    if (res.allowed) {
+      try {
+        results = await serperNewsSearch(q, cfg.serperApiKey, {
+          hl: opts.hl,
+          gl: opts.gl,
+          tbs: opts.tbs ?? "qdr:d",
+          fetchFn: opts.fetchFn,
+        });
+      } catch {
+        results = [];
+      }
+      results = cleanUrls(results);
+      if (results.length > 0) {
+        db.putSearchCache(query, "serper_news", results);
+        return results;
+      }
+    }
   }
-  results = results
-    .map((r) => {
-      const clean = cleanResultUrl(r.url);
-      return clean ? { ...r, url: clean } : null;
-    })
-    .filter((r): r is SearchResult => r !== null);
-  if (results.length > 0) db.putSearchCache(query, "serper_news", results);
+  // Auto-failover: Serper unconfigured, quota-exhausted, errored, or empty
+  // -> Tavily topic:"news" (STILL search_depth:"basic", never advanced).
+  if (cfg.tavilyApiKey) {
+    const tcached = db.getSearchCache(
+      query,
+      "tavily_news",
+      SERPER_NEWS_CACHE_TTL_MS,
+    );
+    if (tcached) return tcached as SearchResult[];
+    const res = db.tryReserveQuota("tavily", {
+      mode: opts.mode,
+      meta: `news:${q.slice(0, 100)}`,
+    });
+    if (!res.allowed) return [];
+    try {
+      results = await tavilySearch(q, cfg.tavilyApiKey, {
+        topic: "news",
+        days: Math.min(
+          3,
+          Math.max(1, opts.tavilyDays ?? (opts.tbs === "qdr:h" ? 1 : 2)),
+        ),
+        fetchFn: opts.fetchFn,
+      });
+    } catch {
+      results = [];
+    }
+    results = cleanUrls(results);
+    if (results.length > 0) db.putSearchCache(query, "tavily_news", results);
+  }
   return results;
 }
 
@@ -491,9 +572,13 @@ export async function searchBreakingNews(
 async function tavilySearch(
   query: string,
   apiKey: string,
-  opts: { days?: number } = {},
+  opts: {
+    days?: number;
+    topic?: "general" | "news";
+    fetchFn?: typeof fetch;
+  } = {},
 ): Promise<SearchResult[]> {
-  const res = await fetch("https://api.tavily.com/search", {
+  const res = await (opts.fetchFn ?? fetch)("https://api.tavily.com/search", {
     method: "POST",
     headers: { "Content-Type": "application/json", "User-Agent": UA },
     body: JSON.stringify({
@@ -502,6 +587,7 @@ async function tavilySearch(
       max_results: 5,
       search_depth: "basic",
       days: opts.days ?? 1,
+      ...(opts.topic === "news" ? { topic: "news" } : {}),
     }),
     signal: AbortSignal.timeout(20_000),
   });
@@ -996,6 +1082,8 @@ export async function searchWeb(
   // explicitly allows paid search (top-20 EV / <=6h cutoff / sniper) AND the
   // free providers returned nothing — a SearXNG outage no longer unlocks
   // paid credits on background sweeps.
+  // Serper quota exhausted -> Tavily topic:"news" auto-failover below.
+  let serperExhausted = false;
   if (results.length === 0 && cfg.serperApiKey && allowPaidSearch) {
     const res = db.tryReserveQuota("serper", {
       mode,
@@ -1036,10 +1124,14 @@ export async function searchWeb(
           }
         }
       }
+    } else {
+      serperExhausted = true;
     }
   }
 
   // 3. Tavily basic — ONLY if Serper also failed (never advanced/extract).
+  //    A Serper-quota-exhausted pass auto-switches to topic:"news" with a
+  //    1..3-day window so breaking coverage survives a Serper outage.
   if (results.length === 0 && cfg.tavilyApiKey && allowPaidSearch) {
     const res = db.tryReserveQuota("tavily", {
       mode,
@@ -1047,9 +1139,19 @@ export async function searchWeb(
     });
     if (res.allowed) {
       try {
-        results = await tavilySearch(query, cfg.tavilyApiKey, {
-          days: opts.forceSinceListedAt ? fallback.days : 1,
-        });
+        results = await tavilySearch(
+          query,
+          cfg.tavilyApiKey,
+          serperExhausted
+            ? {
+                topic: "news",
+                days: Math.min(
+                  3,
+                  Math.max(1, opts.forceSinceListedAt ? fallback.days : 1),
+                ),
+              }
+            : { days: opts.forceSinceListedAt ? fallback.days : 1 },
+        );
       } catch {
         results = [];
       }
@@ -1064,9 +1166,16 @@ export async function searchWeb(
         });
         if (res2.allowed) {
           try {
-            results = await tavilySearch(query, cfg.tavilyApiKey, {
-              days: fallback.days,
-            });
+            results = await tavilySearch(
+              query,
+              cfg.tavilyApiKey,
+              serperExhausted
+                ? {
+                    topic: "news",
+                    days: Math.min(3, Math.max(2, fallback.days)),
+                  }
+                : { days: fallback.days },
+            );
           } catch {
             results = [];
           }
