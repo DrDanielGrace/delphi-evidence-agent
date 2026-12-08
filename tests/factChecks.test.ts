@@ -110,12 +110,12 @@ describe("the 6 factual checks", () => {
       question: "Will the German Bundestag pass the Pflege neuordnungsgesetz (PNOG, BT-Drs. 21/886) by Dec 11, 2026?",
     });
     const res = await runFactChecks({ db, ...passDeps() }, m, {
-      claim: "Bundestag docket 21/886 lists third reading for Dec 9.",
+      claim: "Bundestag health committee voted 22 for 14 to recommend PNOG passage on Dec 8.",
       dateUtc: freshDate(),
       direction: "yes",
       sourceUrl: "https://www.bundestag.de/dokumente/21/886",
       sourceType: "swiss_parlament",
-      note: "The official Bundestag docket BT-Drs. 21/886 lists the third reading scheduled for Dec 9, 2026 at 14:00 UTC.",
+      note: "The official Bundestag docket BT-Drs. 21/886 records the health committee voting 22 for 14 on Dec 8, 2026 to recommend passage; the third reading follows on Dec 9, 2026 at 14:00 UTC.",
     });
     expect(res.pass).toBe(true);
     expect(res.failed).toEqual([]);
@@ -201,7 +201,7 @@ describe("the 6 factual checks", () => {
     // A fresh dated event on the market's own listed portal URL is NOT
     // already known just because the root URL sits in dataSources.
     const fresh = await runFactChecks({ db, ...passDeps() }, m, {
-      claim: "Bundestag docket 21/886 lists third reading for Dec 9.",
+      claim: "Bundestag health committee voted 22 for 14 to recommend PNOG passage on Dec 8.",
       dateUtc: freshDate(),
       direction: "yes",
       sourceUrl: "https://www.bundestag.de/dokumente/21/886",
@@ -230,12 +230,12 @@ describe("the 6 factual checks", () => {
         db,
         matchCriteria: async () => 0.9,
         mainstreamHeadlines: async () => [
-          "Bundestag docket 21/886 lists third reading for Dec 9",
+          "Bundestag health committee voted 22 for 14 to recommend PNOG passage",
         ],
       },
       m,
       {
-        claim: "Bundestag docket 21/886 lists third reading for Dec 9",
+        claim: "Bundestag health committee voted 22 for 14 to recommend PNOG passage",
         dateUtc: freshDate(),
         direction: "yes",
         sourceUrl: "https://www.bundestag.de/x",
@@ -249,11 +249,11 @@ describe("the 6 factual checks", () => {
     db.recordSubmission({
       marketAddress: m2.address,
       direction: "yes",
-      note: "The official Bundestag docket lists the third reading on Dec 9, 2026 — clear pass.",
+      note: "The official Bundestag docket records the health committee's 22-for-14 recommendation on Dec 8, 2026 — clear pass.",
       status: "submitted",
     });
     const dup = await runFactChecks({ db, ...passDeps() }, m2, {
-      claim: "The official Bundestag docket lists the third reading on Dec 9, 2026 — clear pass.",
+      claim: "The official Bundestag docket records the health committee's 22-for-14 recommendation on Dec 8, 2026 — clear pass.",
       dateUtc: freshDate(),
       direction: "yes",
       sourceUrl: "https://www.bundestag.de/other",

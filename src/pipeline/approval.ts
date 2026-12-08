@@ -247,6 +247,10 @@ async function submitApproved(
       approval.marketAddress,
       null,
       approval.links[0],
+      {
+        market: deps.db.getMarket(approval.marketAddress) ?? undefined,
+        note: approval.note,
+      },
     )
   ) {
     await deps.telegram

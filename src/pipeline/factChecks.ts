@@ -6,6 +6,7 @@ import {
   isAllowedEvidenceDomain,
   isOfficialPrimaryDomain,
 } from "../sources/search.js";
+import { extractTargetInstants } from "../sources/apiHelpers.js";
 import {
   failsNoteIntegrityCheck,
   isNearDuplicateText,
@@ -42,6 +43,7 @@ export type FactCheckName =
   | "notNonEvent"
   | "noteIntegrity"
   | "sameMarketCooldown"
+  | "directionalSignal"
   | "sourceSupportsFact"
   | "checkerUnavailable";
 
@@ -513,7 +515,7 @@ const CALENDAR_ONLY_RE =
 /** Real outcome-value indicators — an actual reported figure or a completed
  *  publication/tag/ruling/passage/postponement rescues the note. */
 const OUTCOME_VALUE_RE =
-  /\b\d[\d,]*(?:\.\d+)?\s*(?:%(?!\d)|percent|mw|gwh|votes?|seats?|points?|basis\s+points?|usd|eur|\$|million|billion|trillion)|\b(?:was|has\s+been|is)\s+(?:released|published|tagged|rul(?:ed|ing)|passed|adopted|approved|postponed|cancelled|canceled|revised|rejected|defeated|withdrawn)\b|\b(?:released|published|tagged|ruling|passed|postponed|cancelled|revised|rejected|defeated|withdrawn)\b[^\n]{0,60}\bv?\d+\.\d+|\b(?:docket|agenda|order\s+paper|plenary\s+schedule|committee)\b[^\n]{0,60}\b(?:lists?|sets?|shows?|scheduled)\b/i;
+  /\b\d[\d,]*(?:\.\d+)?\s*(?:%(?!\d)|percent|mw|gwh|votes?|seats?|points?|basis\s+points?|usd|eur|\$|million|billion|trillion)|\b(?:was|has\s+been|is)\s+(?:released|published|tagged|rul(?:ed|ing)|passed|adopted|approved|postponed|cancelled|canceled|revised|rejected|defeated|withdrawn)\b|\b(?:released|published|tagged|ruling|passed|postponed|cancelled|revised|rejected|defeated|withdrawn)\b[^\n]{0,60}\bv?\d+\.\d+/i;
 
 /**
  * Release-calendar-only gate — notes whose ONLY substance is a scheduled
@@ -526,6 +528,115 @@ export function failsReleaseCalendarOnlyCheck(
   const blob = `${candidate.claim ?? ""} ${candidate.note ?? ""}`;
   if (!CALENDAR_ONLY_RE.test(blob)) return false;
   return !OUTCOME_VALUE_RE.test(blob);
+}
+
+// ---------------------------------------------------------------------------
+// DIRECTIONAL SIGNAL GATE — deterministic pre-checker veto. A note whose ONLY
+// substance is scheduling/agenda, playoff qualification or tournament format,
+// a raw weather reading >18h before target settlement, or an inconclusive
+// disclaimer carries ZERO directional alpha — blocked before any checker call.
+// ---------------------------------------------------------------------------
+
+const DIR_INCONCLUSIVE_RES = [
+  /\bno\s+[^.!?\n]{1,60}\bis\s+quoted\b/i,
+  /\babsence\s+of\s+a\s+(?:tally|vote|score|result|record|order|confirmation)\b/i,
+  /\bdoes\s+not\s+(?:evidence|prove|settle|determine|confirm|establish|exclude)\b/i,
+  /\bneither\s+(?:satisfies|settles|proves|confirms)\s+nor\b/i,
+  /\bsupports?\s+scheduling\s+only\b/i,
+  /\bleaving\s+the\s+(?:winner|outcome|result)\s+undetermined\b/i,
+  /\bcount\s+leg\s*=\s*unknown\b/i,
+  /\bno\s+(?:map|series)\s+score\b/i,
+  /\brecords\s+no\s+ja-?stimmen\b/i,
+];
+
+const DIR_SCHEDULE_RE =
+  /\bscheduled\s+for\b|\bagenda\s+lists?\b|\bplanned\s+dates?\b|\bnext\s+on\s+(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\b|\bon\s+the\s+agenda\b|\btagesordnung\b|\bslated\s+for\b|\bdue\s+to\s+take\s+place\b|\bsession\s+is\s+scheduled\b/i;
+
+const DIR_RESCUE_RE =
+  /\bcommittee\s+(?:voted|approved|rejected|recommended|backed|opposed)\b|\bofficer\s+recommend|\bwhip\s+count\b|\bcoalition\s+(?:short|lacks|holds|reached|has\s+not\s+reached)\b|\bceiling\s+is\s*\d+\b|\b(?:seat|vote)s?\s+short\b|\bshort\s+of\s+(?:a\s+)?majority\b|\bpay\s+offer\b|\brejected\s+the\s+offer\b|\baccepted\s+the\s+offer\b|\bballot\s+result\b|\bstrike\s+(?:called\s+off|suspended|cancelled|canceled)\b|\bpassed\b|\badopted\b|\bdefeated\b|\bvoted\s+down\b|\bpostponed\b|\bcancelled\b|\bcanceled\b|\bwithdrawn\b|\bbeschlossen\b|\d+\s*(?:for|in\s+favor|ja|ayes?)\s*(?:to|vs\.?|against|-)\s*\d+/i;
+
+const DIR_QUAL_FORMAT_RE =
+  /\bsecured\b[^\n]{0,80}\bplayoff\s+places?\b|\bqualified\s+for\s+(?:the\s+)?(?:playoffs?|quarter-?finals?|semi-?finals?|knockout)\b|\bplayoffs?\s+preview\b|\beight-team\s+playoff\s+field\b|\bin\s+the\s+playoff\s+field\b|\bbracket\s+prerequisite\b|\bsingle-elimination\b|\bdouble-elimination\b|\bno\s+lower\s+bracket\b|\bquarter-?final\s+loss\s+(?:ends|eliminates)\b|\btournament\s+format\b/i;
+
+const DIR_MATCH_DRIVER_RE =
+  /\b\d+\s*-\s*\d+\b|\bwon\s+map\b|\bleads?\s+\d+\s*-\s*\d+\b|\bstand-?in\b|\binjur(?:y|ed)\b|\bbench(?:ed|ing)\b|\billness\b|\bsidelined\b|\bhead-to-head\b|\bmap[-\s]pool\b|\bforfeit\b|\bdisqualif|\broster\b/i;
+
+const DIR_WEATHER_RE =
+  /\bMETAR\b|\braw\s+observation\b|\breports?\s+temperature\b|\bobserved\s+temperature\b|\bprior-day\s+reading\b/i;
+
+const DIR_FORECAST_RE =
+  /\bforecast\b|\bday-?ahead\b|\bexpected\s+(?:peak|demand|temperature)\b|\bpredicted\b/i;
+
+const DIR_ISO_TS_RE = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?Z?/;
+
+/**
+ * Returns the deterministic reason a candidate fails the directional-signal
+ * gate, or null when it carries genuine directional alpha.
+ */
+export function directionalSignalFailureReason(
+  market: CompetitionMarket,
+  candidate: FactCheckCandidate,
+  nowMs = Date.now(),
+): string | null {
+  const blob = `${candidate.note ?? ""}\n${candidate.claim ?? ""}`;
+  if (DIR_INCONCLUSIVE_RES.some((re) => re.test(blob))) {
+    return "inconclusive_admission";
+  }
+  if (DIR_SCHEDULE_RE.test(blob) && !DIR_RESCUE_RE.test(blob)) {
+    return "schedule_or_agenda_only";
+  }
+  if (DIR_QUAL_FORMAT_RE.test(blob) && !DIR_MATCH_DRIVER_RE.test(blob)) {
+    return "qualification_or_format_only";
+  }
+  // Raw weather/METAR observation taken >18h before the target settlement —
+  // stale input data, not a directional reading of the target window. An
+  // explicit target-date forecast (Elexon day-ahead, NWS forecast for the
+  // settlement timestamp) is never blocked here.
+  const isWeather =
+    DIR_WEATHER_RE.test(blob) ||
+    /aviationweather\.gov/i.test(candidate.sourceUrl ?? "") ||
+    /\bmetar\b/i.test(candidate.sourceType ?? "");
+  if (isWeather && !DIR_FORECAST_RE.test(blob)) {
+    const early = /~?\s*(\d{2,3})\s*hours?\s+before\s+(?:the\s+)?target/i.exec(
+      blob,
+    );
+    if (early && Number(early[1]) > 18) {
+      return "weather_reading_too_early";
+    }
+    const instants = extractTargetInstants(market);
+    const listedMs = Date.parse(market.listedAt);
+    const afterListed = instants
+      .map((d) => d.getTime())
+      .filter((t) => Number.isFinite(t) && t > listedMs);
+    const targetMs = afterListed.length
+      ? Math.min(...afterListed)
+      : instants[0]?.getTime();
+    const obsRaw =
+      candidate.updatedAtUtc ||
+      candidate.dateUtc ||
+      (() => {
+        const m = DIR_ISO_TS_RE.exec(blob);
+        return m ? (m[0].endsWith("Z") ? m[0] : `${m[0]}Z`) : "";
+      })();
+    const obsMs = Date.parse(obsRaw);
+    void nowMs;
+    if (
+      Number.isFinite(targetMs) &&
+      Number.isFinite(obsMs) &&
+      targetMs - obsMs > 18 * 3600e3
+    ) {
+      return "weather_reading_too_early";
+    }
+  }
+  return null;
+}
+
+export function failsDirectionalSignalCheck(
+  market: CompetitionMarket,
+  candidate: FactCheckCandidate,
+  nowMs = Date.now(),
+): boolean {
+  return directionalSignalFailureReason(market, candidate, nowMs) !== null;
 }
 
 /**
@@ -1404,6 +1515,8 @@ function buildConsolidatedCheckPrompt(
       : "KNOWN NOTES ON THIS MARKET: (none)",
     `IMPORTANT FOR OPEN MARKETS BEFORE RESOLUTION: Most Delphi markets close evidence BEFORE the final event occurs. A fresh, dated official update, quantitative measurement, monitoring notice (e.g. USGS tiltmeter reading, central bank data, official TSO demand), committee referral/vote, mid-match official score (e.g. Game 10 of 14), or NEW procedural step (bill status "Beschlossen", filing, new reading) from the exact named authority about the exact named subject IS a valid, high-value leading fact (matches_resolution_criteria >= 0.55, adds_new_fact=true, likely_duplicate=false, adds_material_value=true) even before the final resolution event occurs. NEVER score low just because the final resolution event has not occurred yet.`,
     `A NEW procedural step (committee vote, plenary referral, new reading, new dated measurement/status update) is NOT a duplicate of earlier background context (adds_new_fact=true, likely_duplicate=false).`,
+    `DIRECTIONAL SIGNAL TEST (HARD): if the note ONLY states a schedule/agenda/planned date, a playoff qualification or tournament format/bracket structure, a raw weather or grid reading taken more than 18h before the target settlement timestamp, or an inconclusive disclaimer (absence of tally, does not evidence/exclude, undetermined winner), then matches_resolution_criteria <= 0.2, adds_material_value = false, confidence <= 0.3.`,
+    `Conversely, verified pre-event directional evidence — whip counts, committee vote tallies/recommendations, union pay-offer rejections/acceptances/ballot results, council officer recommendations, roster/stand-in/injury or head-to-head form, upstream grain/CPI/customs estimates, and target-date official forecasts — IS valid high-value evidence (matches_resolution_criteria >= 0.65, adds_material_value = true, confidence >= 0.65).`,
     `Evaluate ALL checks below in ONE JSON response.`,
     `1) source_supports_fact (HARD YES/NO — MUST BE true): Verify the SUBMITTED NOTE ONLY against the SOURCE EXCERPT (the exact fetched body text of the attached URL). Does that excerpt actually state this specific dated fact, figure, or quote without fabrication, hallucination, or distortion? Answer false if the excerpt does not contain it, is fabricated, misquoted, unsupported, or is an error/block page.`,
     `2) exact_entity_match (boolean — MUST BE true): Is this about the right entity/country/bill/match/project named in the market (NOT a completely unrelated bill, scrutin, or version)?`,
@@ -1787,6 +1900,12 @@ export async function runFactChecks(
   }
   if (failsNonEventCheck(candidate)) {
     failed.push("notNonEvent");
+  }
+  // Directional-signal gate — schedule-only, qualification/format-only,
+  // >18h-early raw weather readings and inconclusive admissions never
+  // reach the checker.
+  if (failsDirectionalSignalCheck(market, candidate, nowMs)) {
+    failed.push("directionalSignal");
   }
   // No absence-as-proof before the market deadline.
   if (failsAbsenceAsProofCheck(market, candidate, nowMs)) {

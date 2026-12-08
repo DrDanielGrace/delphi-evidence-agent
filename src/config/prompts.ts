@@ -83,7 +83,9 @@ export function buildQueryPlanPrompt(
     `- NO invented site: domains. Only a plain keyword query, or site: on a domain explicitly listed in the market's data sources.\n` +
     `- localQuery: native-language keywords aimed at the government portal / stats office / parliament / regulator that publishes in its own language (if the jurisdiction is English-speaking, reuse English).\n` +
     `- englishQuery: the same entity in clean English keywords.\n` +
-    `- upstreamQuery: a leading indicator or upstream agency that moves BEFORE the headline release (grain exchanges, central-bank surveys, customs prelims, committee schedules).\n` +
+    `- upstreamQuery: a leading indicator or upstream agency that moves BEFORE the headline release (grain exchanges, central-bank surveys, customs prelims, whip counts, committee votes, union ballots).\n` +
+    `- EVERY query must hunt a DIRECTIONAL outcome driver — a fact that shifts the YES vs NO probability: committee votes, party/whip positions, union pay-offer talks or ballots, council officer recommendations, roster/stand-in/injury/head-to-head form, upstream grain/CPI/customs estimates.\n` +
+    `- FORBIDDEN query angles: event schedules, previews, brackets, start times, or "where to watch" — never plan a query whose only answer is WHEN or HOW an event happens.\n` +
     `- keyEntity: the precise thing being measured (team, gauge, bill, release, statistic).\n` +
     `Good examples: "Argentina trigo 2026/27 Bolsa de Cereales", "Bundestag 21/8869 Pflegeneuordnungsgesetz", "Rosario Grain Exchange Argentina wheat 2026", "Banxico encuesta INPC noviembre 2026".\n\n`;
   const tail =
@@ -114,6 +116,7 @@ export function buildExtractAndNoveltyPrompt(
     `{"candidates":[{"claim":"...","dateUtc":"YYYY-MM-DD or ISO8601","direction":"yes|no","sourceUrl":"...","sourceTitle":"...","publisher":"...","originalQuote":"...","englishQuote":"...","isLocalLanguage":false,"appearsInDataSources":false,"appearsInMainstreamNews":false,"passesPreFilter":true,"preFilterReason":"...","mathSummary":"..."}]}\n\n` +
     `Rules:\n` +
     `- Hard novelty pre-check: set passesPreFilter to false if the fact appears in the data-source snippets OR the mainstream headlines OR our existing own submissions, OR if it is an opinion/prediction/betting odds/a confirmation that nothing changed.\n` +
+    `- DIRECTIONAL SIGNAL TEST (HARD REJECT, passesPreFilter=false): reject ANY fact that only states (a) an event/vote/match/strike is scheduled, planned, or on the agenda, (b) teams/participants qualified or a tournament format/bracket structure, (c) a raw weather or grid observation taken more than 18h before the target settlement timestamp, or (d) an inconclusive disclaimer (e.g. "absence of a tally", "does not evidence", "leaving the winner undetermined"). A passing fact MUST be a concrete directional driver that shifts the YES vs NO probability — vote tally, whip count, officer recommendation, pay-offer rejection/acceptance, roster/stand-in/injury, head-to-head form, or a target-date official forecast/reading.\n` +
     (qualifyMode
       ? `- QUALIFICATION MODE: external novelty is RELAXED — a fact already visible in the data-source snippets or mainstream headlines may still pass the pre-filter. BUT every extracted fact MUST still be a dated official/primary fact: never a repeat of our own existing submissions, never a projection/forecast restatement, never a non-event/status report, never an opinion.\n`
       : "") +
@@ -166,6 +169,7 @@ export function buildNoteWriterPrompt(
     `3. Relevance to resolution criteria: tie the fact directly to the named clause in the resolution criteria.\n` +
     `4. Working / probability math: show explicitly HOW this dated fact shifts the outcome probability vs the market criteria — crisp threshold math (e.g. "needs X more votes of Y remaining", "peak must exceed Z MW; latest observed reading W MW at HH:MM UTC"), exact inputs, formula, and result. If numerical or a CSV is attached, give exact inputs and result.\n\n` +
     `Strict prohibitions:\n` +
+    `- DIRECTIONAL SIGNAL REQUIRED: the note MUST assert a directional driver that shifts the YES vs NO probability. NEVER write a schedule-only, qualification-only, or format-only note, a raw weather/grid reading taken more than 18h before the target settlement, or an inconclusive disclaimer ("does not evidence", "does not exclude", "absence of a tally", "supports scheduling only").\n` +
     `- NEVER address the judge.\n` +
     `- NEVER ask for a verdict or a probability shift.\n` +
     `- NEVER include opinions, speculation, or prediction-market/bookmaker odds.\n` +

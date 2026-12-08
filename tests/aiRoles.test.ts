@@ -225,12 +225,12 @@ describe("checkGateJson checking chain", () => {
       },
       m,
       {
-        claim: "Bundestag docket 21/886 lists third reading for Dec 9.",
+        claim: "Bundestag health committee voted 22 for 14 to recommend PNOG passage on Dec 8.",
         dateUtc: new Date(Date.now() - 3600e3).toISOString(),
         direction: "yes",
         sourceUrl: "https://www.bundestag.de/dokumente/21/886",
         sourceType: "swiss_parlament",
-        note: "The official Bundestag docket BT-Drs. 21/886 lists the third reading scheduled for Dec 9, 2026 at 14:00 UTC.",
+        note: "The official Bundestag docket BT-Drs. 21/886 records the health committee voting 22 for 14 on Dec 8, 2026 to recommend passage; the third reading follows on Dec 9, 2026 at 14:00 UTC.",
       },
     );
     expect(res.pass).toBe(true);
@@ -251,12 +251,12 @@ describe("deepseek self-check (0.85+)", () => {
         "Will the German Bundestag pass the Pflege neuordnungsgesetz (PNOG, BT-Drs. 21/886) by Dec 11, 2026?",
     });
   const candidate = () => ({
-    claim: "Bundestag docket 21/886 lists third reading for Dec 9.",
+    claim: "Bundestag health committee voted 22 for 14 to recommend PNOG passage on Dec 8.",
     dateUtc: new Date(Date.now() - 3600e3).toISOString(),
     direction: "yes" as const,
     sourceUrl: "https://www.bundestag.de/dokumente/21/886",
     sourceType: "swiss_parlament",
-    note: "The official Bundestag docket BT-Drs. 21/886 lists the third reading scheduled for Dec 9, 2026 at 14:00 UTC.",
+    note: "The official Bundestag docket BT-Drs. 21/886 records the health committee voting 22 for 14 on Dec 8, 2026 to recommend passage; the third reading follows on Dec 9, 2026 at 14:00 UTC.",
   });
   const consolidated = (conf: number) => ({
     source_supports_fact: true,
@@ -330,12 +330,12 @@ describe("checker-unavailable queue + drainAwaitingChecker", () => {
       },
       m,
       {
-        claim: "Bundestag docket 21/886 lists third reading for Dec 9.",
+        claim: "Bundestag health committee voted 22 for 14 to recommend PNOG passage on Dec 8.",
         dateUtc: new Date(Date.now() - 3600e3).toISOString(),
         direction: "yes",
         sourceUrl: "https://www.bundestag.de/dokumente/21/886",
         sourceType: "swiss_parlament",
-        note: "The official Bundestag docket BT-Drs. 21/886 lists the third reading scheduled for Dec 9, 2026 at 14:00 UTC.",
+        note: "The official Bundestag docket BT-Drs. 21/886 records the health committee voting 22 for 14 on Dec 8, 2026 to recommend passage; the third reading follows on Dec 9, 2026 at 14:00 UTC.",
       },
     );
     expect(res.pass).toBe(false);
@@ -372,11 +372,11 @@ describe("checker-unavailable queue + drainAwaitingChecker", () => {
     db.upsertMarket(okMarket);
     db.upsertMarket(pastMarket);
     const cand = {
-      claim: "Bundestag docket 21/886 lists third reading for Dec 9.",
+      claim: "Bundestag health committee voted 22 for 14 to recommend PNOG passage on Dec 8.",
       direction: "yes" as const,
       sourceUrl: "https://www.bundestag.de/dokumente/21/886",
       sourceType: "swiss_parlament",
-      note: "The official Bundestag docket BT-Drs. 21/886 lists the third reading scheduled for Dec 9, 2026 at 14:00 UTC.",
+      note: "The official Bundestag docket BT-Drs. 21/886 records the health committee voting 22 for 14 on Dec 8, 2026 to recommend passage; the third reading follows on Dec 9, 2026 at 14:00 UTC.",
       status: "awaiting_checker",
       blockReason: "awaiting_checker:" + new Date(Date.now() + 3600e3).toISOString(),
     };
@@ -477,12 +477,12 @@ describe("fact_check_cache safety", () => {
         "Will the German Bundestag pass the Pflege neuordnungsgesetz (PNOG, BT-Drs. 21/886) by Dec 11, 2026?",
     });
   const candidate = () => ({
-    claim: "Bundestag docket 21/886 lists third reading for Dec 9.",
+    claim: "Bundestag health committee voted 22 for 14 to recommend PNOG passage on Dec 8.",
     dateUtc: new Date(Date.now() - 3600e3).toISOString(),
     direction: "yes" as const,
     sourceUrl: "https://www.bundestag.de/dokumente/21/886",
     sourceType: "swiss_parlament",
-    note: "The official Bundestag docket BT-Drs. 21/886 lists the third reading scheduled for Dec 9, 2026 at 14:00 UTC.",
+    note: "The official Bundestag docket BT-Drs. 21/886 records the health committee voting 22 for 14 on Dec 8, 2026 to recommend passage; the third reading follows on Dec 9, 2026 at 14:00 UTC.",
   });
   const consolidated = (conf: number) => ({
     source_supports_fact: true,

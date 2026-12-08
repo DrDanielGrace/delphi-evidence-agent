@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import type { Config } from "../config/env.js";
-import type { DelphiDb } from "../db/sqlite.js";
+import { isOfficialLiveFeedSource, type DelphiDb } from "../db/sqlite.js";
 import {
   buildExtractAndNoveltyPrompt,
   buildNoteWriterPrompt,
@@ -56,6 +56,7 @@ import {
   failsMinimumValueDeterministic,
   failsFreshnessGate,
   failsSameMarketCooldown,
+  failsDirectionalSignalCheck,
   sameDirectionOnly,
   type FactCheckName,
 } from "./factChecks.js";
@@ -299,6 +300,7 @@ export function isTier1AlphaCandidate(
 export interface SubmitCandidateLike {
   direction: Direction | null;
   note?: string | null;
+  claim?: string | null;
   sourceUrl?: string | null;
   sourceType?: string | null;
   filePath?: string | null;
@@ -390,6 +392,12 @@ export async function rebuildFreshBeforeSubmit(
       market.address,
       candidate.sourceType,
       candidate.sourceUrl,
+      {
+        market,
+        note: candidate.note,
+        claim: candidate.claim,
+        createdAt: candidate.createdAt,
+      },
     )
   ) {
     return { ok: false, official, reason: "zero_pay_same_source" };
@@ -1026,7 +1034,12 @@ export async function gatherPrimaryContent(
   }
   // Top pages fetched in parallel through the 6h url_cache
   // (fetchSanitizedPage sanitizes + caches — repeat cycles cost zero fetches).
-  const topPages = unique.slice(0, MAX_PAGES_PER_MARKET);
+  // 6h per-market rejected-URL skip — a URL that already failed for this
+  // market (schedule-only page, unreadable, fact-check blocked) is never
+  // re-fetched, re-extracted, or re-checked inside the TTL.
+  const topPages = unique
+    .filter((r) => !deps.db.isMarketUrlRejected(market.address, r.url))
+    .slice(0, MAX_PAGES_PER_MARKET);
   const fetched = await Promise.allSettled(
     topPages.map((r) =>
       fetchSanitizedPage(r.url, deps.db, {
@@ -1062,101 +1075,6 @@ export async function gatherPrimaryContent(
     }
   });
   return parts.join("\n\n---\n\n").slice(0, 30_000);
-}
-
-/**
- * Primary follow-through — a fresh secondary fact (post-listing, real
- * evidence) that fails the official-domain gate gets ONE targeted
- * `site:<officialHost>` search on the market's own official domain(s).
- * When an official primary URL overlaps the claim's key tokens, the
- * candidate upgrades to that primary source instead of dying on the
- * deterministic domain check.
- */
-export async function followThroughToOfficialSource(
-  market: CompetitionMarket,
-  candidate: Pick<EvidenceCandidate, "claim" | "sourceUrl">,
-  deps: ResearchDeps,
-): Promise<{ url: string; verifiedPrimary: boolean; text: string } | null> {
-  const hostOf = (u: string | null | undefined): string | null => {
-    try {
-      return u
-        ? new URL(u).hostname.replace(/^www\./, "").toLowerCase()
-        : null;
-    } catch {
-      return null;
-    }
-  };
-  // Official host(s) for this market: listed data sources, the release-
-  // calendar official URL, and the organizer domain the question names.
-  const hosts = new Set<string>();
-  for (const u of market.dataSources ?? []) {
-    const h = hostOf(u);
-    if (h) hosts.add(h);
-  }
-  const oh = hostOf(officialUrlFor(market));
-  if (oh) hosts.add(oh);
-  const candHost = hostOf(candidate.sourceUrl);
-  const targets = [...hosts].filter(
-    (h) =>
-      h !== candHost && isOfficialPrimaryDomain(`https://${h}/`, market),
-  );
-  if (!targets.length) return null;
-
-  // Top 4–6 meaningful claim tokens drive the single targeted query.
-  const STOP = new Set([
-    "that", "this", "with", "from", "will", "have", "been", "were",
-    "than", "into", "their", "there", "about", "said", "says",
-    "report", "reports", "reported", "announced", "according",
-    "official", "published", "over", "under", "after", "before",
-  ]);
-  const words = (candidate.claim ?? "")
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, " ")
-    .split(/\s+/)
-    .filter((w) => w.length > 3 && !STOP.has(w))
-    .slice(0, 6);
-  if (words.length < 2) return null;
-
-  for (const host of targets.slice(0, 2)) {
-    let hits: SearchResult[] = [];
-    try {
-      hits = await searchWeb(
-        `site:${host} ${words.join(" ")}`,
-        deps.db,
-        deps.cfg,
-        {
-          router: deps.router,
-          listedAt: market.listedAt,
-          allowPaidSearch: false,
-        },
-      );
-    } catch {
-      continue;
-    }
-    for (const r of hits.slice(0, 3)) {
-      if (hostOf(r.url) !== host || !isOfficialPrimaryDomain(r.url, market)) {
-        continue;
-      }
-      let text = "";
-      try {
-        text = await fetchSanitizedPage(r.url, deps.db, {
-          artifactsDir: deps.cfg.artifactsDir,
-        });
-      } catch {
-        text = "";
-      }
-      // A snippet can NEVER verify the swap — only a real fetched body
-      // (>=250 chars, HTTP 200 guaranteed by fetchSanitizedPage) whose
-      // tokens overlap the claim upgrades the candidate's sourceUrl.
-      if (text.length < 250 || isErrorOrBlockPageText(text)) continue;
-      const hay = text.toLowerCase();
-      const overlap = words.filter((w) => hay.includes(w)).length;
-      if (overlap >= Math.max(2, Math.ceil(words.length / 2))) {
-        return { url: r.url, verifiedPrimary: true, text };
-      }
-    }
-  }
-  return null;
 }
 
 /**
@@ -1950,28 +1868,10 @@ export async function runResearchCycle(
         }
         // Junk-source ban: social/blog/wiki/prediction-market/aggregator/
         // forecast junk is blocked outright. Official domains, organizers
-        // AND credible press pass — non-primary sources still try ONE
-        // targeted site: upgrade to the market's own official host, but a
-        // credible news article is kept when no official page exists.
+        // AND credible press pass — a candidate's sourceUrl is NEVER
+        // swapped to a different URL after extraction.
         if (!isAllowedEvidenceDomain(candidate.sourceUrl, market)) {
           detFailed.push("isOfficialPrimarySource");
-        } else if (!isOfficialPrimaryDomain(candidate.sourceUrl, market)) {
-          const ft =
-            detFailed.length === 0
-              ? await followThroughToOfficialSource(market, candidate, deps)
-              : null;
-          if (ft?.verifiedPrimary) {
-            candidate.sourceUrl = ft.url;
-            // The checker + downstream pipeline must see the exact fetched
-            // body of the upgraded URL — seed both maps now.
-            urlTexts.set(ft.url, ft.text);
-            urlHashes.set(
-              ft.url,
-              createHash("sha256")
-                .update(ft.text.slice(0, 20_000))
-                .digest("hex"),
-            );
-          }
         }
         if (failsProjectionCheck(market, candidate)) {
           detFailed.push("notProjectionOrOwnMath");
@@ -2005,6 +1905,12 @@ export async function runResearchCycle(
         if (!sameDirectionOnly(deps.db, market, candidate.direction ?? "yes")) {
           detFailed.push("sameDirectionOnly");
         }
+        // Directional-signal gate — schedule-only, qualification/format-only,
+        // >18h-early raw weather readings, and inconclusive admissions die
+        // here before any writer or checker call is spent.
+        if (failsDirectionalSignalCheck(market, candidate)) {
+          detFailed.push("directionalSignal");
+        }
         if (detFailed.length > 0) {
           deps.db.insertCandidate({
             marketAddress: market.address,
@@ -2017,6 +1923,21 @@ export async function runResearchCycle(
             sourceLanguage: candidate.sourceLanguage,
             blockReason: detFailed.join(", "),
           });
+          // 6h per-market rejected-URL memory — a deterministically dead
+          // page is never re-fetched for this market inside the TTL.
+          // Official API/feed endpoints are never recorded.
+          if (
+            candidate.sourceUrl &&
+            candidate.sourceUrl !== matchedOfficial?.sourceUrl &&
+            !isOfficialLiveFeedSource(candidate.sourceType, candidate.sourceUrl) &&
+            !(detFailed.length === 1 && detFailed[0] === "sameMarketCooldown")
+          ) {
+            deps.db.markMarketUrlRejected(
+              market.address,
+              candidate.sourceUrl,
+              detFailed[0],
+            );
+          }
           note(
             `[${market.address}] deterministic fact-check dropped: ${detFailed.join(", ")}`,
           );
@@ -2080,6 +2001,13 @@ export async function runResearchCycle(
             sourceLanguage: candidate.sourceLanguage,
             blockReason: "source_unreadable",
           });
+          if (candidate.sourceUrl && !isOfficialApiBacked) {
+            deps.db.markMarketUrlRejected(
+              market.address,
+              candidate.sourceUrl,
+              "source_unreadable",
+            );
+          }
           note(
             `[${market.address}] dropped: source_unreadable (${candidate.sourceUrl ?? "no-url"})`,
           );
@@ -2129,6 +2057,13 @@ export async function runResearchCycle(
             sourceLanguage: candidate.sourceLanguage,
             blockReason: `noteIntegrity:${integrity}`,
           });
+          if (candidate.sourceUrl && !isOfficialApiBacked) {
+            deps.db.markMarketUrlRejected(
+              market.address,
+              candidate.sourceUrl,
+              `noteIntegrity:${integrity}`,
+            );
+          }
           note(`[${market.address}] note-integrity dropped: ${integrity}`);
           continue;
         }
@@ -2311,6 +2246,18 @@ export async function runResearchCycle(
             "rejected_factcheck",
             factRes.failed.join(","),
           );
+          if (
+            candidate.sourceUrl &&
+            candidate.sourceUrl !== matchedOfficial?.sourceUrl &&
+            !isOfficialLiveFeedSource(candidate.sourceType, candidate.sourceUrl) &&
+            !(factRes.failed.length === 1 && factRes.failed[0] === "sameMarketCooldown")
+          ) {
+            deps.db.markMarketUrlRejected(
+              market.address,
+              candidate.sourceUrl,
+              factRes.failed[0] ?? "factcheck",
+            );
+          }
           note(
             `[${market.address}] fact-check blocked: ${factRes.failed.join(", ")}`,
           );
@@ -2618,7 +2565,12 @@ async function drainSubmitQueueInner(
     // safety gate (dead-market, direction lock, cutoff) above still holds.
     if (
       !c.qualifyMode &&
-      deps.db.hasZeroPaySameSource(c.marketAddress, c.sourceType, c.sourceUrl)
+      deps.db.hasZeroPaySameSource(c.marketAddress, c.sourceType, c.sourceUrl, {
+        market,
+        note: c.note,
+        claim: c.claim,
+        createdAt: c.createdAt,
+      })
     ) {
       deps.db.updateCandidateStatus(c.id, "blocked", "zero_pay_same_source");
       continue;
@@ -2638,6 +2590,7 @@ async function drainSubmitQueueInner(
       {
         direction: c.direction,
         note: c.note,
+        claim: c.claim,
         sourceUrl: c.sourceUrl,
         sourceType: c.sourceType,
         filePath: c.attachmentPath,

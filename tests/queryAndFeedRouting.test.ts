@@ -28,7 +28,6 @@ vi.mock("../src/sources/search.js", async (importOriginal) => {
   };
 });
 import {
-  followThroughToOfficialSource,
   resolveMarketQueryPlan,
   runResearchCycle,
 } from "../src/pipeline/researcher.js";
@@ -65,22 +64,6 @@ describe("no invented domains", () => {
       dataSources: [],
     });
 
-  it("followThroughToOfficialSource never targets an invented .com", async () => {
-    const ft = await followThroughToOfficialSource(
-      metarMarket(),
-      {
-        claim: "METAR temperature fell",
-        sourceUrl: "https://news.example.com/a",
-      },
-      { db: new DelphiDb(":memory:"), cfg: cfgStub() } as never,
-    );
-    // No verified hosts -> no follow-through at all.
-    expect(ft).toBeNull();
-    for (const call of mockSearchWeb.mock.calls) {
-      expect(String(call[0])).not.toContain("utcmetarforwarsawchopin");
-      expect(String(call[0])).not.toMatch(/site:\S*chopin/i);
-    }
-  });
 
   it("discoverWatchedSourcesForMarket never watches an invented .com", () => {
     const db = new DelphiDb(":memory:");

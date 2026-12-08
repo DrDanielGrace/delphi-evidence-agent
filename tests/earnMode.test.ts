@@ -27,7 +27,6 @@ import {
   scoreMarketForRanking,
 } from "../src/config/scoring.js";
 import {
-  followThroughToOfficialSource,
   gatherPrimaryContent,
   rebuildFreshBeforeSubmit,
 } from "../src/pipeline/researcher.js";
@@ -524,76 +523,6 @@ describe("direction confidence + multi-note", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// 5. Primary follow-through: secondary fact -> 1 site:<official> search -> upgrade.
-// ---------------------------------------------------------------------------
-describe("followThroughToOfficialSource", () => {
-  afterEach(() => vi.unstubAllGlobals());
-
-  it("upgrades a secondary claim to the verified official primary URL", async () => {
-    const db = new DelphiDb(":memory:");
-    const m = makeMarket({
-      question: "Will Christie's Evening Sale exceed $5 million?",
-      dataSources: ["https://www.christies.com/en/auction/evening-sale-12345"],
-    });
-    const OFFICIAL = "https://www.christies.com/results/evening-sale";
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: unknown) => {
-        const u = String(input);
-        if (u.includes("sx.test")) {
-          return new Response(
-            JSON.stringify({
-              results: [
-                {
-                  title: "Evening Sale results",
-                  url: OFFICIAL,
-                  content:
-                    "christies evening sale realised million pounds results",
-                },
-              ],
-            }),
-            { status: 200 },
-          );
-        }
-        return new Response(
-          ("Christie's evening sale realised million pounds results announced. " +
-            "The sale set new records across categories. ").repeat(6),
-          { status: 200, headers: { "content-type": "text/plain" } },
-        );
-      }),
-    );
-    const res = await followThroughToOfficialSource(
-      m,
-      {
-        claim: "Christie's evening sale realised million pounds results",
-        sourceUrl: "https://www.mutualart.com/auction/x",
-      },
-      { db, cfg: testCfg() } as never,
-    );
-    expect(res).toMatchObject({ url: OFFICIAL, verifiedPrimary: true });
-  });
-
-  it("returns null when no official page backs the claim", async () => {
-    const db = new DelphiDb(":memory:");
-    const m = makeMarket({
-      question: "Will Christie's Evening Sale exceed $5 million?",
-      dataSources: [],
-    });
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () =>
-        new Response(JSON.stringify({ results: [] }), { status: 200 }),
-      ),
-    );
-    const res = await followThroughToOfficialSource(
-      m,
-      { claim: "unrelated rumor", sourceUrl: "https://blog.example/x" },
-      { db, cfg: testCfg() } as never,
-    );
-    expect(res).toBeNull();
-  });
-});
 
 // ---------------------------------------------------------------------------
 // 6. No invented organizer domains — an aggregator-only market never conjures

@@ -46,8 +46,8 @@ import {
 } from "../src/sources/recipes/localPrimary.js";
 import { verifyJudgeReadability } from "../src/sources/judgeReadability.js";
 
-// Mock ONLY the two network primitives followThroughToOfficialSource needs —
-// every other search.js export (domain gates etc.) stays real.
+// Network-primitive isolation — search/fetch can never leak out from
+// tests in this file; every other search.js export stays real.
 const mockSearchWeb = vi.fn();
 const mockFetchSanitizedPage = vi.fn();
 vi.mock("../src/sources/search.js", async (importOriginal) => {
@@ -59,119 +59,14 @@ vi.mock("../src/sources/search.js", async (importOriginal) => {
     fetchSanitizedPage: (...a: unknown[]) => mockFetchSanitizedPage(...a),
   };
 });
-import { followThroughToOfficialSource } from "../src/pipeline/researcher.js";
 
 const hrs = (h: number) => new Date(Date.now() + h * 3600e3).toISOString();
 const artifactsDir = mkdtempSync(join(tmpdir(), "lbs-"));
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  mockSearchWeb.mockReset();
-  mockFetchSanitizedPage.mockReset();
 });
 
-// ===========================================================================
-// (a) followThroughToOfficialSource — never swaps on blocked/empty/thin text
-// ===========================================================================
-describe("followThroughToOfficialSource — HTTP-200 readable-body lock", () => {
-  const market = () =>
-    makeMarket({
-      question:
-        "Will Japan MoF publish the corporate capex quarterly survey figure?",
-      dataSources: ["https://www.mof.go.jp/english/policy/corp.htm"],
-    });
-  const candidate = () => ({
-    claim:
-      "Japan corporate capex rose 1.2 percent in the quarterly survey published by the ministry",
-    sourceUrl: "https://news.example.com/article/mof-capex",
-  });
-  const deps = () =>
-    ({
-      db: new DelphiDb(":memory:"),
-      cfg: { artifactsDir } as never,
-    }) as never;
-
-  function setupHit() {
-    mockSearchWeb.mockResolvedValue([
-      {
-        url: "https://mof.go.jp/english/pr/2026/capex.htm",
-        title: "MoF release",
-        snippet: "Japan corporate capex",
-      },
-    ]);
-  }
-
-  it("refuses a swap when the official page fetches empty (HTTP 474)", async () => {
-    setupHit();
-    mockFetchSanitizedPage.mockResolvedValue("");
-    const ft = await followThroughToOfficialSource(
-      market(),
-      candidate(),
-      deps(),
-    );
-    expect(ft).toBeNull();
-  });
-
-  it("refuses a swap when the fetched body is an Access Denied wall", async () => {
-    setupHit();
-    mockFetchSanitizedPage.mockResolvedValue(
-      "Access Denied. You don't have permission to access this resource. Reference #18.x error 403 forbidden.",
-    );
-    const ft = await followThroughToOfficialSource(
-      market(),
-      candidate(),
-      deps(),
-    );
-    expect(ft).toBeNull();
-  });
-
-  it("refuses a swap on a thin/snippet-only body (< 250 chars)", async () => {
-    setupHit();
-    mockFetchSanitizedPage.mockResolvedValue(
-      "Japan corporate capex rose in the quarterly survey.",
-    );
-    const ft = await followThroughToOfficialSource(
-      market(),
-      candidate(),
-      deps(),
-    );
-    expect(ft).toBeNull();
-  });
-
-  it("refuses when the real body does not overlap the claim tokens", async () => {
-    setupHit();
-    mockFetchSanitizedPage.mockResolvedValue(
-      "Unrelated ministry release about taxation schedules and staffing. ".repeat(
-        8,
-      ),
-    );
-    const ft = await followThroughToOfficialSource(
-      market(),
-      candidate(),
-      deps(),
-    );
-    expect(ft).toBeNull();
-  });
-
-  it("succeeds ONLY on a >=250-char readable body matching claim tokens", async () => {
-    setupHit();
-    const body =
-      "Japan corporate capex rose 1.2 percent in the quarterly survey. " +
-      "The ministry release details equipment investment across all industries. ".repeat(
-        6,
-      );
-    mockFetchSanitizedPage.mockResolvedValue(body);
-    const ft = await followThroughToOfficialSource(
-      market(),
-      candidate(),
-      deps(),
-    );
-    expect(ft).not.toBeNull();
-    expect(ft!.verifiedPrimary).toBe(true);
-    expect(ft!.url).toContain("mof.go.jp");
-    expect(ft!.text).toBe(body);
-  });
-});
 
 // ===========================================================================
 // (b) failsNoteIntegrityCheck + runFactChecks + judgeReadability blockedErrorPage

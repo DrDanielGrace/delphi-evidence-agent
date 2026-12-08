@@ -157,6 +157,7 @@ export function rankOpenMarkets(
           market.address,
           expectedSourceType,
           firstHttpDataSource,
+          { market, nowMs },
         ),
         sniperWindowActive: sniperSet.has(market.address),
         learnMultiplier: db.learnMultiplier(

@@ -3,6 +3,8 @@ import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { CompetitionMarket, Direction, ScoreCandidate } from "../types.js";
 import { parseSettledOutcome } from "../types.js";
+import { extractTargetInstants } from "../sources/apiHelpers.js";
+import { isNearDuplicateText } from "../utils/sanitize.js";
 import {
   computeDailyBudget,
   QUOTA_SPECS,
@@ -378,6 +380,42 @@ export interface LeaderboardSnapshot {
   ourJudgementBounties?: string | null;
   ourSettlementBounties?: string | null;
   top: LeaderboardEntry[];
+}
+
+/** Per-market rejected-URL memory window — a URL that failed a gate for one
+ *  market is skipped (never re-fetched/re-checked) for this long. */
+export const REJECTED_URL_TTL_MS = 6 * 3600 * 1000;
+
+/** Official live API/feed sources — every fresh dated reading is a NEW
+ *  datapoint, so the $0-same-source yield guard never treats them as
+ *  repeats of an earlier judged reading. */
+export function isOfficialLiveFeedSource(
+  sourceType?: string | null,
+  sourceUrl?: string | null,
+): boolean {
+  if (
+    sourceType &&
+    /^(?:elexon|caiso|ree|metar|usdm|wikipedia|swpc|official[-_]api|grid[-_]tso|github[-_]api)/i.test(
+      sourceType.trim(),
+    )
+  ) {
+    return true;
+  }
+  if (sourceUrl) {
+    try {
+      const h = new URL(sourceUrl).hostname.toLowerCase().replace(/^www\./, "");
+      if (
+        /^(?:data\.elexon\.co\.uk|oasis\.caiso\.com|caiso\.com|apidatos\.ree\.es|aviationweather\.gov|usdmdataservices\.unl\.edu|droughtmonitor\.unl\.edu|en\.wikipedia\.org|services\.swpc\.noaa\.gov|api\.github\.com)$/i.test(
+          h,
+        )
+      ) {
+        return true;
+      }
+    } catch {
+      /* malformed url */
+    }
+  }
+  return false;
 }
 
 export class DelphiDb {
@@ -2062,6 +2100,36 @@ export class DelphiDb {
     return row !== undefined;
   }
 
+  /** Per-market rejection — remember that THIS URL failed a gate for THIS
+   *  market so it is never re-fetched/re-checked inside the 6h TTL. */
+  markMarketUrlRejected(
+    marketAddress: string,
+    url: string,
+    reason: string,
+  ): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO rejected_urls (url, content_hash, reason, created_at)
+         VALUES (?, ?, ?, ?)`,
+      )
+      .run(url, `mkt:${marketAddress}`, reason, nowIso());
+  }
+
+  /** True while a per-market URL rejection is younger than `ttlMs` (6h). */
+  isMarketUrlRejected(
+    marketAddress: string,
+    url: string,
+    ttlMs = REJECTED_URL_TTL_MS,
+    nowMs = Date.now(),
+  ): boolean {
+    const row = this.db
+      .prepare(
+        "SELECT created_at AS c FROM rejected_urls WHERE url = ? AND content_hash = ?",
+      )
+      .get(url, `mkt:${marketAddress}`) as { c: string } | undefined;
+    return !!row && nowMs - Date.parse(row.c) < ttlMs;
+  }
+
   /** Research coverage for the private admin panel — never public. */
   coverageStats(): {
     openMarkets: number;
@@ -2599,17 +2667,37 @@ export class DelphiDb {
     marketAddress: string,
     sourceType?: string | null,
     sourceUrl?: string | null,
+    opts?: {
+      market?: Pick<
+        CompetitionMarket,
+        "question" | "resolutionCriteria" | "listedAt"
+      >;
+      note?: string | null;
+      claim?: string | null;
+      createdAt?: string | null;
+      updatedAtUtc?: string | null;
+      nowMs?: number;
+    },
   ): boolean {
     const rows = this.db
       .prepare(
-        `SELECT s.source_type AS st, c.source_type AS ct, c.source_url AS cu
+        `SELECT s.source_type AS st, c.source_type AS ct, c.source_url AS cu,
+                s.created_at AS sub_created_at, s.note AS sub_note,
+                c.claim AS cand_claim
          FROM submissions s
          LEFT JOIN candidates c ON c.id = s.candidate_id
          WHERE s.market_address = ?
            AND s.judged_at IS NOT NULL
            AND CAST(COALESCE(s.bounty_amount, '0') AS REAL) <= 0`,
       )
-      .all(marketAddress) as { st: string | null; ct: string | null; cu: string | null }[];
+      .all(marketAddress) as {
+        st: string | null;
+        ct: string | null;
+        cu: string | null;
+        sub_created_at: string | null;
+        sub_note: string | null;
+        cand_claim: string | null;
+      }[];
     if (!rows.length) return false;
     const st = sourceType?.trim().toLowerCase() || null;
     const host = (() => {
@@ -2620,7 +2708,7 @@ export class DelphiDb {
       }
     })();
     if (!st && !host) return false;
-    return rows.some((r) => {
+    const matched = rows.filter((r) => {
       const rowType = (r.st ?? r.ct)?.trim().toLowerCase() || null;
       if (st && rowType && rowType === st) return true;
       if (host && r.cu) {
@@ -2632,6 +2720,67 @@ export class DelphiDb {
       }
       return false;
     });
+    if (!matched.length) return false;
+
+    // Fresh target-date official feed bypass — a NEW dated reading from an
+    // official live feed (Elexon/CAISO/REE/METAR/USDM/Wikipedia/SWPC/GitHub)
+    // is NOT the same $0 evidence re-submitted: the earlier judged row cited
+    // an older reading/day, so this fresh payload is genuinely new.
+    if (opts && isOfficialLiveFeedSource(sourceType, sourceUrl)) {
+      const priorText = (r: (typeof matched)[number]) =>
+        `${r.sub_note ?? ""} ${r.cand_claim ?? ""}`;
+      const candText = `${opts.claim ?? ""} ${opts.note ?? ""}`;
+      const latest = matched.reduce((a, b) =>
+        Date.parse(b.sub_created_at ?? "") > Date.parse(a.sub_created_at ?? "")
+          ? b
+          : a,
+      );
+      const latestMs = Date.parse(latest.sub_created_at ?? "");
+      const candMs =
+        Date.parse(opts.updatedAtUtc ?? "") ||
+        Date.parse(opts.createdAt ?? "") ||
+        (opts.nowMs ?? NaN);
+      const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+      const nearDup = matched.some((r) =>
+        isNearDuplicateText(candText, priorText(r)),
+      );
+
+      // (a) Target-date bypass — the candidate cites an exact market target
+      // date (YYYY-MM-DD) that no prior $0 row cited, or a materially newer
+      // non-duplicate reading of it (>4h newer or a newer UTC day).
+      if (opts.market) {
+        const targetDays = new Set(
+          extractTargetInstants(opts.market as CompetitionMarket).map((d) =>
+            d.toISOString().slice(0, 10),
+          ),
+        );
+        const citedTarget = [
+          ...(candText.match(/\b\d{4}-\d{2}-\d{2}(?!\d)/g) ?? []),
+        ].find((d) => targetDays.has(d));
+        if (citedTarget) {
+          const priorCites = matched.some((r) =>
+            priorText(r).includes(citedTarget),
+          );
+          const materiallyNewer =
+            Number.isFinite(candMs) &&
+            Number.isFinite(latestMs) &&
+            (candMs - latestMs > 4 * 3600e3 || dayOf(candMs) > dayOf(latestMs));
+          if (!priorCites || (!nearDup && materiallyNewer)) return false;
+        }
+      }
+      // (b) Newer-day bypass — strictly newer UTC calendar day than the
+      // latest matching $0 row and not a near-duplicate payload (empty text
+      // e.g. market-ranking checks always bypasses on a newer day).
+      if (
+        Number.isFinite(candMs) &&
+        Number.isFinite(latestMs) &&
+        dayOf(candMs) > dayOf(latestMs) &&
+        (!candText.trim() || !nearDup)
+      ) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /** Count of submissions that actually earned (bounty_amount > 0). */
