@@ -125,12 +125,12 @@ const BLOCK_INITIAL_MS = 15 * 60_000;
 const BLOCK_MAX_MS = 60 * 60_000;
 
 // ---- adaptive per-host pacing ----
-export const INITIAL_HOST_INTERVAL_MS = 120_000; // every host starts at 2min
-const HTML_MIN_INTERVAL_MS = 60_000; // HTML pages: never faster than 60s
-const API_MIN_INTERVAL_MS = 30_000; // APIs/feeds may speed up to 30s
-const CLEAN_PROMOTE_MS = 30 * 60_000; // 30m clean before stepping faster
-const SLOWDOWN_HOLD_MS = 30 * 60_000; // 30m hold after trouble before promoting
-const MAX_HOST_INTERVAL_MS = 1_800_000; // 30 min max
+export const INITIAL_HOST_INTERVAL_MS = 60_000; // every host starts at 60s
+const HTML_MIN_INTERVAL_MS = 30_000; // HTML pages: up to 30s when clean
+const API_MIN_INTERVAL_MS = 15_000; // APIs/feeds may speed up to 15s
+const CLEAN_PROMOTE_MS = 5 * 60_000; // 5m clean before stepping faster
+const SLOWDOWN_HOLD_MS = 5 * 60_000; // 5m hold after trouble before promoting
+const MAX_HOST_INTERVAL_MS = 300_000; // 5 min max (never stuck at 15m/30m)
 const SLOW_RESPONSE_MS = 10_000; // response slower than this counts as trouble
                                  // (transatlantic gov APIs take 6-7s normally)
 const BURST_TOLERANT_INTERVAL_MS = 12_000; // 12s inside a burst window

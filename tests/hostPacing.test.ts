@@ -36,7 +36,7 @@ const guard = (db?: DelphiDb, fetchFn?: ReturnType<typeof vi.fn>) =>
   );
 
 describe("adaptive per-host pacing", () => {
-  it("adapts UP: 120s → 60s after 30m clean, → 30s only for APIs/feeds, documented floors hold", async () => {
+  it("adapts UP: 60s → 30s after 5m clean, → 15s only for APIs/feeds, documented floors hold", async () => {
     const g = guard();
     const page = "https://plain.example/page";
     const api = "https://fastapi.example/api";
@@ -48,29 +48,29 @@ describe("adaptive per-host pacing", () => {
     await g.fetch(page, {}, { kind: "page" });
     await g.fetch(api, {}, { kind: "api" });
     await g.fetch(est, {}, { kind: "api" });
-    expect(iv(page, "page")).toBe(120_000);
-    expect(iv(api, "api")).toBe(120_000);
-
-    // +31m clean → all step 120s → 60s.
-    nowMs += 31 * 60_000;
-    await g.fetch(page, {}, { kind: "page" });
-    await g.fetch(api, {}, { kind: "api" });
-    await g.fetch(est, {}, { kind: "api" });
     expect(iv(page, "page")).toBe(60_000);
     expect(iv(api, "api")).toBe(60_000);
-    expect(iv(est, "api")).toBe(60_000);
 
-    // +31m more clean → api drops to 30s; page + riigikogu hold at 60s floor.
-    nowMs += 31 * 60_000;
+    // +6m clean → all step 60s → 30s (riigikogu holds 60s floor).
+    nowMs += 6 * 60_000;
     await g.fetch(page, {}, { kind: "page" });
     await g.fetch(api, {}, { kind: "api" });
     await g.fetch(est, {}, { kind: "api" });
-    expect(iv(page, "page")).toBe(60_000);
+    expect(iv(page, "page")).toBe(30_000);
     expect(iv(api, "api")).toBe(30_000);
+    expect(iv(est, "api")).toBe(60_000);
+
+    // +6m more clean → api drops to 15s; page holds 30s floor, riigikogu 60s floor.
+    nowMs += 6 * 60_000;
+    await g.fetch(page, {}, { kind: "page" });
+    await g.fetch(api, {}, { kind: "api" });
+    await g.fetch(est, {}, { kind: "api" });
+    expect(iv(page, "page")).toBe(30_000);
+    expect(iv(api, "api")).toBe(15_000);
     expect(iv(est, "api")).toBe(60_000); // documented riigikogu floor
   });
 
-  it("adapts DOWN: 429/403/slow double the interval, obey Retry-After, hold 30m, lose burst tolerance", async () => {
+  it("adapts DOWN: 429/403/slow double the interval, obey Retry-After, hold 5m, lose burst tolerance", async () => {
     const fetchFn = vi.fn(async () => okRes());
     const g = guard(undefined, fetchFn);
 
@@ -80,20 +80,20 @@ describe("adaptive per-host pacing", () => {
       new Response("busy", { status: 429, headers: { "Retry-After": "120" } }),
     );
     await g.fetch(rl, {}, { kind: "api" });
-    expect(g.effectivePollIntervalMs(rl, "api", false)).toBe(240_000);
+    expect(g.effectivePollIntervalMs(rl, "api", false)).toBe(120_000);
     const r = await g.fetch(rl, {}, { kind: "api" });
     expect(r.skipped).toBe("backed_off");
     expect(r.retryAfterMs).toBe(120_000);
 
-    // Backoff over but 30m hold still active → no promotion.
+    // Backoff over but 5m hold still active → no promotion.
     nowMs += 130_000;
     await g.fetch(rl, {}, { kind: "api" });
-    expect(g.effectivePollIntervalMs(rl, "api", false)).toBe(240_000);
-
-    // After hold + 30m clean → promotes back down.
-    nowMs += 33 * 60_000;
-    await g.fetch(rl, {}, { kind: "api" });
     expect(g.effectivePollIntervalMs(rl, "api", false)).toBe(120_000);
+
+    // After hold + 5m clean → promotes back down.
+    nowMs += 11 * 60_000;
+    await g.fetch(rl, {}, { kind: "api" });
+    expect(g.effectivePollIntervalMs(rl, "api", false)).toBe(60_000);
 
     // --- 403 → waf_block, double, kill burst ---
     const db = new DelphiDb(":memory:");
@@ -101,14 +101,14 @@ describe("adaptive per-host pacing", () => {
     const g2 = guard(db, f2);
     const waf = "https://waf.example/x";
     await g2.fetch(waf, {}, { kind: "page" });
-    nowMs += 31 * 60_000;
-    await g2.fetch(waf, {}, { kind: "page" }); // → 60s, burstTolerant
+    nowMs += 6 * 60_000;
+    await g2.fetch(waf, {}, { kind: "page" }); // → 30s, burstTolerant
     expect(g2.effectivePollIntervalMs(waf, "page", true)).toBe(12_000);
     nowMs += 2_000;
     f2.mockResolvedValueOnce(new Response("denied", { status: 403 }));
     const res403 = await g2.fetch(waf, {}, { kind: "page" });
     expect(res403.blocked).toBe(true);
-    expect(g2.effectivePollIntervalMs(waf, "page", false)).toBe(120_000);
+    expect(g2.effectivePollIntervalMs(waf, "page", false)).toBe(60_000);
     expect(g2.effectivePollIntervalMs(waf, "page", true)).not.toBe(12_000);
     expect(db.getHostPacing("waf.example")?.last_cause).toBe("waf_block");
 
@@ -122,7 +122,7 @@ describe("adaptive per-host pacing", () => {
       }),
     );
     await g3.fetch(slow, {}, { kind: "page" });
-    expect(g3.effectivePollIntervalMs(slow, "page", false)).toBe(240_000);
+    expect(g3.effectivePollIntervalMs(slow, "page", false)).toBe(120_000);
   });
 
   it("persists learned speed + burst tolerance across guard restarts via SQLite", async () => {
@@ -130,13 +130,13 @@ describe("adaptive per-host pacing", () => {
     const h = "https://persist.example/x";
     const g1 = guard(db);
     await g1.fetch(h, {}, { kind: "page" });
-    nowMs += 31 * 60_000;
+    nowMs += 6 * 60_000;
     await g1.fetch(h, {}, { kind: "page" });
-    expect(db.getHostPacing("persist.example")?.interval_ms).toBe(60_000);
+    expect(db.getHostPacing("persist.example")?.interval_ms).toBe(30_000);
     expect(db.getHostPacing("persist.example")?.burst_tolerant).toBe(1);
 
     const g2 = guard(db, vi.fn(async () => okRes()));
-    expect(g2.effectivePollIntervalMs(h, "page", false)).toBe(60_000);
+    expect(g2.effectivePollIntervalMs(h, "page", false)).toBe(30_000);
     expect(g2.effectivePollIntervalMs(h, "page", true)).toBe(12_000);
   });
 
@@ -145,16 +145,16 @@ describe("adaptive per-host pacing", () => {
     const g = guard(db);
     const calm = "https://calm.example/x";
     await g.fetch(calm, {}, { kind: "api" });
-    nowMs += 31 * 60_000;
-    await g.fetch(calm, {}, { kind: "api" }); // → 60s + burstTolerant
+    nowMs += 6 * 60_000;
+    await g.fetch(calm, {}, { kind: "api" }); // → 30s + burstTolerant
 
     expect(g.effectivePollIntervalMs(calm, "api", true)).toBe(12_000);
     // Fresh/intolerant host: burst falls back to learned speed, never hammered.
     expect(g.effectivePollIntervalMs("https://raw.example/x", "api", true)).toBe(
-      120_000,
+      60_000,
     );
     // Post-cutoff (inBurst=false): plain learned interval, never burst.
-    expect(g.effectivePollIntervalMs(calm, "api", false)).toBe(60_000);
+    expect(g.effectivePollIntervalMs(calm, "api", false)).toBe(30_000);
   });
 });
 
@@ -286,7 +286,7 @@ describe("honest headers + WAF detection", () => {
     expect(r.reason).toBe("waf_challenge");
     expect(
       g.effectivePollIntervalMs("https://cflarge.example/x", "page", false),
-    ).toBe(240_000);
+    ).toBe(120_000);
   });
 });
 
@@ -378,49 +378,49 @@ describe("recovery step-down (Bug 1)", () => {
     const api = "https://oscillate.example/api/data";
     const iv = () => g.effectivePollIntervalMs(api, "api", false);
 
-    // Three 403 episodes stair-step the learned interval 120s → 960s.
+    // Three 403 episodes stair-step the learned interval 60s → 300s cap (never 960s/1800s).
     await g.fetch(api, {}, { kind: "api" }); // blocked 15m
     nowMs += 20 * 60_000;
     await g.fetch(api, {}, { kind: "api" }); // blocked 30m
     nowMs += 35 * 60_000;
     await g.fetch(api, {}, { kind: "api" }); // blocked 60m
-    expect(iv()).toBe(960_000);
+    expect(iv()).toBe(300_000);
 
-    // Clean 200 past blockedUntil → RECOVERY: 960s halves to 480s, hold
+    // Clean 200 past blockedUntil → RECOVERY: 300s halves to 150s, hold
     // cleared, cleanSince restarted — never stuck at the inflated interval.
     nowMs += 65 * 60_000;
     fetchFn.mockResolvedValueOnce(okRes());
     const r = await g.fetch(api, {}, { kind: "api" });
     expect(r.ok).toBe(true);
-    expect(iv()).toBe(480_000);
+    expect(iv()).toBe(150_000);
     const rec = g.drainRecoveredHosts();
     expect(rec).toHaveLength(1);
     expect(rec[0]!.host).toBe("oscillate.example");
     const pacing = db.getHostPacing("oscillate.example")!;
-    expect(pacing.interval_ms).toBe(480_000);
+    expect(pacing.interval_ms).toBe(150_000);
     expect(pacing.hold_until_ms).toBe(0);
     expect(pacing.clean_since_ms).toBe(nowMs);
 
-    // 30m clean keeps stepping it down toward the 30s API floor.
+    // 5m clean keeps stepping it down toward the 15s API floor.
     fetchFn.mockResolvedValue(okRes()); // host stays clean from here
-    nowMs += 31 * 60_000;
+    nowMs += 6 * 60_000;
     await g.fetch(api, {}, { kind: "api" });
-    expect(iv()).toBe(240_000);
-    nowMs += 31 * 60_000;
+    expect(iv()).toBe(75_000);
+    nowMs += 6 * 60_000;
     await g.fetch(api, {}, { kind: "api" });
-    expect(iv()).toBe(120_000);
-    nowMs += 31 * 60_000;
+    expect(iv()).toBe(37_500);
+    nowMs += 6 * 60_000;
     await g.fetch(api, {}, { kind: "api" });
-    expect(iv()).toBe(60_000);
+    expect(iv()).toBe(18_750);
 
-    // A host slowed only to 240s resets straight to the 120s initial.
+    // A host slowed only to 120s resets straight to the 60s initial.
     const p2 = "https://mild.example/page";
     fetchFn.mockResolvedValueOnce(new Response("no", { status: 403 }));
-    await g.fetch(p2, {}, { kind: "page" }); // 120 → 240, blocked 15m
+    await g.fetch(p2, {}, { kind: "page" }); // 60 → 120, blocked 15m
     nowMs += 20 * 60_000;
     fetchFn.mockResolvedValueOnce(okRes());
     await g.fetch(p2, {}, { kind: "page" });
-    expect(g.effectivePollIntervalMs(p2, "page", false)).toBe(120_000);
+    expect(g.effectivePollIntervalMs(p2, "page", false)).toBe(60_000);
   });
 
   it("a 6-7s transatlantic response is NOT flagged as server_down", async () => {
@@ -432,8 +432,8 @@ describe("recovery step-down (Bug 1)", () => {
     const u = "https://slowgov.example/api/x";
     const r = await g.fetch(u, {}, { kind: "api" });
     expect(r.ok).toBe(true);
-    // Clean — interval stays at the 120s initial instead of doubling to 240s.
-    expect(g.effectivePollIntervalMs(u, "api", false)).toBe(120_000);
+    // Clean — interval stays at the 60s initial instead of doubling to 120s.
+    expect(g.effectivePollIntervalMs(u, "api", false)).toBe(60_000);
   });
 });
 

@@ -54,6 +54,12 @@ describe("anti-hallucination number lock & prompt-leak guard (Strike #51)", () =
     expect(failsNoteIntegrityCheck(fakeProb)).toBe("invented_probability_math");
   });
 
+  it("blocks writer refusal notes like #57 ('No qualifying evidence note can be written')", () => {
+    const refusal =
+      "No qualifying evidence note can be written from the supplied material: the Game 12 result is reported by The Guardian.";
+    expect(failsNoteIntegrityCheck(refusal)).toBe("writer_refusal");
+  });
+
   it("raises default SubQ→Groq hedge delay to 10s", () => {
     expect(HEDGE_DELAY_MS).toBe(10_000);
   });
