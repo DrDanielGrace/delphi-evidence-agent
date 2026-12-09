@@ -67,13 +67,6 @@ export async function requestApproval(
     borderline?: boolean;
   },
 ): Promise<number> {
-  // Proven-$0 source guard — same source type/host already judged $0 on this
-  // market; never propose it to Daniel again.
-  if (
-    deps.db.hasZeroPaySameSource(a.marketAddress, a.sourceType, a.links[0])
-  ) {
-    return 0;
-  }
   const id = deps.db.insertPendingApproval({
     candidateId: a.candidateId,
     marketAddress: a.marketAddress,
@@ -245,32 +238,6 @@ async function submitApproved(
     }
     return false;
   }
-  if (
-    deps.db.hasZeroPaySameSource(
-      approval.marketAddress,
-      null,
-      approval.links[0],
-      {
-        market: deps.db.getMarket(approval.marketAddress) ?? undefined,
-        note: approval.note,
-      },
-    )
-  ) {
-    await deps.telegram
-      ?.sendUrgent(
-        `⏹ Approval #${approval.id} NOT submitted — zero_pay_same_source.`,
-      )
-      .catch(() => false);
-    if (approval.candidateId) {
-      deps.db.updateCandidateStatus(
-        approval.candidateId,
-        "blocked",
-        "zero_pay_same_source",
-      );
-    }
-    return false;
-  }
-
   // Rebuild from FRESH data right before submitting: re-checks entry-state +
   // limits, re-fetches the official API, regenerates the CSV, verifies the
   // direction didn't flip, and rewrites the note with current numbers.

@@ -54,7 +54,7 @@ import {
   failsAbsenceAsProofCheck,
   failsReleaseMarketCheck,
   failsMinimumValueDeterministic,
-  failsFreshnessGate,
+  failsExtremeOddsConfirmingCheck,
   failsSameMarketCooldown,
   failsDirectionalSignalCheck,
   sameDirectionOnly,
@@ -399,26 +399,6 @@ export async function rebuildFreshBeforeSubmit(
     }
   }
 
-  // Proven-$0 source guard: same source type/host already judged $0 on this
-  // market — never burn a submit slot re-proving it. Qualify mode bypasses
-  // ONLY this yield guard (dead-market/direction/cutoff gates above stay).
-  if (
-    !candidate.qualifyMode &&
-    deps.db.hasZeroPaySameSource(
-      market.address,
-      candidate.sourceType,
-      candidate.sourceUrl,
-      {
-        market,
-        note: candidate.note,
-        claim: candidate.claim,
-        createdAt: candidate.createdAt,
-      },
-    )
-  ) {
-    return { ok: false, official, reason: "zero_pay_same_source" };
-  }
-
   if (candidate.skipOfficialRefetch || !hasOfficialApiMatch(market)) {
     return {
       ok: true,
@@ -471,7 +451,11 @@ export async function rebuildFreshBeforeSubmit(
   const inferred = inferDirection(market, best);
   const locked =
     deps.db.getChosenDirection(market.address) ??
-    (deps.db.getState(`estimated_direction_${market.address}`) as Direction | null);
+    (deps.db.totalSubmissionsOnMarket(market.address) === 0
+      ? (deps.db.getState(
+          `estimated_direction_${market.address}`,
+        ) as Direction | null)
+      : null);
   const expected = locked ?? candidate.direction;
   if (inferred && expected && inferred !== expected) {
     deps.db.setDirectionFlipped(market.address);
@@ -1960,17 +1944,16 @@ export async function runResearchCycle(
         if (failsSameMarketCooldown(deps.db, market, candidate)) {
           detFailed.push("sameMarketCooldown");
         }
-        if (
-          failsFreshnessGate(market, candidate, {
-            marketSubmissionsCount: deps.db.totalSubmissionsOnMarket(
-              market.address,
-            ),
-          })
-        ) {
-          detFailed.push("freshEnough");
-        }
         if (!sameDirectionOnly(deps.db, market, candidate.direction ?? "yes")) {
           detFailed.push("sameDirectionOnly");
+        }
+        if (
+          failsExtremeOddsConfirmingCheck(
+            market,
+            candidate.direction ?? "yes",
+          )
+        ) {
+          detFailed.push("notExtremeOddsConfirming");
         }
         // Directional-signal gate — schedule-only, qualification/format-only,
         // >18h-early raw weather readings, and inconclusive admissions die
@@ -2630,23 +2613,21 @@ async function drainSubmitQueueInner(
         continue;
       }
     }
-    // Proven-$0 yield guard — qualify candidates may bypass it; every
-    // safety gate (dead-market, direction lock, cutoff) above still holds.
-    if (
-      !c.qualifyMode &&
-      deps.db.hasZeroPaySameSource(c.marketAddress, c.sourceType, c.sourceUrl, {
-        market,
-        note: c.note,
-        claim: c.claim,
-        createdAt: c.createdAt,
-      })
-    ) {
-      deps.db.updateCandidateStatus(c.id, "blocked", "zero_pay_same_source");
+    if (failsExtremeOddsConfirmingCheck(market, c.direction)) {
+      deps.db.updateCandidateStatus(
+        c.id,
+        "blocked",
+        "notExtremeOddsConfirming",
+      );
       continue;
     }
     const locked =
       deps.db.getChosenDirection(c.marketAddress) ??
-      (deps.db.getState(`estimated_direction_${c.marketAddress}`) as Direction | null);
+      (deps.db.totalSubmissionsOnMarket(c.marketAddress) === 0
+        ? (deps.db.getState(
+            `estimated_direction_${c.marketAddress}`,
+          ) as Direction | null)
+        : null);
     if (locked && c.direction !== locked) {
       deps.db.updateCandidateStatus(c.id, "stale");
       continue;

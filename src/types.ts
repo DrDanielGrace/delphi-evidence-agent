@@ -76,8 +76,6 @@ export interface MarketScoreCtx {
   leaderSpyCategoryBoost?: number;
   /** Leader Spy correlation — always research a DIFFERENT angle. */
   forcePotDropping?: boolean;
-  /** A judged $0 submission already exists with this source on this market. */
-  zeroPaySameSource?: boolean;
   /** Inside the Release Sniper -15m..+2h window right now. */
   sniperWindowActive?: boolean;
   /** Learn multiplier 0.7–1.5 from paid (sourceType,language) outcomes. */

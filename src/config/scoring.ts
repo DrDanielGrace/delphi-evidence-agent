@@ -266,7 +266,6 @@ export function isFinal3hSettlementSniper(
       | "existingSubmissionsOnMarket"
       | "remainingSlotsOnMarket"
       | "isUsNwsRiver"
-      | "zeroPaySameSource"
     >
   >,
 ): boolean {
@@ -285,8 +284,7 @@ export function isFinal3hSettlementSniper(
       market.potsRemaining.settlement ?? market.pots.settlement ?? "0",
     ) > 0 &&
     !ctx.isUsNwsRiver &&
-    !isRiverGaugeMarket(market) &&
-    !ctx.zeroPaySameSource
+    !isRiverGaugeMarket(market)
   );
 }
 
@@ -331,8 +329,7 @@ export function scoreMarketForRanking(
       untouchedWithSettlement ||
       (judgementRemainingUsd > 0 && !drainedPot)) &&
     !ctx.isUsNwsRiver &&
-    !isRiverGaugeMarket(market) &&
-    !ctx.zeroPaySameSource;
+    !isRiverGaugeMarket(market);
 
   const listedMs = Date.parse(market.listedAt);
   const brandNew =

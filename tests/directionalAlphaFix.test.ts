@@ -6,7 +6,6 @@
  * 3. Real directional facts (whip count, committee vote, union ballot, roster/
  *    H2H, target-date forecast) pass both deterministic gates.
  * 4. rejected_urls per-market 6h skip (incl. gather never re-fetches).
- * 5. zero_pay_same_source target-date official-feed bypass.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
@@ -349,92 +348,3 @@ describe("gatherPrimaryContent skips rejected URLs without fetching", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 5. zero_pay_same_source — target-date official feed bypass
-// ---------------------------------------------------------------------------
-describe("zero_pay_same_source target-date official feed bypass", () => {
-  it("#1010 fresh Dec-9 Elexon reading bypasses the Dec-8 $0; repeats + news stay blocked", () => {
-    const db = new DelphiDb(":memory:");
-    const addr = "0x" + "9".repeat(40);
-    const elexonMarket = makeMarket({
-      question:
-        "Will GB system demand peak above 39,700 MW at 17:30Z on 9 December 2026?",
-      resolutionCriteria:
-        "Resolves YES if the BMRS INDGEN peak on 2026-12-09 exceeds 39,700 MW.",
-      listedAt: "2026-12-07T00:00:00Z",
-    });
-    const elexonUrl = "https://data.elexon.co.uk/bmrs/api/v1/INDGEN";
-
-    // Earlier Dec-8 Elexon reading was judged $0 (duplicate).
-    const c0 = db.insertCandidate({
-      marketAddress: addr,
-      sourceUrl: elexonUrl,
-      sourceType: "elexon",
-      claim: "Elexon BMRS forecast peak 39,100 MW for 2026-12-08.",
-    });
-    db.recordSubmission({
-      delphiId: "e0",
-      candidateId: c0,
-      marketAddress: addr,
-      sourceType: "elexon",
-      note: "Elexon BMRS forecast peak 39,100 MW for 2026-12-08.",
-    });
-    db.updateSubmissionByDelphiId("e0", {
-      status: "judged",
-      verdict: "duplicate",
-      bountyAmount: "0",
-      judged: true,
-    });
-
-    // A regular news host was also judged $0.
-    const cn = db.insertCandidate({
-      marketAddress: addr,
-      sourceUrl: "https://news.example/grid-peak",
-      sourceType: "news",
-    });
-    db.recordSubmission({
-      delphiId: "n0",
-      candidateId: cn,
-      marketAddress: addr,
-      sourceType: "news",
-      note: "Grid peak forecast.",
-    });
-    db.updateSubmissionByDelphiId("n0", {
-      status: "judged",
-      verdict: "duplicate",
-      bountyAmount: "0",
-      judged: true,
-    });
-
-    // Target-date bypass: candidate cites the exact 2026-12-09 settlement
-    // date no prior $0 row cited -> NOT blocked.
-    expect(
-      db.hasZeroPaySameSource(addr, "elexon", elexonUrl, {
-        market: elexonMarket,
-        claim:
-          "Elexon BMRS day-ahead forecast: peak 40,630 MW at 2026-12-09T17:30Z",
-        note: "Target-date forecast 40,630 MW at 2026-12-09T17:30Z exceeds the 39,700 MW threshold.",
-        createdAt: new Date().toISOString(),
-      }),
-    ).toBe(false);
-
-    // Unchanged same-day repeat (same Dec-8 reading) stays blocked.
-    expect(
-      db.hasZeroPaySameSource(addr, "elexon", elexonUrl, {
-        market: elexonMarket,
-        note: "Elexon BMRS forecast peak 39,100 MW for 2026-12-08.",
-        createdAt: new Date().toISOString(),
-      }),
-    ).toBe(true);
-
-    // Non-official news host $0 stays blocked.
-    expect(
-      db.hasZeroPaySameSource(addr, "news", "https://news.example/other", {
-        market: elexonMarket,
-        note: "Peak will exceed 39,700 MW on 2026-12-09.",
-        createdAt: new Date().toISOString(),
-      }),
-    ).toBe(true);
-
-    db.close();
-  });
-});

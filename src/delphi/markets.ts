@@ -137,8 +137,6 @@ export function rankOpenMarkets(
         lp?.sourceType ?? officialApiMatchName(market);
       const expectedLang =
         detectNativeLanguage(market)?.lang ?? lp?.sourceLanguage ?? "en";
-      const firstHttpDataSource =
-        (market.dataSources ?? []).find((u) => /^https?:/i.test(u)) ?? null;
       const ranking = scoreMarketForRanking(market, {
         nowMs,
         isNewMarket:
@@ -153,12 +151,6 @@ export function rankOpenMarkets(
         categoryAdjustment: categoryAdjustmentFor(market.category),
         potDrop24hUsd: db.potDropUsd(market.address, nowMs) ?? 0,
         isUsNwsRiver: isUsNwsRiverMarket(market),
-        zeroPaySameSource: db.hasZeroPaySameSource(
-          market.address,
-          expectedSourceType,
-          firstHttpDataSource,
-          { market, nowMs },
-        ),
         sniperWindowActive: sniperSet.has(market.address),
         learnMultiplier: db.learnMultiplier(
           expectedSourceType,

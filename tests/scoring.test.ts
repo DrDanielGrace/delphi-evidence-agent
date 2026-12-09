@@ -74,12 +74,6 @@ describe("scoreMarketForRanking", () => {
     );
     expect(river.eligible).toBe(false); // ALL river/gauge markets banned
 
-    const zeroPay = scoreMarketForRanking(makeMarket(), {
-      ...baseCtx,
-      zeroPaySameSource: true,
-    });
-    expect(zeroPay.eligible).toBe(false);
-
     const noSlots = scoreMarketForRanking(makeMarket(), {
       ...baseCtx,
       remainingSlotsOnMarket: 0,

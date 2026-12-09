@@ -30,7 +30,6 @@ import { createHash } from "node:crypto";
 
 export type FactCheckName =
   | "publishedAfterMarketOpened"
-  | "freshEnough"
   | "isOfficialPrimarySource"
   | "hitsResolutionCriteria"
   | "matchesExactSubject"
@@ -44,6 +43,7 @@ export type FactCheckName =
   | "notNonEvent"
   | "noteIntegrity"
   | "sameMarketCooldown"
+  | "notExtremeOddsConfirming"
   | "directionalSignal"
   | "sourceSupportsFact"
   | "checkerUnavailable";
@@ -1722,110 +1722,6 @@ function buildConsolidatedCheckPrompt(
 // ---------------------------------------------------------------------------
 // Freshness gate — English news/press, GitHub/software releases, and
 // sports/chess scores decay in 12h (a competitor already submitted them).
-// Official primary docs (.gov/parliament/court/stats) and local-language
-// primary docs stay valuable for 24h. Brand-new markets (<2h listed, 0
-// submissions) are exempt.
-// ---------------------------------------------------------------------------
-
-export const FRESHNESS_NEWS_MAX_AGE_MS = 24 * 3600 * 1000;
-/** Untouched-market blitz: a 0-submission OPEN market accepts facts up to
- *  72h old — the first submission is what earns the untouched pot. */
-export const FRESHNESS_UNTOUCHED_MAX_AGE_MS = 72 * 3600 * 1000;
-export const FRESHNESS_PRIMARY_MAX_AGE_MS = 48 * 3600 * 1000;
-const NEW_MARKET_WINDOW_MS = 2 * 3600 * 1000;
-
-const GITHUB_HOST = /(^|\.)github\.com$/i;
-const SPORTS_CHESS_RE =
-  /\b(chess|fide|carlsen|nakamura|world\s+championship\s+game|match\s+score|game\s+\d+\s+of\s+\d+|grandmaster|football|soccer|nba|nfl|mlb|nhl|cricket|tennis|olympics?)\b/i;
-
-export function failsFreshnessGate(
-  market: CompetitionMarket,
-  candidate: FactCheckCandidate,
-  opts: { nowMs?: number; marketSubmissionsCount?: number } = {},
-): boolean {
-  const nowMs = opts.nowMs ?? Date.now();
-  const dateMs = parseDateUtcEndOfDayMs(candidate.dateUtc, nowMs);
-  const updMs = parseDateUtcEndOfDayMs(candidate.updatedAtUtc, nowMs);
-  const factMs = Math.max(
-    ...(Number.isFinite(dateMs) ? [dateMs] : []),
-    ...(Number.isFinite(updMs) ? [updMs] : []),
-  );
-  if (!Number.isFinite(factMs)) return false;
-  const ageMs = nowMs - factMs;
-  // Future-dated fixtures are not stale — only positive age fails. Inside
-  // 24h every source type is still fresh.
-  if (ageMs <= FRESHNESS_NEWS_MAX_AGE_MS) return false;
-
-  // Untouched-market blitz: ZERO of our submissions on an open market —
-  // a post-listing fact up to 72h old is still fresh first evidence. The
-  // explicit === 0 check keeps test stubs omitting the count on the
-  // standard 24h/48h caps.
-  if (
-    market.status === "open" &&
-    opts.marketSubmissionsCount === 0 &&
-    ageMs <= FRESHNESS_UNTOUCHED_MAX_AGE_MS
-  ) {
-    return false;
-  }
-
-  // Brand-new market (<2h listed) with zero submissions: even an "old"
-  // page is the first submission — let the novelty gates judge it.
-  const listedMs = Date.parse(market.listedAt);
-  if (
-    Number.isFinite(listedMs) &&
-    nowMs - listedMs < NEW_MARKET_WINDOW_MS &&
-    (opts.marketSubmissionsCount ?? 0) === 0
-  ) {
-    return false;
-  }
-
-  // Untouched $20 full-pot market with zero submissions: the whole pot is
-  // still on the table — let the novelty gates judge staleness, don't
-  // gate out a first entry on an age technicality.
-  const potJudgement = Number(market.pots?.judgement ?? "0");
-  const potRemaining = Number(market.potsRemaining?.judgement ?? "0");
-  if (
-    Number.isFinite(potJudgement) &&
-    potJudgement >= 20_000_000 &&
-    Number.isFinite(potRemaining) &&
-    potRemaining >= potJudgement &&
-    (opts.marketSubmissionsCount ?? 0) === 0
-  ) {
-    return false;
-  }
-
-  const lang = (candidate.sourceLanguage ?? "en").toLowerCase();
-  const isLocalLang = lang !== "en" && lang !== "";
-
-  let host = "";
-  try {
-    host = candidate.sourceUrl
-      ? new URL(candidate.sourceUrl).hostname.toLowerCase()
-      : "";
-  } catch {
-    host = "";
-  }
-  const sType = (candidate.sourceType ?? "").toLowerCase();
-  const blob = `${market.question} ${market.resolutionCriteria ?? ""} ${candidate.claim ?? ""}`;
-
-  const isGithub =
-    GITHUB_HOST.test(host) ||
-    /github|release|tag|version|changelog/.test(sType) ||
-    sType === "github_api";
-  const isSportsChess = SPORTS_CHESS_RE.test(blob) || /chess|sports?/.test(sType);
-  const isOfficial = isOfficialPrimaryDomain(candidate.sourceUrl, market);
-  // English (or untagged) non-official news/press/blog decays in 12h.
-  const isNonOfficialEnglish = !isLocalLang && !isOfficial;
-  if (isGithub || isSportsChess || isNonOfficialEnglish) return true;
-
-  // Official .gov/parliament/court/stats docs and local-language primary
-  // sources stay valuable for 24h.
-  if (isOfficial || isLocalLang) {
-    return ageMs > FRESHNESS_PRIMARY_MAX_AGE_MS;
-  }
-  return true;
-}
-
 // ---------------------------------------------------------------------------
 // Same-market 6h cooldown — two submissions on ONE market inside 6 hours is
 // a wasted slot UNLESS the new evidence is a material delta: a fresh
@@ -2061,8 +1957,31 @@ export function sameDirectionOnly(
   if (!db) return true;
   const locked =
     db.getChosenDirection(market.address) ??
-    (db.getState(`estimated_direction_${market.address}`) as Direction | null);
+    (db.totalSubmissionsOnMarket(market.address) === 0
+      ? (db.getState(
+          `estimated_direction_${market.address}`,
+        ) as Direction | null)
+      : null);
   return !locked || locked === direction;
+}
+
+// ---------------------------------------------------------------------------
+// Extreme-odds confirming — at >=0.88 YES (or <=0.12, i.e. >=0.88 NO) a
+// confirming note adds zero information the market doesn't already price
+// in; contrarian notes stay researchable, contested markets unaffected.
+// ---------------------------------------------------------------------------
+
+export const EXTREME_ODDS_YES_THRESHOLD = 0.88;
+export const EXTREME_ODDS_NO_THRESHOLD = 0.12;
+
+export function failsExtremeOddsConfirmingCheck(
+  market: Pick<CompetitionMarket, "odds">,
+  direction: Direction,
+): boolean {
+  const yes = market.odds.yes;
+  if (direction === "yes" && yes >= EXTREME_ODDS_YES_THRESHOLD) return true;
+  if (direction === "no" && yes <= EXTREME_ODDS_NO_THRESHOLD) return true;
+  return false;
 }
 
 export function isContrarian(
@@ -2165,17 +2084,6 @@ export async function runFactChecks(
   if (!publishedAfterMarketOpened(market, candidate)) {
     failed.push("publishedAfterMarketOpened");
   }
-  // Freshness gate — its own recorded name (staleness, not windowing).
-  if (
-    failsFreshnessGate(market, candidate, {
-      nowMs,
-      marketSubmissionsCount: deps.db
-        ? deps.db.totalSubmissionsOnMarket(market.address)
-        : undefined,
-    })
-  ) {
-    failed.push("freshEnough");
-  }
   // Same-market 6h cooldown — never burn two slots on one market.
   if (failsSameMarketCooldown(deps.db, market, candidate, nowMs)) {
     failed.push("sameMarketCooldown");
@@ -2218,6 +2126,9 @@ export async function runFactChecks(
   }
   if (!sameDirectionOnly(deps.db, market, direction)) {
     failed.push("sameDirectionOnly");
+  }
+  if (failsExtremeOddsConfirmingCheck(market, direction)) {
+    failed.push("notExtremeOddsConfirming");
   }
   // Deterministic halves of the four LLM gates — evaluated here so the
   // checker is never consulted on a deterministic rejection.

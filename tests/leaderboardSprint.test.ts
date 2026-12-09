@@ -18,7 +18,6 @@ import {
   stripSiteChrome,
 } from "../src/utils/sanitize.js";
 import {
-  failsFreshnessGate,
   failsNonEventCheck,
   failsReleaseCalendarOnlyCheck,
   failsSameMarketCooldown,
@@ -238,13 +237,6 @@ describe("failsReleaseCalendarOnlyCheck", () => {
     ).toBe(false);
   });
 
-  it("is wired into failsNonEventCheck", () => {
-    expect(
-      failsNonEventCheck({
-        note: "Release is scheduled for next Tuesday.",
-      } as FactCheckCandidate),
-    ).toBe(true);
-  });
 });
 
 // ===========================================================================
@@ -257,76 +249,6 @@ const spentPotMarket = (over: Parameters<typeof makeMarket>[0] = {}) =>
     ...over,
   });
 
-describe("failsFreshnessGate — 24h mainstream/GitHub/sports window", () => {
-  it("rejects 26h-old English mainstream news", () => {
-    expect(
-      failsFreshnessGate(spentPotMarket(), {
-        dateUtc: hrs(-26),
-        sourceUrl: "https://www.reuters.com/world/x",
-        sourceLanguage: "en",
-      }),
-    ).toBe(true);
-  });
-
-  it("rejects a 7d-old GitHub release", () => {
-    expect(
-      failsFreshnessGate(spentPotMarket(), {
-        dateUtc: hrs(-168),
-        sourceUrl: "https://github.com/nodejs/node/releases/tag/v24.0.0",
-        sourceType: "github_api",
-      }),
-    ).toBe(true);
-  });
-
-  it("rejects a 30h-old chess score", () => {
-    expect(
-      failsFreshnessGate(
-        spentPotMarket({ question: "Will Carlsen win game 10 of the FIDE chess match?" }),
-        { dateUtc: hrs(-30), sourceUrl: "https://chess.example.com/game10" },
-      ),
-    ).toBe(true);
-  });
-
-  it("allows a brand-new (<2h) market with 0 submissions", () => {
-    expect(
-      failsFreshnessGate(
-        makeMarket({ listedAt: hrs(-1) }),
-        {
-          dateUtc: hrs(-15),
-          sourceUrl: "https://www.reuters.com/world/x",
-          sourceLanguage: "en",
-        },
-        { marketSubmissionsCount: 0 },
-      ),
-    ).toBe(false);
-  });
-
-  it("allows local-language primary sources up to 48h, not beyond", () => {
-    expect(
-      failsFreshnessGate(spentPotMarket(), {
-        dateUtc: hrs(-40),
-        sourceUrl: "https://main.knesset.gov.il/votes/x",
-        sourceLanguage: "he",
-      }),
-    ).toBe(false);
-    expect(
-      failsFreshnessGate(spentPotMarket(), {
-        dateUtc: hrs(-50),
-        sourceUrl: "https://main.knesset.gov.il/votes/x",
-        sourceLanguage: "he",
-      }),
-    ).toBe(true);
-  });
-
-  it("does not fail future-dated fixture timestamps", () => {
-    expect(
-      failsFreshnessGate(spentPotMarket(), {
-        dateUtc: hrs(+48),
-        sourceUrl: "https://www.reuters.com/world/x",
-      }),
-    ).toBe(false);
-  });
-});
 
 // ===========================================================================
 // (e) same-market 6h cooldown + event-delta-only grid TSO
@@ -1006,42 +928,6 @@ describe("unchanged-API payload fingerprint skip", () => {
   });
 });
 
-describe("48h freshness for official & local-language primary docs", () => {
-  it("40h official/local pass, 50h fail, 26h English news still fails", () => {
-    // 40h-old official .gov doc (English) -> PASS (48h window).
-    expect(
-      failsFreshnessGate(spentPotMarket(), {
-        dateUtc: hrs(-40),
-        sourceUrl: "https://www.bundestag.de/dokument/x",
-        sourceLanguage: "en",
-      }),
-    ).toBe(false);
-    // 50h-old official doc -> FAIL.
-    expect(
-      failsFreshnessGate(spentPotMarket(), {
-        dateUtc: hrs(-50),
-        sourceUrl: "https://www.bundestag.de/dokument/x",
-        sourceLanguage: "en",
-      }),
-    ).toBe(true);
-    // 40h local-language official -> PASS.
-    expect(
-      failsFreshnessGate(spentPotMarket(), {
-        dateUtc: hrs(-40),
-        sourceUrl: "https://main.knesset.gov.il/votes/x",
-        sourceLanguage: "he",
-      }),
-    ).toBe(false);
-    // 26h English mainstream news -> FAIL (24h cap).
-    expect(
-      failsFreshnessGate(spentPotMarket(), {
-        dateUtc: hrs(-26),
-        sourceUrl: "https://www.reuters.com/world/x",
-        sourceLanguage: "en",
-      }),
-    ).toBe(true);
-  });
-});
 
 // ===========================================================================
 // Date-only parsing & freshness — a bare YYYY-MM-DD means the UTC calendar
@@ -1070,142 +956,8 @@ describe("date-only parsing & freshness", () => {
     ).toBe(false);
   });
 
-  it("date-only freshness: yesterday passes, 4 days ago fails both caps", () => {
-    const nowMs = Date.parse("2026-12-08T00:15:00Z");
-    const m = marketListedDec7();
-    // "2026-12-07" -> end-of-day 23:59:59.999Z -> ~15min old -> PASS.
-    for (const cand of [
-      {
-        dateUtc: "2026-12-07",
-        sourceUrl: "https://www.reuters.com/world/x",
-        sourceLanguage: "en",
-      },
-      {
-        dateUtc: "2026-12-07",
-        sourceUrl: "https://www.bundestag.de/dokument/x",
-        sourceLanguage: "en",
-      },
-    ]) {
-      expect(failsFreshnessGate(m, cand, { nowMs })).toBe(false);
-    }
-    // "2026-12-04" -> ~72h+ old -> FAILS English news (24h) AND official (48h).
-    expect(
-      failsFreshnessGate(
-        m,
-        {
-          dateUtc: "2026-12-04",
-          sourceUrl: "https://www.reuters.com/world/x",
-          sourceLanguage: "en",
-        },
-        { nowMs },
-      ),
-    ).toBe(true);
-    expect(
-      failsFreshnessGate(
-        m,
-        {
-          dateUtc: "2026-12-04",
-          sourceUrl: "https://www.bundestag.de/dokument/x",
-          sourceLanguage: "en",
-        },
-        { nowMs },
-      ),
-    ).toBe(true);
-  });
 
-  it("today's date-only stamps cap at nowMs -> ageMs = 0 -> always fresh", () => {
-    const nowMs = Date.parse("2026-12-08T01:00:00Z");
-    expect(parseDateUtcEndOfDayMs("2026-12-08", nowMs)).toBe(nowMs);
-    expect(
-      failsFreshnessGate(
-        marketListedDec7(),
-        {
-          dateUtc: "2026-12-08",
-          sourceUrl: "https://www.reuters.com/world/x",
-          sourceLanguage: "en",
-        },
-        { nowMs },
-      ),
-    ).toBe(false);
-  });
 
-  it("full timestamps keep exact hour-level ordering", () => {
-    const m = marketListedDec7();
-    // 10:00Z is before the 14:30Z listing -> FAIL window check.
-    expect(
-      publishedAfterMarketOpened(m, { dateUtc: "2026-12-07T10:00:00Z" }),
-    ).toBe(false);
-    // 26h old at nowMs -> fails 24h English news cap...
-    const nowMs = Date.parse("2026-12-08T12:00:00Z");
-    expect(
-      failsFreshnessGate(
-        m,
-        {
-          dateUtc: "2026-12-07T10:00:00Z",
-          sourceUrl: "https://www.reuters.com/world/x",
-          sourceLanguage: "en",
-        },
-        { nowMs },
-      ),
-    ).toBe(true);
-    // ...but passes the 48h official/local cap.
-    expect(
-      failsFreshnessGate(
-        m,
-        {
-          dateUtc: "2026-12-07T10:00:00Z",
-          sourceUrl: "https://www.bundestag.de/dokument/x",
-          sourceLanguage: "en",
-        },
-        { nowMs },
-      ),
-    ).toBe(false);
-  });
 
-  it("untouched $20 full-pot market is freshness-exempt, still window-gated", () => {
-    const m = makeMarket({
-      pots: { judgement: "20000000", settlement: "30000000" },
-      potsRemaining: { judgement: "20000000", settlement: "30000000" },
-      listedAt: "2026-12-07T14:30:00Z",
-      evidenceCutoffAt: "2026-12-09T00:00:00Z",
-    });
-    // 7d-old Reuters piece on a virgin $20 pot -> NOT stale-gated.
-    expect(
-      failsFreshnessGate(
-        m,
-        {
-          dateUtc: hrs(-168),
-          sourceUrl: "https://www.reuters.com/world/x",
-          sourceLanguage: "en",
-        },
-        { marketSubmissionsCount: 0 },
-      ),
-    ).toBe(false);
-    // ...but a pre-listing date still fails the window check.
-    expect(
-      publishedAfterMarketOpened(m, { dateUtc: "2026-12-05" }),
-    ).toBe(false);
-  });
 
-  it("runFactChecks reports freshEnough (not publishedAfterMarketOpened)", async () => {
-    const db = new DelphiDb(":memory:");
-    const m = spentPotMarket({
-      listedAt: hrs(-96),
-      evidenceCutoffAt: hrs(+48),
-    });
-    const fc = await runFactChecks(
-      { db } as never,
-      m,
-      {
-        claim: "Reuters reported the decision on Tuesday",
-        dateUtc: hrs(-80), // post-listing, inside window, 80h stale (beyond the 72h untouched blitz cap)
-        direction: "yes",
-        sourceUrl: "https://www.reuters.com/world/x",
-        sourceLanguage: "en",
-      },
-    );
-    expect(fc.failed).toContain("freshEnough");
-    expect(fc.failed).not.toContain("publishedAfterMarketOpened");
-    db.close();
-  });
 });

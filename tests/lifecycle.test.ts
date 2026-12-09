@@ -192,10 +192,12 @@ describe("processNewlySettledMarkets", () => {
     db.upsertMarket(m);
     db.setChosenDirection(m.address, "no");
     db.recordSubmission({
+      delphiId: "d-paid-sub",
       marketAddress: m.address,
       direction: "no",
-      status: "judged",
+      status: "paid",
     });
+    db.updateSubmissionByDelphiId("d-paid-sub", { bountyAmount: "1000000" });
     const queueNonUrgent = vi.fn();
     const deps = {
       db,

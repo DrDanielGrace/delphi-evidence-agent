@@ -22,7 +22,6 @@ import {
 } from "../src/sources/judgeReadability.js";
 import {
   DIFFERENT_SOURCE_COOLDOWN_MS,
-  failsFreshnessGate,
   failsSameMarketCooldown,
   runFactChecks,
   SAME_SOURCE_COOLDOWN_MS,
@@ -276,33 +275,6 @@ describe("same-source vs different-source cooldown split", () => {
 // 3. Untouched-market blitz: 72h freshness + 0.45/0.55 bar + eligibility
 // ---------------------------------------------------------------------------
 describe("untouched-market blitz", () => {
-  it("72h freshness on a 0-sub open market; 80h fails; 1-sub market stays on standard caps", () => {
-    const listedAt = new Date(Date.now() - 72 * 3600e3).toISOString();
-    // Judgement pot partially consumed — the pre-existing "untouched
-    // FULL-pot is always fresh" escape stays quiet so the 72h cap bites.
-    const m = makeMarket({
-      listedAt,
-      potsRemaining: { judgement: "10000000", settlement: "30000000" },
-    });
-    const c = (hoursAgo: number): FactCheckCandidate => ({
-      claim: "post-listing verified figure",
-      dateUtc: new Date(Date.now() - hoursAgo * 3600e3).toISOString(),
-      direction: "yes",
-      sourceUrl: "https://www.bundestag.de/x",
-    });
-    // 60h-old post-listing fact on a 0-sub open market -> fresh.
-    expect(
-      failsFreshnessGate(m, c(60), { marketSubmissionsCount: 0 }),
-    ).toBe(false);
-    // 80h -> beyond the 72h blitz window -> stale.
-    expect(
-      failsFreshnessGate(m, c(80), { marketSubmissionsCount: 0 }),
-    ).toBe(true);
-    // Same 60h fact on a market we already covered -> standard cap fails.
-    expect(
-      failsFreshnessGate(m, c(60), { marketSubmissionsCount: 1 }),
-    ).toBe(true);
-  });
 
   const passCand = (): FactCheckCandidate => ({
     claim: "Bundestag health committee voted 22 for 14 to recommend PNOG passage on Dec 8.",

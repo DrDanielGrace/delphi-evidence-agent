@@ -706,43 +706,6 @@ describe("Rhine Kaub / Pegelonline ban", () => {
   });
 });
 
-describe("hasZeroPaySameSource", () => {
-  it("blocks same market + same $0 source type or host; allows different", () => {
-    const db = new DelphiDb(":memory:");
-    const addr = "0x" + "7".repeat(40);
-    const cand = db.insertCandidate({
-      marketAddress: addr,
-      sourceUrl: "https://www.ons.gov.uk/economy/x",
-      sourceType: "official_stats",
-    });
-    const sub = db.recordSubmission({
-      delphiId: "d1",
-      candidateId: cand,
-      marketAddress: addr,
-      sourceType: "official_stats",
-    });
-    db.updateSubmissionByDelphiId("d1", {
-      status: "judged",
-      verdict: "accepted",
-      bountyAmount: "0",
-      judged: true,
-    });
-    expect(sub).toBeGreaterThan(0);
-    // Same source type → block.
-    expect(db.hasZeroPaySameSource(addr, "official_stats", null)).toBe(true);
-    // Same hostname, different type → block.
-    expect(
-      db.hasZeroPaySameSource(addr, "parliamentary_record", "https://www.ons.gov.uk/other"),
-    ).toBe(true);
-    // Different source type AND different host → allow.
-    expect(
-      db.hasZeroPaySameSource(addr, "council_report", "https://city.gov/report"),
-    ).toBe(false);
-    // No prior judged submission on another market → allow.
-    expect(db.hasZeroPaySameSource("0x" + "8".repeat(40), "official_stats", null)).toBe(false);
-  });
-});
-
 describe("clearStaleOnDeploy semantics", () => {
   it("clears queued candidates + expires approvals; preserves submissions & keys", () => {
     const db = new DelphiDb(":memory:");
