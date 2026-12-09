@@ -161,6 +161,10 @@ export interface EvidenceCandidate {
   sourceLanguage?: string;
   /** Post-publication update stamp (Last-Modified/dateModified, ISO UTC). */
   updatedAtUtc?: string | null;
+  /** Fast extract+write path: the note was written in the SAME LLM call as
+   *  the extraction — skips the second writer call entirely. */
+  note?: string;
+  summaryOneLine?: string;
   /** A NEW material event (threshold crossing, >=5% shift, new official
    *  alert) — exempts the 6h same-market cooldown. */
   materialDelta?: boolean;
