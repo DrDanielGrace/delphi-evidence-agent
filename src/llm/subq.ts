@@ -188,6 +188,8 @@ export class SubQClient {
     task: SubQTask;
     jsonSchema?: { name: string; schema: Record<string, unknown> };
     label?: string;
+    /** Caller abort (hedge-race loser) — never trips the circuit breaker. */
+    signal?: AbortSignal;
   }): Promise<{ data: T; latencyMs: number; usage: SubQUsage }> {
     this.preflight();
     const effort =
@@ -221,7 +223,9 @@ export class SubQClient {
               }
             : {}),
         }),
-        signal: AbortSignal.timeout(SUBQ_TIMEOUT_MS),
+        signal: args.signal
+          ? AbortSignal.any([AbortSignal.timeout(SUBQ_TIMEOUT_MS), args.signal])
+          : AbortSignal.timeout(SUBQ_TIMEOUT_MS),
       });
       const text = await res.text();
       let body: Record<string, unknown> = {};
@@ -266,8 +270,11 @@ export class SubQClient {
       };
     } catch (e) {
       // Billing guard already persisted/alerted — don't count toward the
-      // transient-failure circuit breaker.
-      if (!(e instanceof SubQBillingError)) this.recordFailure(e);
+      // transient-failure circuit breaker. A caller-aborted hedge loss is
+      // NOT a SubQ outage either.
+      if (!(e instanceof SubQBillingError) && !args.signal?.aborted) {
+        this.recordFailure(e);
+      }
       throw e instanceof SubQError
         ? e
         : new SubQError(e instanceof Error ? e.message : String(e));

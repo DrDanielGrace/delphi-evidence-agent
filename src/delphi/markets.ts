@@ -12,6 +12,18 @@ import {
   matchLocalPrimary,
 } from "../sources/recipes/localPrimary.js";
 
+/** HTTP error from a markets.json fetch — carries the status code so the
+ * scheduler can back off on 429/5xx instead of tight-looping. */
+export class MarketsHttpError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "MarketsHttpError";
+  }
+}
+
 export interface MarketsFetchResult {
   markets: CompetitionMarket[];
   newMarkets: CompetitionMarket[];
@@ -202,7 +214,11 @@ export async function fetchAndStoreMarkets(
       notModified: true,
     };
   }
-  if (!res.ok) throw new Error(`markets.json fetch failed: HTTP ${res.status}`);
+  if (!res.ok)
+    throw new MarketsHttpError(
+      res.status,
+      `markets.json fetch failed: HTTP ${res.status}`,
+    );
   const markets = (await res.json()) as CompetitionMarket[];
   const etag = res.headers.get("etag");
 

@@ -393,7 +393,7 @@ describe("H6 speed", () => {
     db.close();
   });
 
-  it("warm Chromium reuses one instance and auto-recovers after disconnect", async () => {
+  it("no warm singleton — every render launches and closes its own browser", async () => {
     const dir = mkdtempSync(join(tmpdir(), "w2-pw-"));
     await fetchPageContent("http://x.test/a", {
       captureScreenshot: true,
@@ -403,17 +403,11 @@ describe("H6 speed", () => {
       captureScreenshot: true,
       artifactsDir: dir,
     });
-    expect(pw.browsers).toHaveLength(1); // warm reuse, no relaunch
-    // Simulate a crash: disconnect clears the singleton; next render relaunches.
-    pw.browsers[0].connected = false;
-    pw.browsers[0].handlers["disconnected"]?.();
-    await fetchPageContent("http://x.test/c", {
-      captureScreenshot: true,
-      artifactsDir: dir,
-    });
+    // Zero idle Chromium: a fresh launch per render, each closed in finally.
     expect(pw.browsers).toHaveLength(2);
-    await closeWarmBrowser();
-    expect(pw.browsers[1].connected).toBe(false);
+    expect(pw.browsers.every((b) => !b.connected)).toBe(true);
+    await closeWarmBrowser(); // no active render — safe no-op
+    expect(pw.browsers).toHaveLength(2);
   });
 });
 

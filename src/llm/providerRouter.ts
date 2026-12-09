@@ -158,6 +158,14 @@ const OPENROUTER_FREE_MODELS = [
 const GROQ_FALLBACK_MODEL = "openai/gpt-oss-20b";
 const MAX_PROVIDER_ATTEMPTS = 2;
 
+/** Single-attempt checker timeout — a hung/failed Gemini falls through to
+ *  DeepSeek in the SAME request instead of burning a retry sleep. */
+export const CHECKER_GEMINI_TIMEOUT_MS = 8_000;
+/** SubQ→Groq hedge delay on breaking Tier-1 writes. */
+export const HEDGE_DELAY_MS = 4_000;
+/** Groq hedge is skipped entirely once today's Groq usage reaches 900. */
+export const GROQ_HEDGE_MAX_USED_TODAY = 900;
+
 /** Parses Groq-style reset durations: "900ms", "7.5s", "1m30s", "2h". */
 function parseResetDuration(s: string): number | null {
   let total = 0;
@@ -371,18 +379,38 @@ export class ProviderRouter {
     work: (attempt: number) => Promise<{ data: T; tokensIn?: number; tokensOut?: number; meta?: string; on429?: (ms: number) => void }>,
     estTokens = 0,
     mode: QuotaMode = "background",
+    timeoutMs?: number,
+    maxAttempts?: number,
   ): Promise<T> {
     const spec = this.spec(name);
+    const attempts = maxAttempts ?? MAX_PROVIDER_ATTEMPTS;
     this.checkGates(spec, estTokens);
     return this.enqueue(spec, async () => {
       this.checkGates(spec, estTokens); // re-check after queue wait
       let lastErr: unknown;
-      for (let attempt = 0; attempt < MAX_PROVIDER_ATTEMPTS; attempt++) {
+      for (let attempt = 0; attempt < attempts; attempt++) {
         // Atomic quota reservation BEFORE the HTTP request — the slot is
         // consumed even if the attempt fails (a real call still happened).
         const usageId = this.reserveQuota(spec, mode);
         try {
-          const r = await work(attempt);
+          const workP = work(attempt);
+          const r = timeoutMs
+            ? await Promise.race([
+                workP,
+                new Promise<never>((_, rej) =>
+                  setTimeout(
+                    () =>
+                      rej(
+                        new ProviderError(
+                          spec.name,
+                          `timeout after ${timeoutMs}ms`,
+                        ),
+                      ),
+                    timeoutMs,
+                  ).unref?.(),
+                ),
+              ])
+            : await workP;
           if (usageId !== undefined) {
             this.db?.updateApiUsage(usageId, {
               tokensInput: r.tokensIn,
@@ -403,7 +431,7 @@ export class ProviderRouter {
           ) {
             throw e;
           }
-          if (attempt + 1 < MAX_PROVIDER_ATTEMPTS) {
+          if (attempt + 1 < attempts) {
             await this.sleep(800 * 2 ** attempt);
           }
         }
@@ -421,6 +449,8 @@ export class ProviderRouter {
     prompt: string,
     meta?: string,
     mode: QuotaMode = "background",
+    timeoutMs?: number,
+    maxAttempts?: number,
   ): Promise<T> {
     const specName = "gemini_lite";
     if (!this.cfg.geminiApiKey) throw new ProviderError(specName, "GEMINI_API_KEY not configured");
@@ -436,7 +466,7 @@ export class ProviderRouter {
           contents: [{ parts: [{ text: cappedPrompt }] }],
           generationConfig: { temperature: 0.2, responseMimeType: "application/json" },
         }),
-        signal: AbortSignal.timeout(60_000),
+        signal: AbortSignal.timeout(timeoutMs ?? 60_000),
       });
       if (res.status === 429 || res.status === 503) {
         const spec = this.spec(specName);
@@ -466,7 +496,7 @@ export class ProviderRouter {
         tokensOut: json.usageMetadata?.candidatesTokenCount ?? 0,
         meta,
       };
-    }, 0, mode);
+    }, 0, mode, timeoutMs, maxAttempts);
   }
 
   private async openAiCompatCall<T>(
@@ -478,6 +508,7 @@ export class ProviderRouter {
     meta?: string,
     extraHeaders: Record<string, string> = {},
     mode: QuotaMode = "background",
+    signal?: AbortSignal,
   ): Promise<T> {
     if (!apiKey) throw new ProviderError(name, `${name.toUpperCase()}_API_KEY not configured`);
     // COST GUARD: OpenRouter models MUST be :free — anything else bills.
@@ -501,7 +532,9 @@ export class ProviderRouter {
             temperature: 0.2,
             response_format: { type: "json_object" },
           }),
-          signal: AbortSignal.timeout(90_000),
+          signal: signal
+            ? AbortSignal.any([AbortSignal.timeout(90_000), signal])
+            : AbortSignal.timeout(90_000),
         });
         if (res.status === 429) {
           const spec = this.spec(name);
@@ -683,7 +716,7 @@ export class ProviderRouter {
   }
 
   /** Groq with model fallback qwen3.8-27b -> gpt-oss-20b on rate limit. */
-  private async groqJson<T>(prompt: string, label?: string, mode: QuotaMode = "background"): Promise<T> {
+  private async groqJson<T>(prompt: string, label?: string, mode: QuotaMode = "background", signal?: AbortSignal): Promise<T> {
     try {
       return await this.openAiCompatCall<T>(
         "groq",
@@ -694,9 +727,10 @@ export class ProviderRouter {
         label,
         {},
         mode,
+        signal,
       );
     } catch (e) {
-      if (e instanceof ProviderCooldownError || e instanceof ProviderError) {
+      if (!signal?.aborted && (e instanceof ProviderCooldownError || e instanceof ProviderError)) {
         return await this.openAiCompatCall<T>(
           "groq",
           "https://api.groq.com/openai/v1/chat/completions",
@@ -706,6 +740,7 @@ export class ProviderRouter {
           label,
           {},
           mode,
+          signal,
         );
       }
       throw e;
@@ -774,6 +809,159 @@ export class ProviderRouter {
     const result = await this.through(steps);
     if (subqMode === "shadow") this.shadowCall(prompt, opts, result.data);
     return result;
+  }
+
+  /** Groq calls used today (DB api_usage, or memQuota when DB-less). */
+  groqUsedToday(): number {
+    if (this.db) return DAILY_CAPS.groq - this.callsLeftToday("groq");
+    const start = providerDayStartMs(this.spec("groq").resetTz);
+    const st = this.memQuota.get("groq");
+    return st && st.dayStartMs === start ? st.usedToday : 0;
+  }
+
+  /**
+   * HEDGED writing chain — SubQ fires immediately; Groq launches in
+   * parallel after `hedgeDelayMs` (or instantly when SubQ rejects early)
+   * while today's Groq usage stays under GROQ_HEDGE_MAX_USED_TODAY.
+   * First valid JSON wins; the loser's AbortController fires immediately.
+   * Both failing falls back to openrouter > deepseek (standard chain).
+   */
+  async writeHedgedJson<T>(
+    prompt: string,
+    opts: {
+      label?: string;
+      mode?: QuotaMode;
+      hedgeDelayMs?: number;
+      validate?: (data: T) => boolean;
+    } & SubQCallOpts = {},
+  ): Promise<{
+    data: T;
+    provider: ProviderName;
+    model?: string;
+    fastPath: "hedged_subq" | "hedged_groq" | "standard";
+  }> {
+    const mode = opts.mode ?? "background";
+    if (this.effectiveSubqMode() !== "primary" || !this.subq) {
+      const r = await this.writeJson<T>(prompt, opts);
+      return { ...r, fastPath: "standard" };
+    }
+    const subqAc = new AbortController();
+    const groqAc = new AbortController();
+    const validate = opts.validate ?? (() => true);
+    const groqEligible = () =>
+      this.groqUsedToday() < GROQ_HEDGE_MAX_USED_TODAY;
+
+    type RacerResult = { data: T; provider: ProviderName; model?: string };
+    let settled = false;
+    let pending = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let groqStarted = false;
+    const winner = new Promise<RacerResult>((resolve, reject) => {
+      const onSuccess = (r: RacerResult) => {
+        if (settled) return;
+        if (!validate(r.data)) return void onFail(r.provider);
+        settled = true;
+        if (timer) clearTimeout(timer);
+        if (r.provider === "subq") groqAc.abort();
+        else subqAc.abort();
+        resolve(r);
+      };
+      const onFail = (provider: ProviderName) => {
+        pending--;
+        // SubQ died before the hedge fired — launch Groq immediately
+        // instead of waiting out the remaining delay.
+        if (
+          provider === "subq" &&
+          !groqStarted &&
+          !settled &&
+          groqEligible()
+        ) {
+          if (timer) clearTimeout(timer);
+          startGroq();
+        }
+        if (pending <= 0 && !settled) {
+          settled = true;
+          if (timer) clearTimeout(timer);
+          reject(new ProviderError("subq", "hedged writers failed"));
+        }
+      };
+      const startGroq = () => {
+        if (groqStarted || settled || !groqEligible()) return;
+        groqStarted = true;
+        pending++;
+        this.groqJson<T>(prompt, opts.label, mode, groqAc.signal)
+          .then((data) =>
+            onSuccess({
+              data,
+              provider: "groq",
+              model: this.cfg.groqModel,
+            }),
+          )
+          .catch(() => onFail("groq"));
+      };
+      this.subq!.generateJson<T>({
+        prompt: opts.fullPrompt ?? prompt,
+        task: opts.task ?? "extract",
+        label: opts.label,
+        signal: subqAc.signal,
+      })
+        .then((r) =>
+          onSuccess({
+            data: r.data,
+            provider: "subq",
+            model: this.cfg.subqModel,
+          }),
+        )
+        .catch(() => onFail("subq"));
+      pending++;
+      timer = setTimeout(startGroq, opts.hedgeDelayMs ?? HEDGE_DELAY_MS);
+      timer.unref?.();
+    });
+    try {
+      const r = await winner;
+      return {
+        ...r,
+        fastPath: r.provider === "subq" ? "hedged_subq" : "hedged_groq",
+      };
+    } catch {
+      // Both hedged writers failed — straight to the tail of the standard
+      // chain (subq + groq already spent their attempts above).
+      const steps: {
+        provider: ProviderName;
+        model?: string;
+        fn: () => Promise<T>;
+      }[] = [
+        {
+          provider: "openrouter",
+          model: OPENROUTER_FREE_MODELS[0],
+          fn: () =>
+            this.openAiCompatCall<T>(
+              "openrouter",
+              "https://openrouter.ai/api/v1/chat/completions",
+              this.cfg.openrouterApiKey,
+              OPENROUTER_FREE_MODELS[0],
+              prompt,
+              opts.label,
+              {},
+              mode,
+            ),
+        },
+        {
+          provider: "deepseek",
+          model: this.cfg.deepseekModel,
+          fn: () =>
+            this.deepseek
+              .generateJson<T>({
+                prompt,
+                thinking: "disabled",
+                label: opts.label,
+              })
+              .then((r) => r.data),
+        },
+      ];
+      const r = await this.through(steps);
+      return { ...r, fastPath: "standard" };
+    }
   }
 
   /**
@@ -858,7 +1046,14 @@ export class ProviderRouter {
         provider: "gemini_lite",
         model: this.cfg.geminiModel,
         fn: () =>
-          this.geminiCall<T>(this.cfg.geminiModel, prompt, opts.label, mode),
+          this.geminiCall<T>(
+            this.cfg.geminiModel,
+            prompt,
+            opts.label,
+            mode,
+            CHECKER_GEMINI_TIMEOUT_MS,
+            1,
+          ),
       },
       {
         provider: "deepseek",

@@ -1934,9 +1934,18 @@ export class DelphiDb {
   }
 
   updateCandidateStatus(id: number, status: string, blockReason?: string): void {
+    // Terminal positive states clear any stale parking reason (e.g. an
+    // awaiting_checker:<iso> stamp must never linger on a submitted row).
+    const clearReason =
+      blockReason === undefined &&
+      (status === "queued_ready" || status === "submitted");
     this.db
-      .prepare("UPDATE candidates SET status = ?, block_reason = COALESCE(?, block_reason) WHERE id = ?")
-      .run(status, blockReason ?? null, id);
+      .prepare(
+        `UPDATE candidates SET status = ?,
+           block_reason = ${clearReason ? "NULL" : "COALESCE(?, block_reason)"}
+         WHERE id = ?`,
+      )
+      .run(status, ...(clearReason ? [] : [blockReason ?? null]), id);
   }
 
   /** Recent candidates for the reboot top-5 report. */

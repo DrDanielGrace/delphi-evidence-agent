@@ -187,6 +187,90 @@ export function buildNoteWriterPrompt(
   return clip(head + mid + csv, MAX_PROMPT_CHARS);
 }
 
+/**
+ * ONE-call fast extract + write for Tier-1 breaking triggers — the model
+ * returns fully-formed candidates with their submission notes already
+ * written (skips the second writer call entirely on a hot path).
+ */
+export function buildFastExtractAndWritePrompt(
+  market: CompetitionMarket,
+  primaryContent: string,
+  dataSourcesSnippets: string,
+  mainstreamHeadlines: string,
+  existingOwnSubmissions: string,
+  qualifyMode = false,
+  budgetChars = MAX_PROMPT_CHARS,
+): string {
+  const head =
+    `You are an evidence extractor AND note writer for a prediction-market evidence miner — do BOTH in ONE response.
+
+` +
+    `Return ONLY strict JSON, no prose, no markdown fences:
+` +
+    `{"candidates":[{"claim":"...","dateUtc":"YYYY-MM-DD or ISO8601","direction":"yes|no","sourceUrl":"...","sourceTitle":"...","publisher":"...","originalQuote":"...","englishQuote":"...","isLocalLanguage":false,"passesPreFilter":true,"preFilterReason":"...","mathSummary":"...","note":"...","summaryOneLine":"..."}]}
+
+` +
+    `Extraction rules:
+` +
+    `- Novelty pre-check: set passesPreFilter to false ONLY for opinions/speculation/betting odds, non-directional schedule/qualification/format/no-change facts (the DIRECTIONAL SIGNAL TEST applies), or DIRECT repeats of our own submissions — NEVER for mere mainstream-headline or data-source overlap; concrete dated directional facts MUST pass.
+` +
+    `- DIRECTIONAL SIGNAL TEST (HARD REJECT, passesPreFilter=false): reject ANY fact that only states (a) an event/vote/match/strike is scheduled, planned, or on the agenda, (b) teams/participants qualified or a tournament format/bracket structure, (c) a raw weather or grid observation taken more than 18h before the target settlement timestamp, or (d) an inconclusive disclaimer (e.g. "absence of a tally", "does not evidence", "leaving the winner undetermined"). A passing fact MUST be a concrete directional driver that shifts the YES vs NO probability — vote tally, whip count, officer recommendation, pay-offer rejection/acceptance, roster/stand-in/injury, head-to-head form, or a target-date official forecast/reading.
+` +
+    (qualifyMode
+      ? `- QUALIFICATION MODE: external novelty is RELAXED — a fact already visible in the data-source snippets or mainstream headlines may still pass the pre-filter. BUT every extracted fact MUST still be a dated official/primary fact: never a repeat of our own existing submissions, never a projection/forecast restatement, never a non-event/status report, never an opinion.
+`
+      : "") +
+    `- Extract at most 2 distinct, concrete, dated, verifiable facts that directly affect the resolution criteria.
+` +
+    `- For local-language sources, include the exact verbatim originalQuote plus an englishQuote translation.
+` +
+    `- mathSummary: one line describing any calculation (inputs, formula, result) or empty string.
+
+` +
+    `Note-writing rules — for EVERY passing candidate write note (max 1,500 chars, one dated development, plain factual prose):
+` +
+    `- THRESHOLD-GAP MATH (MANDATORY): for EVERY numerical, vote, count, pace, or percentage market, the FIRST 2 SENTENCES MUST lead with explicit threshold-gap math — exact verified reading/tally vs exact market threshold vs computed gap/margin/pace. NEVER open with a bare single number and NO gap math.
+` +
+    `- Then: exact verbatim official line in quotes + UTC timestamp, publisher + direct source URL, and how the fact ties to the named resolution-criteria clause (exact inputs, formula, result).
+` +
+    `- DIRECTIONAL SIGNAL REQUIRED: the note MUST assert a directional driver that shifts YES vs NO probability — never schedule-only, qualification-only, or inconclusive.
+` +
+    `- NEVER address the judge, ask for a verdict, include opinions/odds, or mention internal pipeline words like "candidate", "dateUtc", "isLocalLanguage", "mathSummary", or "CSV preview".
+
+` +
+    `Current UTC time: ${new Date().toISOString()}. Facts dated at or before this time are real; never treat a timestamp as future-dated because it post-dates your training knowledge.
+
+` +
+    `Market question: ${clip(market.question, 500)}
+` +
+    `Resolution criteria:
+${clip(market.resolutionCriteria, 900)}
+`;
+  const tail =
+    `
+
+MARKET-LISTED DATA SOURCE SNIPPETS (facts appearing here are NOT novel):
+${clip(dataSourcesSnippets || "(none)", 700)}` +
+    `
+
+MAINSTREAM NEWS HEADLINES (facts appearing here are NOT novel):
+${clip(mainstreamHeadlines || "(none)", 400)}` +
+    `
+
+OUR OWN EXISTING SUBMISSIONS (do not resubmit the same fact):
+${clip(existingOwnSubmissions || "(none)", 500)}`;
+  const primaryBudget = Math.max(
+    200,
+    Math.min(Math.max(4200, budgetChars - 3600), budgetChars - head.length - tail.length - 80),
+  );
+  const mid =
+    `
+PRIMARY CONTENT (fetched official/primary pages and API results):
+` +
+    `${condensePrimaryContent(primaryContent || "(none)", primaryBudget)}`;
+  return clip(head + mid + tail, budgetChars);
+}
+
 export function buildAdversarialScorerPrompt(
   market: CompetitionMarket,
   note: string,

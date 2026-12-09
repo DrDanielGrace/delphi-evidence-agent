@@ -4,13 +4,14 @@
  *    falls back to the deterministic subject check when the note also adds
  *    material value at the criteria bar — explicit false still rejects, and
  *    source_supports_fact stays strictly fail-closed on false OR missing.
- * 2. malformed_or_empty_json triggers ONE same-provider retry, then a
- *    DeepSeek fallback when gemini_lite produced the bad payload — a pinned
- *    onlyCheckerProvider is never bypassed, and a still-malformed chain
- *    defers as checkerUnavailable (never a cached false failure).
+ * 2. malformed_or_empty_json triggers an INSTANT DeepSeek failover on a
+ *    bad gemini_lite payload (a thrown failover earns one last Gemini shot)
+ *    — a pinned onlyCheckerProvider is never bypassed, and a still-malformed
+ *    chain defers as checkerUnavailable (never a cached false failure).
  */
 import { describe, expect, it, vi } from "vitest";
 import { DelphiDb } from "../src/db/sqlite.js";
+import { CheckerUnavailableError } from "../src/llm/providerRouter.js";
 import {
   runFactChecks,
   type ConsolidatedCheckResult,
@@ -172,14 +173,14 @@ describe("omitted subj fallback", () => {
 describe("malformed_or_empty_json retry", () => {
   const malformed = { reason: "garbage" } as ConsolidatedCheckResult;
 
-  it("retry on gemini_lite passes when attempt 2 returns valid JSON", async () => {
+  it("malformed gemini_lite instantly fails over to deepseek (attempt 2)", async () => {
     const db = new DelphiDb(":memory:");
     let calls = 0;
     const { d, checkGateJson } = deps(db, (o) => {
       calls += 1;
       return calls === 1
         ? { data: malformed, provider: "gemini_lite" }
-        : { data: verdict({}), provider: o?.onlyProvider ?? "gemini_lite" };
+        : { data: verdict({}), provider: o?.onlyProvider ?? "deepseek" };
     });
     const res = await runFactChecks(d, m(), cand());
     expect(res.pass).toBe(true);
@@ -188,19 +189,19 @@ describe("malformed_or_empty_json retry", () => {
       label?: string;
       onlyProvider?: string;
     };
-    expect(second.label).toBe("consolidated_check_retry");
-    expect(second.onlyProvider).toBe("gemini_lite");
+    expect(second.label).toBe("consolidated_check_fallback");
+    expect(second.onlyProvider).toBe("deepseek");
     db.close();
   });
 
-  it("still-malformed retry falls back to deepseek and passes", async () => {
+  it("deepseek failover throwing retries gemini once, then defers", async () => {
     const db = new DelphiDb(":memory:");
     let calls = 0;
-    const { d, checkGateJson } = deps(db, () => {
+    const { d, checkGateJson } = deps(db, (o) => {
       calls += 1;
-      return calls <= 2
-        ? { data: malformed, provider: "gemini_lite" }
-        : { data: verdict({}), provider: "deepseek" };
+      if (calls === 1) return { data: malformed, provider: "gemini_lite" };
+      if (calls === 2) throw new CheckerUnavailableError("deepseek $2 cap");
+      return { data: verdict({}), provider: o?.onlyProvider ?? "gemini_lite" };
     });
     const res = await runFactChecks(d, m(), cand());
     expect(res.pass).toBe(true);
@@ -209,8 +210,8 @@ describe("malformed_or_empty_json retry", () => {
       label?: string;
       onlyProvider?: string;
     };
-    expect(third.label).toBe("consolidated_check_fallback");
-    expect(third.onlyProvider).toBe("deepseek");
+    expect(third.label).toBe("consolidated_check_retry");
+    expect(third.onlyProvider).toBe("gemini_lite");
     db.close();
   });
 

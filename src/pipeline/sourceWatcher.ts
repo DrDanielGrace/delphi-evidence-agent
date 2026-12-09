@@ -23,6 +23,7 @@ import { isReleaseMarket } from "./factChecks.js";
 import { sanitizeScrapedText } from "../utils/sanitize.js";
 import {
   defaultHostGuard,
+  guardedFetch,
   HONEST_BOT_HEADERS,
   INITIAL_HOST_INTERVAL_MS,
   type GuardFetchResult,
@@ -1151,16 +1152,27 @@ function matchRssItemToMarkets(
  * keyed `__rss_seen__` / `rss:<feedId>:<hash16>` — a `previous` row means
  * seen before. The first-ever poll per feed seeds silently (0 triggers).
  */
+/** Per-feed conditional headers — a 15s poll cadence costs nothing when
+ *  every unchanged feed returns a bare 304. */
+const rssCondHeaders = new Map<
+  string,
+  { etag: string | null; lastModified: string | null }
+>();
+
 export async function pollOfficialRssFeeds(
   db: DelphiDb,
   markets: CompetitionMarket[],
   opts: {
     fetchFn?: typeof fetch;
+    guard?: HostGuard;
     nowMs?: number;
     skipInitialSeed?: boolean;
   } = {},
 ): Promise<{ triggers: RssWatchTrigger[]; activeFeedCount: number }> {
-  const fetchFn = opts.fetchFn ?? fetch;
+  // HostGuard-wrapped fetch by default (per-host spacing + backoff);
+  // an injected test fetchFn bypasses the guard entirely.
+  const fetchFn =
+    opts.fetchFn ?? guardedFetch(opts.guard ?? defaultHostGuard);
   const nowMs = opts.nowMs ?? Date.now();
   const active = activeOfficialRssFeedsForMarkets(markets);
   db.setState("active_rss_feeds_count", String(active.length));
@@ -1172,15 +1184,25 @@ export async function pollOfficialRssFeeds(
   }: (typeof active)[number]): Promise<void> => {
     let xml: string;
     try {
+      const cond = rssCondHeaders.get(feed.url);
       const res = await fetchFn(feed.url, {
         headers: {
           "User-Agent": RSS_UA,
           Accept:
             "application/rss+xml,application/atom+xml,application/xml,text/xml,*/*",
+          ...(cond?.etag ? { "If-None-Match": cond.etag } : {}),
+          ...(cond?.lastModified
+            ? { "If-Modified-Since": cond.lastModified }
+            : {}),
         },
         signal: AbortSignal.timeout(10_000),
       });
+      if (res.status === 304) return; // unchanged feed — zero parse work.
       if (!res.ok) return;
+      rssCondHeaders.set(feed.url, {
+        etag: res.headers.get("etag"),
+        lastModified: res.headers.get("last-modified"),
+      });
       xml = await res.text();
     } catch {
       return;

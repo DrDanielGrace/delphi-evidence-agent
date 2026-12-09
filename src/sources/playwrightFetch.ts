@@ -1,5 +1,3 @@
-import { mkdirSync } from "node:fs";
-import { join, resolve } from "node:path";
 import type { Browser } from "playwright";
 import {
   MAX_PDF_BYTES,
@@ -85,15 +83,12 @@ async function withBrowserSlot<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 // ---------------------------------------------------------------------------
-// Warm Chromium singleton — a cold launch costs ~1-3s per page, so ONE
-// headless browser is reused across renders. It restarts automatically on
-// disconnect/crash and idles out after 2 minutes so VPS RAM stays lean.
-// Every render still gets a fresh BrowserContext + Page so cookies/site
-// state never leak across URLs.
+// Per-render Chromium — every Playwright render launches a fresh headless
+// browser and ALWAYS closes it in `finally`, so zero idle Chromium
+// processes ever sit in VPS RAM/CPU between renders. `activeBrowser` tracks
+// only the in-flight render so a mid-render SIGTERM can still close it.
 // ---------------------------------------------------------------------------
-const BROWSER_IDLE_MS = 2 * 60 * 1000;
-let warmBrowser: Browser | null = null;
-let idleTimer: ReturnType<typeof setTimeout> | null = null;
+let activeBrowser: Browser | null = null;
 
 async function launchBrowser(): Promise<Browser> {
   let chromium;
@@ -116,49 +111,15 @@ async function launchBrowser(): Promise<Browser> {
     );
   }
   browser.on("disconnected", () => {
-    if (warmBrowser === browser) warmBrowser = null;
+    if (activeBrowser === browser) activeBrowser = null;
   });
   return browser;
 }
 
-async function getWarmBrowser(): Promise<Browser> {
-  if (idleTimer) {
-    clearTimeout(idleTimer);
-    idleTimer = null;
-  }
-  if (warmBrowser && warmBrowser.isConnected()) return warmBrowser;
-  if (warmBrowser) {
-    const dead = warmBrowser;
-    warmBrowser = null;
-    void dead.close().catch(() => undefined);
-  }
-  warmBrowser = await launchBrowser();
-  return warmBrowser;
-}
-
-/** Arm the idle auto-close — called after every render completes. */
-function scheduleIdleClose(): void {
-  if (idleTimer) clearTimeout(idleTimer);
-  const b = warmBrowser;
-  idleTimer = setTimeout(() => {
-    idleTimer = null;
-    if (warmBrowser === b) {
-      warmBrowser = null;
-      void b?.close().catch(() => undefined);
-    }
-  }, BROWSER_IDLE_MS);
-  // Never let the idle timer keep the process alive on its own.
-  idleTimer.unref?.();
-}
-
-/** Close the shared browser — called from process shutdown. */
+/** Close a mid-flight render's browser — called from process shutdown. */
 export async function closeWarmBrowser(): Promise<void> {
-  if (idleTimer) {
-    clearTimeout(idleTimer);
-    idleTimer = null;
-  }
-  const b = warmBrowser;
-  warmBrowser = null;
+  const b = activeBrowser;
+  activeBrowser = null;
   if (b) await b.close().catch(() => undefined);
 }
 
@@ -179,20 +140,12 @@ async function renderInContext(
     });
     await page.waitForTimeout(500);
     const text = (await page.evaluate("document.body ? document.body.innerText : ''")) as string;
-    let screenshotPath: string | undefined;
-    if (opts.captureScreenshot && opts.artifactsDir) {
-      mkdirSync(resolve(opts.artifactsDir), { recursive: true });
-      const safe = url.replace(/[^a-z0-9]+/gi, "_").slice(0, 60);
-      screenshotPath = join(opts.artifactsDir, `shot_${safe}.png`);
-      await page.screenshot({ path: screenshotPath, fullPage: false });
-    }
     return {
       url,
       finalUrl: page.url(),
       contentType: "text/html",
       text: text.slice(0, MAX_TEXT_CHARS),
       rendered: "playwright",
-      screenshotPath,
       httpStatus: resp?.status(),
     };
   } finally {
@@ -206,22 +159,18 @@ async function playwrightRender(
 ): Promise<PageContent> {
   let lastErr: unknown;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const browser = await getWarmBrowser();
+    const browser = await launchBrowser();
+    activeBrowser = browser;
     try {
-      const out = await renderInContext(browser, url, opts);
-      scheduleIdleClose();
-      return out;
+      return await renderInContext(browser, url, opts);
     } catch (e) {
       lastErr = e;
-      const died =
-        warmBrowser !== browser || browser.isConnected() === false;
-      if (warmBrowser === browser) {
-        warmBrowser = null;
-        void browser.close().catch(() => undefined);
-      }
       // Only a crashed/disconnected browser earns a retry on a fresh
       // instance — page errors (timeouts, bad URLs) propagate immediately.
-      if (!died) throw e;
+      if (browser.isConnected()) throw e;
+    } finally {
+      if (activeBrowser === browser) activeBrowser = null;
+      await browser.close().catch(() => undefined);
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));

@@ -1616,25 +1616,10 @@ async function getCheckerOutcome(
     outcome.provider = res.provider ?? null;
     const firstProvider = outcome.provider;
     if (isMalformedCheckerResult(outcome.result)) {
-      // Malformed/empty JSON is NOT a silent 0 — retry once on the same
-      // provider, then fall back to DeepSeek when gemini_lite produced the
-      // bad payload (a pinned onlyCheckerProvider is never bypassed).
-      try {
-        const r2 = await callChecker(
-          "consolidated_check_retry",
-          deps.onlyCheckerProvider ??
-            (firstProvider === "gemini_lite" ? "gemini_lite" : undefined),
-        );
-        outcome.result = normalizeCheckerResult(r2.data);
-        outcome.provider = r2.provider ?? null;
-      } catch (e) {
-        if (!(e instanceof CheckerUnavailableError)) throw e;
-      }
-      if (
-        isMalformedCheckerResult(outcome.result) &&
-        !deps.onlyCheckerProvider &&
-        firstProvider === "gemini_lite"
-      ) {
+      // Malformed/empty JSON is NOT a silent 0 — INSTANT failover: a bad
+      // gemini_lite payload (unpinned) goes straight to DeepSeek in the
+      // same request, never wasting time on a Gemini retry first.
+      if (!deps.onlyCheckerProvider && firstProvider === "gemini_lite") {
         try {
           const r3 = await callChecker(
             "consolidated_check_fallback",
@@ -1642,6 +1627,31 @@ async function getCheckerOutcome(
           );
           outcome.result = normalizeCheckerResult(r3.data);
           outcome.provider = r3.provider ?? null;
+        } catch (e) {
+          if (!(e instanceof CheckerUnavailableError)) throw e;
+          // DeepSeek down/capped — one last shot on Gemini before deferring.
+          try {
+            const r2 = await callChecker(
+              "consolidated_check_retry",
+              "gemini_lite",
+            );
+            outcome.result = normalizeCheckerResult(r2.data);
+            outcome.provider = r2.provider ?? null;
+          } catch (e2) {
+            if (!(e2 instanceof CheckerUnavailableError)) throw e2;
+          }
+        }
+      } else {
+        // Pinned provider, or deepseek-first (Gemini already down): one
+        // same-provider retry.
+        try {
+          const r2 = await callChecker(
+            "consolidated_check_retry",
+            deps.onlyCheckerProvider ??
+              (firstProvider === "gemini_lite" ? "gemini_lite" : undefined),
+          );
+          outcome.result = normalizeCheckerResult(r2.data);
+          outcome.provider = r2.provider ?? null;
         } catch (e) {
           if (!(e instanceof CheckerUnavailableError)) throw e;
         }

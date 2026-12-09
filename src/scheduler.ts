@@ -11,7 +11,7 @@ import type { DelphiDb, SubmissionRecord } from "./db/sqlite.js";
 import type { CompetitionMarket, MarketRanking } from "./types.js";
 import { parseSettledOutcome } from "./types.js";
 import type { DelphiEvidenceClient } from "./delphi/client.js";
-import { fetchAndStoreMarkets } from "./delphi/markets.js";
+import { fetchAndStoreMarkets, MarketsHttpError } from "./delphi/markets.js";
 import { fetchLeaderboard } from "./delphi/leaderboard.js";
 import {
   autoSubmitAllowed,
@@ -30,6 +30,7 @@ import {
   pollWatchedSources,
 } from "./pipeline/sourceWatcher.js";
 import { isReleaseMarket } from "./pipeline/factChecks.js";
+import { extractThreshold } from "./sources/apiHelpers.js";
 import {
   defaultHostGuard,
   guardedFetch,
@@ -77,14 +78,57 @@ export interface SchedulerDeps extends ResearchDeps {
 }
 
 const SUBMISSION_POLL_MS = 2 * 60 * 1000;
+/** markets.json 429/5xx backoff — poll at 30s for 2 minutes, then resume 5s. */
+export const MARKETS_BACKOFF_INTERVAL_MS = 30 * 1000;
+export const MARKETS_BACKOFF_DURATION_MS = 2 * 60 * 1000;
+
+export function isMarketsBackoffStatus(status: number): boolean {
+  return status === 429 || (status >= 500 && status <= 599);
+}
+
+export function nextMarketsPollIntervalMs(
+  nowMs: number,
+  backoffUntilMs: number,
+): number {
+  return nowMs < backoffUntilMs
+    ? MARKETS_BACKOFF_INTERVAL_MS
+    : POLL_MARKETS_INTERVAL_MS;
+}
+
+/** In-memory hot watchlist — O(1) market lookup for sourceWatch/rssWatch
+ *  instead of scanning latestRanked every trigger. */
+export interface HotMarketEntry {
+  market: CompetitionMarket;
+  ranking: MarketRanking;
+  resolutionCriteria: string;
+  threshold: number | null;
+  odds: { yes: number; no: number };
+}
+
+export function buildHotWatchlist(
+  ranked: { market: CompetitionMarket; ranking: MarketRanking }[],
+): Map<string, HotMarketEntry> {
+  const map = new Map<string, HotMarketEntry>();
+  for (const r of ranked) {
+    map.set(r.market.address, {
+      market: r.market,
+      ranking: r.ranking,
+      resolutionCriteria: r.market.resolutionCriteria ?? "",
+      threshold: extractThreshold(r.market),
+      odds: r.market.odds,
+    });
+  }
+  return map;
+}
+
 const HOUSEKEEP_MS = 5 * 60 * 1000;
 const ARTIFACT_MAX_AGE_MS = 48 * 60 * 60 * 1000; // delete artifacts older than 48h
 const CALENDAR_REBUILD_INTERVAL_MS = 3 * 60 * 60 * 1000; // 3h snipe-calendar rebuild
 const SOURCE_WATCH_INTERVAL_MS = 5 * 1000; // 5s watcher tick — release-race 5s GitHub cadence actually lands every 5s
-const RSS_WATCH_INTERVAL_MS = 60 * 1000; // 60s official RSS/Atom watcher
-const SEARCH_SWEEP_INTERVAL_MS = 8 * 60 * 1000; // 8m periodic refresh
+export const RSS_WATCH_INTERVAL_MS = 15 * 1000; // 15s official RSS/Atom watcher (ETag 304s keep it free)
+export const SEARCH_SWEEP_INTERVAL_MS = 2 * 60 * 1000; // 2m periodic refresh
 const MASTER_TICK_MS = 5 * 1000; // ONE master tick for every scheduled task
-const MAX_WORKER_CONCURRENCY = 10; // market workers never block each other
+export const MAX_WORKER_CONCURRENCY = 4; // 4 normal + 1 dedicated Blitz worker
 const BLOCKED_HOST_ALERT_MS = 6 * 3600e3; // max 1 alert per blocked host per 6h
 const HOST_RECOVERY_ALERT_COOLDOWN_MS = 6 * 3600e3; // max 1 recovery ping per host per 6h
 const HOST_SUMMARY_INTERVAL_MS = 3 * 3600e3; // one host status summary per 3h
@@ -958,6 +1002,9 @@ export function startScheduler(deps: SchedulerDeps): () => void {
     submissionsPerMarket?: number;
   } | null = null;
   let marketsEtag: string | null = null;
+  let marketsBackoffUntilMs = 0;
+  let markets304Count = 0;
+  let hotWatchlist = new Map<string, HotMarketEntry>();
 
   // ---------------------------------------------------------------------
   // Worker pool — priority 100 (new market / burst source change) >
@@ -1106,13 +1153,36 @@ export function startScheduler(deps: SchedulerDeps): () => void {
       }
     };
     if (Date.now() - lastLimitsAt >= 120_000) await refreshLimits();
-    const res = await fetchAndStoreMarkets(deps.db, deps.cfg, {
-      submissionsPerMarket: latestLimits?.submissionsPerMarket,
-      etag: marketsEtag ?? undefined,
-    });
+    let res: Awaited<ReturnType<typeof fetchAndStoreMarkets>>;
+    try {
+      res = await fetchAndStoreMarkets(deps.db, deps.cfg, {
+        submissionsPerMarket: latestLimits?.submissionsPerMarket,
+        etag: marketsEtag ?? undefined,
+      });
+    } catch (e) {
+      if (e instanceof MarketsHttpError && isMarketsBackoffStatus(e.status)) {
+        marketsBackoffUntilMs = Date.now() + MARKETS_BACKOFF_DURATION_MS;
+        console.log(
+          `[markets-poll] HTTP ${e.status} — backing off to 30s polls for ${MARKETS_BACKOFF_DURATION_MS / 1000}s`,
+        );
+        return;
+      }
+      throw e;
+    }
+    marketsBackoffUntilMs = 0;
     if (res.etag) marketsEtag = res.etag;
-    if (res.notModified) return; // keep last rankedOpenMarkets — zero work.
+    if (res.notModified) {
+      markets304Count++;
+      deps.db.setState("markets_poll_304_count", String(markets304Count));
+      if (markets304Count === 1 || markets304Count % 12 === 0) {
+        console.log(
+          `[markets-poll] 304 not-modified (total=${markets304Count})`,
+        );
+      }
+      return; // keep last rankedOpenMarkets — zero work.
+    }
     latestRanked = res.rankedOpenMarkets;
+    hotWatchlist = buildHotWatchlist(latestRanked);
     if (deps.cfg.sourceWatcherEnabled !== false) {
       await featureGuard.runGuarded(
         "sourceWatcher",
@@ -1192,9 +1262,7 @@ export function startScheduler(deps: SchedulerDeps): () => void {
         if (lastMs > 0 && Date.now() - lastMs < 5 * 60_000) continue;
         deps.db.setState(key, String(Date.now()));
         deps.db.clearMarketNoNewEvidence(shock.market.address);
-        const r = latestRanked.find(
-          (x) => x.market.address === shock.market.address,
-        );
+        const r = hotWatchlist.get(shock.market.address);
         enqueue(r ?? { market: shock.market }, 160, "pot_shock", {
           triggerKind: "pot_shock",
           potShockContext: shock.reason,
@@ -1237,9 +1305,7 @@ export function startScheduler(deps: SchedulerDeps): () => void {
           },
         );
         for (const t of triggers) {
-          const r = latestRanked.find(
-            (x) => x.market.address === t.marketAddress,
-          );
+          const r = hotWatchlist.get(t.marketAddress);
           if (r) {
             deps.db.setState(
               `watcher_change_ms_${t.marketAddress}`,
@@ -1286,9 +1352,7 @@ export function startScheduler(deps: SchedulerDeps): () => void {
         );
         for (const t of triggers) {
           deps.db.clearMarketNoNewEvidence(t.marketAddress);
-          const r = latestRanked.find(
-            (x) => x.market.address === t.marketAddress,
-          );
+          const r = hotWatchlist.get(t.marketAddress);
           if (r) {
             enqueue(r, 150, "rss_trigger", {
               triggerKind: "rss_trigger",
@@ -1512,7 +1576,7 @@ export function startScheduler(deps: SchedulerDeps): () => void {
 
   const tick = (): void => {
     if (isPaused(deps.db)) return;
-    if (due("marketsPoll", POLL_MARKETS_INTERVAL_MS)) {
+    if (due("marketsPoll", nextMarketsPollIntervalMs(Date.now(), marketsBackoffUntilMs))) {
       runTask("marketsPoll", pollMarkets);
     }
     if (due("sourceWatch", SOURCE_WATCH_INTERVAL_MS)) {

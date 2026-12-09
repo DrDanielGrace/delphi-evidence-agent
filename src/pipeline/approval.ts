@@ -10,7 +10,6 @@ import {
 } from "../notify/telegram.js";
 import { deadMarketBlockReason, rebuildFreshBeforeSubmit } from "./researcher.js";
 import {
-  applyJudgeReadability,
   sanitizeSubmitLinksAndFiles,
 } from "../sources/judgeReadability.js";
 import { candidateIdempotencyKey } from "../utils/idempotency.js";
@@ -287,22 +286,12 @@ async function submitApproved(
     files,
     note,
   });
-  // Judge readability gate — screenshot + dated quote for walled sources.
-  const readable = await applyJudgeReadability({
-    url: sanitized.links[0] ?? null,
-    note,
-    links: sanitized.links,
-    files: sanitized.files,
-    artifactsDir: deps.cfg.artifactsDir,
-  });
-  note = readable.note;
-  const finalFiles = readable.files;
 
   try {
     const res = await deps.delphi.submitEvidence({
       note,
       links: sanitized.links,
-      files: finalFiles,
+      files: sanitized.files,
       marketAddress: approval.marketAddress,
       idempotencyKey: candidateIdempotencyKey(
         approval.candidateId ?? `ap${approval.id}`,

@@ -8,7 +8,7 @@ import type {
   ScoreCandidate,
 } from "../types.js";
 
-export const POLL_MARKETS_INTERVAL_MS = 30 * 1000; // 30s (markets.json max-age=15 + ETag)
+export const POLL_MARKETS_INTERVAL_MS = 5 * 1000; // 5s (ETag 304s make it free)
 export const LEADERBOARD_INTERVAL_MS = 60 * 60 * 1000; // 60 min
 export const DRY_SPELL_ALERT_MS = 6 * 60 * 60 * 1000; // 6 hours
 export const NOTIFICATION_BATCH_MS = 10 * 60 * 1000; // 10 min calm pacing

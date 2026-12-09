@@ -4,6 +4,7 @@ import type { Config } from "../config/env.js";
 import { isOfficialLiveFeedSource, type DelphiDb } from "../db/sqlite.js";
 import {
   buildExtractAndNoveltyPrompt,
+  buildFastExtractAndWritePrompt,
   buildNoteWriterPrompt,
   buildQueryPlanPrompt,
 } from "../config/prompts.js";
@@ -71,7 +72,6 @@ import {
   syncQualifyMode,
 } from "./qualifyMode.js";
 import {
-  applyJudgeReadability,
   isPdfUrl,
   sanitizeSubmitLinksAndFiles,
 } from "../sources/judgeReadability.js";
@@ -1047,17 +1047,21 @@ export async function gatherPrimaryContent(
   const fetchPagesIntoParts = async (
     pages: SearchResult[],
   ): Promise<number> => {
-    const fetched = await Promise.allSettled(
-      pages.map((r) =>
-        fetchSanitizedPage(r.url, deps.db, {
-          artifactsDir: deps.cfg.artifactsDir,
-          extractPdfFn: opts.extractPdfFn,
-        }),
-      ),
-    );
     let usable = 0;
+    // Bounded 4-way fetch fan-out — fast pages don't wait on a slow one,
+    // and source hosts never see a burst beyond 4 concurrent requests.
+    for (let off = 0; off < pages.length; off += MAX_PAGE_FETCH_CONCURRENCY) {
+      const chunk = pages.slice(off, off + MAX_PAGE_FETCH_CONCURRENCY);
+      const fetched = await Promise.allSettled(
+        chunk.map((r) =>
+          fetchSanitizedPage(r.url, deps.db, {
+            artifactsDir: deps.cfg.artifactsDir,
+            extractPdfFn: opts.extractPdfFn,
+          }),
+        ),
+      );
     fetched.forEach((f, i) => {
-      const r = pages[i];
+      const r = chunk[i];
       const text = f.status === "fulfilled" ? f.value : "";
       // [UPDATED_UTC: iso] stamp from fetchSanitizedPage — carries the
       // page's post-listing update timestamp to the candidate.
@@ -1083,6 +1087,7 @@ export async function gatherPrimaryContent(
         usable += 1;
       }
     });
+    }
     return usable;
   };
   const usablePages = await fetchPagesIntoParts(topPages);
@@ -1331,6 +1336,102 @@ function pendingCard(
  * stops after that many fully-scored sample notes and returns them without
  * submitting (the Delphi client independently hard-blocks submits in dry-run).
  */
+const escapeHtml = (s: string) =>
+  s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+export type FastPathKind =
+  | "structured"
+  | "hedged_subq"
+  | "hedged_groq"
+  | "standard";
+
+/**
+ * <2s deterministic fast-path — a verified structured official feed is
+ * already the exact evidence the judge needs, so the note is built with
+ * zero writer/checker LLM calls. Returns null whenever the payload is not
+ * a clean directional reading (the caller falls back to the LLM path).
+ */
+export function buildStructuredFastNote(
+  market: CompetitionMarket,
+  official: OfficialApiResult,
+): {
+  claim: string;
+  note: string;
+  direction: Direction;
+  dateUtc: string;
+  sourceUrl: string;
+  sourceType: string;
+  summaryOneLine: string;
+} | null {
+  if (official.contextOnly) return null;
+  if (!official.summary || isFetcherErrorText(official.summary)) return null;
+  const summary = official.summary;
+  const stamp = official.sourceUpdatedAtUtc ?? official.retrievedAtUtc;
+
+  let direction: Direction | null = null;
+  switch (official.fetcher) {
+    case "software-release-pipeline": {
+      const negated = /not yet|no matching|0 matching/i.test(summary);
+      if (
+        !negated &&
+        (official.materialDelta === true ||
+          /published|released|tag/i.test(summary))
+      ) {
+        direction = "yes";
+      }
+      break;
+    }
+    case "wikipedia-siteinfo": {
+      const num = (re: RegExp): number | null => {
+        const m = re.exec(summary);
+        return m ? Number(m[1]!.replace(/,/g, "")) : null;
+      };
+      const gap = num(/gap to [\d,]+\s*=\s*(-?[\d,]+)/i);
+      const avg14 = num(/14d=\s*([\d.]+)/i);
+      const requiredPerDay = num(/required rate\s*([\d.]+)\/day/i);
+      if (gap !== null && gap <= 0) direction = "yes";
+      else if (avg14 !== null && requiredPerDay !== null) {
+        direction = avg14 >= requiredPerDay ? "yes" : "no";
+      }
+      break;
+    }
+    case "usdm":
+    case "metar": {
+      if (official.materialDelta !== true) return null;
+      if (/currently\s+MET\b/i.test(summary)) direction = "yes";
+      else if (/currently\s+not\s+met\b/i.test(summary)) direction = "no";
+      break;
+    }
+    default:
+      return null;
+  }
+  if (!direction) return null;
+
+  // Threshold-gap-math first: the fetcher summary already leads with the
+  // exact verified reading vs the market threshold — keep it sentence 1.
+  const cleanSummary = summary.replace(/\.+$/, "");
+  const math = official.mathSummary?.trim().replace(/\.+$/, "");
+  const note = trimNoteToSentence(
+    `${cleanSummary}. ` +
+      (math && !cleanSummary.includes(math) ? `${math}. ` : "") +
+      `"${cleanSummary}" — ${official.publisher}, verified ${stamp} UTC. ` +
+      `Direct source: ${official.sourceUrl}.`,
+    1500,
+  );
+  if (!checkNeutralWording(note).safe) return null;
+  if (failsNoteIntegrityCheck(note)) return null;
+  const claim = (summary.split(/[.;]\s*/)[0] ?? summary).slice(0, 300);
+  return {
+    claim,
+    note,
+    direction,
+    dateUtc: stamp,
+    sourceUrl: official.sourceUrl,
+    sourceType: official.fetcher,
+    summaryOneLine: claim,
+  };
+}
+
 export interface ResearchCycleOpts {
   collectSamples?: number;
   sampleMinOverall?: number;
@@ -1427,6 +1528,7 @@ export async function runResearchCycle(
     item: { market: CompetitionMarket; ranking: MarketRanking },
   ): Promise<void> => {
     const { market, ranking } = item;
+    const discoveredAtMs = Date.now();
     out.marketsConsidered++;
     deps.db.touchLastResearched(market.address);
     // Anti-re-search cooldown bookkeeping: only set once the market gets
@@ -1658,6 +1760,87 @@ export async function runResearchCycle(
       }
       const ownNotes = ownNotesList.join("\n---\n");
 
+      // 3b. STRUCTURED FAST PATH — a verified structured official feed
+      //     (GitHub release/tag, Wikipedia siteinfo, USDM, METAR) becomes
+      //     a deterministic note: 0 writer LLM calls, 0 Playwright, <2s.
+      if (live && autoSubmitAllowed(deps.db) && !requiresHumanApproval(deps.db)) {
+        let structuredDone = false;
+        for (const o of freshOfficial) {
+          const built = buildStructuredFastNote(market, o);
+          if (!built) continue;
+          const fastFc = await runFactChecks(
+            {
+              db: deps.db,
+              router: deps.router,
+              mainstreamHeadlines: async () => headlines,
+              mode: quotaMode,
+              qualifyMode: opts.qualifyMode === true,
+              precisionMode: isPrecisionMode(deps.db.qualificationCounts()),
+              knownMarketNotes: ownNotesList,
+              dataSourcesSnippets,
+              writerProvider: "deterministic",
+            },
+            market,
+            {
+              claim: built.claim,
+              dateUtc: built.dateUtc,
+              direction: built.direction,
+              sourceUrl: built.sourceUrl,
+              sourceType: built.sourceType,
+              note: built.note,
+              materialDelta: o.materialDelta === true,
+              sourceExcerpt: [o.title, o.summary, o.mathSummary]
+                .filter(Boolean)
+                .join(" | "),
+            },
+          );
+          if (!fastFc.pass) continue;
+          const candId = deps.db.insertCandidate({
+            marketAddress: market.address,
+            claim: built.claim,
+            direction: fastFc.direction,
+            sourceUrl: built.sourceUrl,
+            sourceTitle: o.title,
+            note: built.note,
+            status: "queued_ready",
+            attachmentPath: o.csvPath,
+            sourceType: built.sourceType,
+            sourceLanguage: "en",
+            queuePriority:
+              ranking.score + ranking.judgementRemainingUsd + 500,
+            queueFlag:
+              opts.tier1QueueFlag ??
+              (ranking.isSettlementSniper ? "settlement_sniper" : "sniper"),
+          });
+          deps.db.setCandidateIdempotencyKey(
+            candId,
+            candidateIdempotencyKey(candId, market.address, built.note),
+          );
+          deps.db.setCandidateRationale(
+            candId,
+            JSON.stringify({
+              fastPath: "structured",
+              discoveredAtMs,
+              dateUtc: built.dateUtc,
+              sourceExcerpt: o.summary,
+              materialDelta: o.materialDelta === true,
+            }),
+          );
+          structuredDone = true;
+          foundNewEvidence = true;
+          out.candidatesExtracted++;
+          out.notesWritten++;
+          note(
+            `[${market.address}] structured fast-path -> queued_ready (${o.fetcher})`,
+          );
+          break;
+        }
+        if (structuredDone) {
+          void drainSubmitQueue(deps).catch(() => undefined);
+          return;
+        }
+      }
+
       // 4. Gather primary content — localPrimary official-domain queries
       //    run FIRST (SearXNG -> Serper hl/gl -> Tavily -> Grounding -> RSS),
       //    then the generic plan queries fill the rest. Markets whose key
@@ -1733,12 +1916,84 @@ export async function runResearchCycle(
 
       // 5. Extract + novelty pre-filter (reader chain). Never burn an LLM
       //    call on an empty/near-empty page bundle.
+      // Tier-1 breaking triggers get ONE hedged extract+write call — SubQ
+      // immediately, Groq racing in after 4s — producing candidates with
+      // their notes already written (skips the second writer LLM call).
+      const isTier1Breaking =
+        opts.newMarketBlitz === true ||
+        Boolean(opts.rssTrigger) ||
+        Boolean(opts.potShockContext) ||
+        opts.tier1QueueFlag === "settlement_sniper" ||
+        ranking.isSettlementSniper === true ||
+        (ranking.isNewMarket === true && ranking.judgementRemainingUsd >= 19.99);
+      let fastPath: FastPathKind = "standard";
       let candidates: EvidenceCandidate[] = [];
       if (primaryContent.trim().length < 40) {
         note(
           `[${market.address}] extract skipped: no primary content (${primaryContent.trim().length} chars)`,
         );
       } else {
+        if (isTier1Breaking && deps.router?.writeHedgedJson) {
+          try {
+            const hedged = await deps.router.writeHedgedJson<ExtractResponse>(
+              buildFastExtractAndWritePrompt(
+                market,
+                primaryContent,
+                dataSourcesSnippets,
+                headlines.join("\n"),
+                ownNotes,
+                opts.qualifyMode === true,
+              ),
+              {
+                label: "fast-extract-write",
+                mode: quotaMode,
+                task: "extract",
+                marketAddress: market.address,
+                fullPrompt:
+                  deps.router.effectiveSubqMode?.() === "primary" ||
+                  deps.router.effectiveSubqMode?.() === "shadow"
+                    ? buildFastExtractAndWritePrompt(
+                        market,
+                        primaryContent,
+                        dataSourcesSnippets,
+                        headlines.join("\n"),
+                        ownNotes,
+                        opts.qualifyMode === true,
+                        750_000,
+                      )
+                    : undefined,
+                validate: (data) =>
+                  Array.isArray((data as { candidates?: unknown })?.candidates),
+              },
+            );
+            const raw = (Array.isArray(hedged.data)
+              ? hedged.data
+              : hedged.data.candidates ?? []) as EvidenceCandidate[];
+            const usable = raw.filter(
+              (c) =>
+                c.passesPreFilter !== false &&
+                !/hits across|primary pages fetched|targeted queries|pages fetched/i.test(
+                  c.claim ?? "",
+                ) &&
+                !isFetcherErrorText(c.claim) &&
+                !isFetcherErrorText(c.sourceTitle) &&
+                typeof c.note === "string" &&
+                c.note.trim().length > 0,
+            );
+            if (usable.length > 0) {
+              candidates = usable;
+              fastPath = hedged.fastPath;
+              note(
+                `[${market.address}] hedged extract+write: ${usable.length} candidate(s) via ${fastPath}`,
+              );
+            }
+          } catch (e) {
+            note(
+              `[${market.address}] hedged extract+write failed (${e instanceof Error ? e.message : e}) — standard path`,
+            );
+          }
+        }
+        if (candidates.length === 0) {
         const res = await readerJson<ExtractResponse>(
           deps,
           buildExtractAndNoveltyPrompt(
@@ -1797,6 +2052,7 @@ export async function runResearchCycle(
           }
         } else {
           note(`[${market.address}] extraction failed (all reader providers)`);
+        }
         }
       }
       // Official-API computation candidate: always first when a fetcher
@@ -2068,16 +2324,29 @@ export async function runResearchCycle(
           continue;
         }
 
-        // 6. Note writer (deepseek, thinking disabled).
-        const noteRes = await writerJson<NoteResponse>(
-          deps,
-          buildNoteWriterPrompt(market, candidate, csvPreview, {
-            potDropping,
-            secondShot,
-          }),
-          "note-writer",
-          market.address,
-        );
+        // 6. Note writer — hedged fast-path candidates already carry the
+        //    note from the SAME extract call; everyone else takes the
+        //    dedicated writer (subq > groq > openrouter > deepseek).
+        const preNote =
+          typeof candidate.note === "string" ? candidate.note.trim() : "";
+        const noteRes = preNote
+          ? {
+              data: {
+                note: preNote,
+                summaryOneLine: candidate.summaryOneLine ?? "",
+              },
+              provider: `fast_${fastPath}`,
+              model: undefined as string | undefined,
+            }
+          : await writerJson<NoteResponse>(
+              deps,
+              buildNoteWriterPrompt(market, candidate, csvPreview, {
+                potDropping,
+                secondShot,
+              }),
+              "note-writer",
+              market.address,
+            );
         if (!noteRes?.data.note) continue;
         out.notesWritten++;
         const noteText = trimNoteToSentence(noteRes.data.note, 1500);
@@ -2226,6 +2495,9 @@ export async function runResearchCycle(
           // cooldown can exempt a real new event on a 6h-covered market.
           rationale: JSON.stringify({
             materialDelta: candidate.materialDelta === true,
+            fastPath,
+            discoveredAtMs,
+            dateUtc: candidate.dateUtc ?? null,
           }),
         };
         const candidateId = deps.db.insertCandidate({
@@ -2261,6 +2533,16 @@ export async function runResearchCycle(
           candidateId,
           candidateIdempotencyKey(candidateId, market.address, noteText),
         );
+        deps.db.setCandidateRationale(
+          candidateId,
+          JSON.stringify({
+            fastPath,
+            discoveredAtMs,
+            dateUtc: candidate.dateUtc ?? null,
+            sourceExcerpt: (sourceExcerpt ?? "").slice(0, 2500),
+            materialDelta: candidate.materialDelta === true,
+          }),
+        );
 
         if (factRes.checkerUnavailable) {
           // Both checkers (Gemini + DeepSeek) down — NEVER submit. Back off
@@ -2287,6 +2569,8 @@ export async function runResearchCycle(
                 dateUtc: candidate.dateUtc ?? null,
                 sourceExcerpt: (sourceExcerpt ?? "").slice(0, 2500),
                 materialDelta: candidate.materialDelta === true,
+                fastPath,
+                discoveredAtMs,
               }),
             );
             note(
@@ -2403,6 +2687,13 @@ export async function runResearchCycle(
  * runFactChecks on `awaiting_checker` candidates. Passers promote to
  * queued_ready and dispatch immediately; failures reject normally.
  */
+/** Bounded page-fetch fan-out inside gatherPrimaryContent. */
+export const MAX_PAGE_FETCH_CONCURRENCY = 4;
+
+/** Candidates minted <3 minutes ago skip the pre-submit rebuild — they
+ *  just passed the full check suite on data this fresh. */
+export const FRESH_CANDIDATE_SKIP_REBUILD_MS = 3 * 60_000;
+
 /** Transient checker outage backoff — retry in 2 minutes, not tomorrow. */
 export const CHECKER_TRANSIENT_BACKOFF_MS = 2 * 60_000;
 
@@ -2585,16 +2876,32 @@ export async function watchdogStuckCandidates(
 // on every queued_ready AND the 3-minute scheduler timer fires too; only
 // one drain may run at a time so submits never race or double-send.
 let drainRunning = false;
+let drainPending: { deps: ResearchDeps; opts: { utcMinute?: number } } | null =
+  null;
 
 export async function drainSubmitQueue(
   deps: ResearchDeps,
   opts: { utcMinute?: number } = {},
 ): Promise<number> {
-  if (drainRunning) return 0;
   if (!deps.delphi || deps.cfg.dryRun) return 0;
+  if (drainRunning) {
+    // Event-driven re-drain: a candidate that went queued_ready while a
+    // drain is in flight is pushed the instant this drain finishes —
+    // never held for the next scheduler tick.
+    drainPending = { deps, opts };
+    return 0;
+  }
   drainRunning = true;
   try {
-    return await drainSubmitQueueInner(deps, opts);
+    let sent = 0;
+    for (;;) {
+      sent += await drainSubmitQueueInner(deps, opts);
+      if (!drainPending) return sent;
+      const next = drainPending;
+      drainPending = null;
+      deps = next.deps;
+      opts = next.opts;
+    }
   } finally {
     drainRunning = false;
   }
@@ -2677,7 +2984,15 @@ async function drainSubmitQueueInner(
 
     // Rebuild from FRESH data right before submitting (entry-state + limits
     // re-check, fresh official fetch + CSV, direction-flip guard, new note).
-    const rebuild = await rebuildFreshBeforeSubmit(
+    // A candidate minted <3 minutes ago just passed the full suite — the
+    // rebuild would only add latency, so fresh candidates skip it (the
+    // zero-cost safety checks above already re-ran).
+    const candAgeMs = c.createdAt
+      ? Math.max(0, Date.now() - Date.parse(c.createdAt))
+      : Infinity;
+    const rebuild = candAgeMs < FRESH_CANDIDATE_SKIP_REBUILD_MS
+      ? { ok: true as const, official: [] }
+      : await rebuildFreshBeforeSubmit(
       market,
       {
         direction: c.direction,
@@ -2692,8 +3007,8 @@ async function drainSubmitQueueInner(
         skipOfficialRefetch:
           c.queueFlag === "sniper" && c.sourceType === "github_api",
       },
-      deps,
-    );
+        deps,
+      );
     if (!rebuild.ok) {
       deps.db.updateCandidateStatus(
         c.id,
@@ -2720,22 +3035,7 @@ async function drainSubmitQueueInner(
     // for an unverified URL) and oversized CSVs compact to header + leading
     // rows so the judge's truncating reader always sees the verified figures.
     const sanitized = await sanitizeSubmitLinksAndFiles({ links, files, note });
-    // Judge readability gate — bot-walled/JS-only sources get a dated quote
-    // + a Playwright screenshot attachment (never exceeding the 3-item cap;
-    // a stripped raw-JSON link also never gets a screenshot attempt).
-    const readable = await applyJudgeReadability({
-      url: sanitized.links[0] ?? null,
-      note,
-      links: sanitized.links,
-      files: sanitized.files,
-      artifactsDir: deps.cfg.artifactsDir,
-    });
-    if (readable.check?.blockedErrorPage) {
-      deps.db.updateCandidateStatus(c.id, "blocked", "source_blocked_error_page");
-      continue;
-    }
-    note = readable.note;
-    const finalFiles = readable.files;
+    const finalFiles = sanitized.files;
     // Same-market 6h cooldown right before the wire — two queued candidates
     // can NEVER submit 8 minutes apart without a material delta.
     if (market && failsSameMarketCooldown(deps.db, market, {
@@ -2800,16 +3100,33 @@ async function drainSubmitQueueInner(
       deps.db.setState("last_submitted_at", new Date().toISOString());
       deps.db.setChosenDirection(c.marketAddress, c.direction);
       deps.db.updateCandidateStatus(c.id, "submitted");
+      let meta: { fastPath?: FastPathKind; discoveredAtMs?: number } = {};
+      try {
+        meta = JSON.parse(c.rationale ?? "{}");
+      } catch {
+        /* unparseable rationale — defaults below */
+      }
+      const changeAt0 = Number(
+        deps.db.getState(`watcher_change_ms_${c.marketAddress}`) ?? 0,
+      );
+      const discoveredAtMs =
+        meta.discoveredAtMs ??
+        (changeAt0 > 0 ? changeAt0 : Date.parse(c.createdAt));
+      const fastPath: FastPathKind = meta.fastPath ?? "standard";
+      const discoveryToSubmitMs = Math.max(0, Date.now() - discoveredAtMs);
       const elapsedMs = Math.max(0, Date.now() - Date.parse(c.createdAt));
       console.log(
-        `[submit] candidate=${c.id} market=${c.marketAddress} elapsedMs=${elapsedMs}`,
+        `[submit] candidate=${c.id} market=${c.marketAddress} fastPath=${fastPath} discoveryToSubmitMs=${discoveryToSubmitMs} elapsedMs=${elapsedMs}`,
+      );
+      deps.telegram?.queueNonUrgent(
+        `⚡ <b>Submitted #${rowId}</b> (${(c.direction ?? "").toUpperCase()}) · ` +
+          `<code>${fastPath}</code> · <b>${(discoveryToSubmitMs / 1000).toFixed(1)}s</b>\n` +
+          `${escapeHtml(market.question.slice(0, 90))}`,
       );
       deps.db.setState("last_submit_latency_ms", String(elapsedMs));
       // Change→submit latency: if this market's submit traces back to a
       // watched-source trigger, record the delta + rolling average.
-      const changeAt = Number(
-        deps.db.getState(`watcher_change_ms_${c.marketAddress}`) ?? 0,
-      );
+      const changeAt = changeAt0;
       if (changeAt > 0) {
         const delta = Math.max(0, Date.now() - changeAt);
         const n = Number(deps.db.getState("avg_change_to_submit_n") ?? 0);
@@ -2972,7 +3289,11 @@ export async function handleReleaseRaceTrigger(
       // A sniper event (tag pushed / release published / new listing) is a
       // material delta by definition — it may legitimately submit minutes
       // after a prior note on the same market.
-      rationale: JSON.stringify({ materialDelta: true }),
+      rationale: JSON.stringify({
+        materialDelta: true,
+        fastPath: "structured",
+        discoveredAtMs: trigger.detectedAtMs,
+      }),
     },
     queuePriority: 100_000,
     queueFlag: "sniper",
