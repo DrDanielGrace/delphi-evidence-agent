@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>404 · Page Not Found · Creative Grace</title>
+<meta name="description" content="The page you are looking for does not exist on the Creative Grace testnet hub.">
+<meta name="robots" content="noindex">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Creative Grace">
+<meta property="og:title" content="404 · Page Not Found · Creative Grace">
+<meta property="og:description" content="The page you are looking for does not exist.">
+<meta property="og:image" content="https://creativegrace.tech/images/creative-grace-og.png">
+<meta name="twitter:card" content="summary_large_image">
+<script>
+try {
+  var m = document.cookie.match(/(?:^|;\s*)cg-theme=(dark|light)/);
+  var t = m ? m[1] : localStorage.getItem("cg-theme");
+  if (t !== "dark" && t !== "light") t = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  document.documentElement.dataset.theme = t;
+} catch (e) { document.documentElement.dataset.theme = "dark"; }
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Schibsted+Grotesk:wght@400..800&family=JetBrains+Mono:wght@400..700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/assets/cg-shell.css?v=20261209">
+<link rel="stylesheet" href="/assets/testnet.css">
+</head>
+<body>
+<div class="cg-app">
+  <aside class="cg-rail" id="cgRail" aria-label="Primary"></aside>
+  <div class="cg-scrim" id="cgScrim"></div>
+  <header class="cg-topbar" id="cgTopbar"></header>
+  <main class="cg-main">
+    <div class="cg-canvas">
+      <div class="tn-404">
+        <div class="tn-404-code">404</div>
+        <h1 class="cg-title">Signal Lost</h1>
+        <p class="cg-sub" style="text-align:center">This route is not part of the testnet hub. It may have moved, or the link may be off course.</p>
+        <div class="tn-404-btns">
+          <a class="cg-btn cg-btn-primary" href="/">Testnet Hub</a>
+          <a class="cg-btn" href="/trac/">Trac &amp; RESET Monitor</a>
+          <a class="cg-btn" href="/flop/">FLOP Fleet Monitor</a>
+          <a class="cg-btn" href="https://creativegrace.tech" target="_blank" rel="noopener">creativegrace.tech ↗</a>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+<script src="/assets/cg-shell.js?v=20261209"></script>
+</body>
+</html>

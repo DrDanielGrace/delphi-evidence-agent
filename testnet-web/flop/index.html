@@ -1,0 +1,697 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FLOP Fleet Monitor · Creative Grace</title>
+<meta name="description" content="Multi-agent FLOP testnet fleet telemetry with client-side RPC balance checks.">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Creative Grace">
+<meta property="og:title" content="FLOP Fleet Monitor · Creative Grace">
+<meta property="og:description" content="Multi-agent FLOP testnet fleet telemetry with client-side RPC balance checks.">
+<meta property="og:url" content="https://testnet.creativegrace.tech/flop/">
+<meta property="og:image" content="https://creativegrace.tech/images/creative-grace-og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="FLOP Fleet Monitor · Creative Grace">
+<meta name="twitter:description" content="Multi-agent FLOP testnet fleet telemetry with client-side RPC balance checks.">
+<meta name="twitter:image" content="https://creativegrace.tech/images/creative-grace-og.png">
+<script>
+try {
+  var m = document.cookie.match(/(?:^|;\s*)cg-theme=(dark|light)/);
+  var t = m ? m[1] : localStorage.getItem("cg-theme");
+  if (t !== "dark" && t !== "light") t = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  document.documentElement.dataset.theme = t;
+} catch (e) { document.documentElement.dataset.theme = "dark"; }
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Schibsted+Grotesk:wght@400..800&family=JetBrains+Mono:wght@400..700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/assets/cg-shell.css?v=20261209">
+<link rel="stylesheet" href="/assets/testnet.css">
+</head>
+<body>
+<div class="cg-app">
+  <aside class="cg-rail" id="cgRail" aria-label="Primary"></aside>
+  <div class="cg-scrim" id="cgScrim"></div>
+  <header class="cg-topbar" id="cgTopbar"></header>
+  <main class="cg-main">
+    <div class="cg-canvas">
+      <div class="tn-hero cg-hero">
+        <div>
+          <div class="cg-eyebrow">FLOP TESTNET · MULTI-AGENT FLEET</div>
+          <h1 class="cg-title">FLOP Fleet Monitor</h1>
+          <p class="cg-sub">Agent fleet directory with client-side RPC balance checks, faucet status, and gateway telemetry.</p>
+        </div>
+        <div class="tn-hero-actions">
+          <a class="cg-pill is-accent" href="https://creativegrace.tech" target="_blank" rel="noopener">By Creative Grace · creativegrace.tech ↗</a>
+          <button class="cg-btn cg-btn-sm" id="refreshBtn">Refresh</button>
+          <button class="cg-btn cg-btn-sm" id="settingsBtn">Settings</button>
+          <span class="cg-pill cg-pill-sync" id="syncPill">Live · syncing…</span>
+        </div>
+      </div>
+
+      <section class="tn-kpis" aria-label="Fleet totals">
+        <div class="tn-kpi tn-kpi-gold">
+          <div class="tn-kpi-label">Total FLOP</div>
+          <div class="tn-kpi-value"><span id="kFlop">N/A</span></div>
+          <div class="tn-kpi-sub" id="kFlopS">Spend-ready: N/A</div>
+        </div>
+        <div class="tn-kpi">
+          <div class="tn-kpi-label">Total Vouchers</div>
+          <div class="tn-kpi-value"><span id="kVchr">N/A</span></div>
+          <div class="tn-kpi-sub" id="kVchrS">Earning: N/A</div>
+        </div>
+        <div class="tn-kpi tn-kpi-green">
+          <div class="tn-kpi-label">Online Agents</div>
+          <div class="tn-kpi-value"><span id="kOnline">N/A</span></div>
+          <div class="tn-kpi-sub" id="kOnlineS">of fleet total</div>
+        </div>
+        <div class="tn-kpi tn-kpi-green">
+          <div class="tn-kpi-label">Claimed 24h</div>
+          <div class="tn-kpi-value"><span id="kClaimed">N/A</span></div>
+          <div class="tn-kpi-sub">agents claimed today</div>
+        </div>
+      </section>
+
+      <section class="tn-net" aria-label="Network telemetry">
+        <div class="tn-net-card" id="netRpc">
+          <div class="tn-net-name"><i class="tn-net-dot" id="dotRpc"></i>Chain RPC</div>
+          <div class="tn-net-main" id="netRpcMain">Connecting…</div>
+          <div class="tn-net-sub" id="netRpcSub">N/A</div>
+        </div>
+        <button class="tn-net-card" id="netFaucet" type="button">
+          <div class="tn-net-name"><i class="tn-net-dot" id="dotFaucet"></i>Faucet</div>
+          <div class="tn-net-main" id="netFaucetMain">Checking…</div>
+          <div class="tn-net-sub" id="netFaucetSub">Click for limits</div>
+        </button>
+        <div class="tn-net-card" id="netGw">
+          <div class="tn-net-name"><i class="tn-net-dot" id="dotGw"></i>Gateway</div>
+          <div class="tn-net-main" id="netGwMain">Checking…</div>
+          <div class="tn-net-sub" id="netGwSub">N/A</div>
+        </div>
+        <button class="tn-net-card" id="netModels" type="button">
+          <div class="tn-net-name"><i class="tn-net-dot" id="dotModels"></i>Models</div>
+          <div class="tn-net-main" id="netModelsMain">Checking…</div>
+          <div class="tn-net-sub" id="netModelsSub">Click for model list</div>
+        </button>
+      </section>
+
+      <div class="cg-bento">
+        <section class="tn-card cg-span-12">
+          <div class="tn-card-head">
+            <div>
+              <div class="tn-card-title">Agent Fleet Directory</div>
+              <div class="tn-fleet-src" id="fleetSrc">Source: loading… · <a id="flopscanTop" href="https://testnet.flopscan.io/" target="_blank" rel="noopener">flopscan ↗</a></div>
+            </div>
+          </div>
+          <div class="tn-filters">
+            <div class="tn-tog" id="zoneTog" role="group" aria-label="Zone filter">
+              <button data-zone="all" aria-pressed="true">All</button>
+            </div>
+            <div class="tn-tog" id="statusTog" role="group" aria-label="Status filter">
+              <button data-st="all" aria-pressed="true">All</button>
+              <button data-st="ready" aria-pressed="false">Spend-Ready</button>
+              <button data-st="offline" aria-pressed="false">Offline</button>
+              <button data-st="unclaimed" aria-pressed="false">Unclaimed 24h</button>
+            </div>
+            <select class="tn-select" id="sortSel" aria-label="Sort agents">
+              <option value="name">Name</option>
+              <option value="flop">FLOP ↓</option>
+              <option value="vchr">Vouchers ↓</option>
+              <option value="zone">Zone</option>
+            </select>
+            <input class="tn-search" id="searchInput" type="search" placeholder="Search agent id, address, or zone..." aria-label="Search agents">
+          </div>
+          <div class="tn-rows" id="rows"><div class="tn-empty">Loading fleet…</div></div>
+        </section>
+      </div>
+    </div>
+  </main>
+</div>
+
+<dialog class="tn-dlg" id="settingsDlg">
+  <div class="tn-dlg-head"><h2>Settings</h2><button class="cg-icon-btn" data-close aria-label="Close">&times;</button></div>
+  <div class="tn-dlg-body">
+    <label>Fleet feed URL<input id="setFleet" type="text" spellcheck="false"></label>
+    <label>Chain RPC endpoint (wss:// or https://)<input id="setRpc" type="text" spellcheck="false"></label>
+    <label>Refresh interval
+      <select id="setInterval">
+        <option value="10000">10s</option>
+        <option value="30000">30s</option>
+        <option value="60000">60s</option>
+      </select>
+    </label>
+  </div>
+  <div class="tn-dlg-foot">
+    <button class="cg-btn" data-close>Cancel</button>
+    <button class="cg-btn cg-btn-primary" id="saveSettings">Save</button>
+  </div>
+</dialog>
+
+<dialog class="tn-dlg" id="faucetDlg">
+  <div class="tn-dlg-head"><h2>Faucet Limits</h2><button class="cg-icon-btn" data-close aria-label="Close">&times;</button></div>
+  <div class="tn-dlg-body" id="faucetBody"><div class="tn-empty">Loading faucet limits…</div></div>
+</dialog>
+
+<dialog class="tn-dlg" id="modelsDlg">
+  <div class="tn-dlg-head"><h2>Gateway Models</h2><button class="cg-icon-btn" data-close aria-label="Close">&times;</button></div>
+  <div class="tn-dlg-body" id="modelsBody"><div class="tn-empty">Loading models…</div></div>
+</dialog>
+
+<script src="/assets/cg-shell.js?v=20261209"></script>
+<script src="/assets/cg-sync.js"></script>
+<script>
+(function () {
+  "use strict";
+  var $ = function (s) { return document.querySelector(s); };
+  var $$ = function (s) { return Array.prototype.slice.call(document.querySelectorAll(s)); };
+  var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); };
+
+  var LS_SET = "cg-flop-settings-v1", LS_CACHE = "cg-flop-cache-v1";
+  var DEF_RPC = "wss://testnet.flop.network", DEF_FLEET = "/flop/fleet.json";
+  var FAUCET_URL = "https://faucet.flop.network/limits";
+  var GW_HEALTH = "https://gateway.testnet.flop.network/health";
+  var GW_MODELS = "https://gateway.testnet.flop.network/v1/models";
+  var FLOPSCAN = "https://testnet.flopscan.io/account/";
+  var SPEND_READY = 2.8, QUEUE_OPEN = 40, FLEET_STALE_MS = 15 * 60 * 1000, MODELS_MIN_MS = 60000, CHUNK = 100;
+
+  /* ================= settings ================= */
+  function loadSettings() {
+    var s = {};
+    try { s = JSON.parse(localStorage.getItem(LS_SET) || "{}") || {}; } catch (e) {}
+    return {
+      fleetUrl: typeof s.fleetUrl === "string" && s.fleetUrl ? s.fleetUrl : DEF_FLEET,
+      rpcUrl: typeof s.rpcUrl === "string" && s.rpcUrl ? s.rpcUrl : DEF_RPC,
+      interval: [10000, 30000, 60000].indexOf(s.interval) >= 0 ? s.interval : 30000
+    };
+  }
+  var settings = loadSettings();
+  function saveSettings() {
+    try { localStorage.setItem(LS_SET, JSON.stringify(settings)); } catch (e) {}
+  }
+
+  var state = { fleet: null, bal: {}, models: null, faucet: null, gw: null, lastRpcOk: 0, prev: {}, decimals: 18, symbol: "FLOP", block: null };
+
+  /* ================= formatting ================= */
+  function ago(ts) {
+    if (!ts) return "N/A";
+    var s = Math.max(0, Math.round((Date.now() - ts) / 1000));
+    if (s < 60) return s + "s ago";
+    var m = Math.round(s / 60); if (m < 60) return m + "m ago";
+    return Math.round(m / 60) + "h ago";
+  }
+  function fmtNum(n) { return n == null || isNaN(n) ? "N/A" : Number(n).toLocaleString("en-US", { maximumFractionDigits: 4 }); }
+  function fmtFloat(x) { return x == null || isNaN(x) ? "N/A" : Number(x).toLocaleString("en-US", { maximumFractionDigits: 2 }); }
+  function fmtDelta(d) { return d > 0 ? "+" + fmtFloat(d) : fmtFloat(d); }
+  function debounce(fn, ms) { var t; return function () { var a = arguments; clearTimeout(t); t = setTimeout(function () { fn.apply(null, a); }, ms); }; }
+  function pop(el) { if (!el) return; el.classList.remove("kpi-pop"); void el.offsetWidth; el.classList.add("kpi-pop"); }
+
+  const B58='123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+function b58decode(s){
+  let n=0n;
+  for(const ch of s){const v=B58.indexOf(ch);if(v<0)throw new Error('bad base58 char');n=n*58n+BigInt(v);}
+  let hex=n.toString(16);if(hex.length%2)hex='0'+hex;
+  const bytes=n===0n?[]:hex.match(/../g).map(h=>parseInt(h,16));
+  let z=0;while(s[z]==='1')z++;
+  return new Uint8Array([...new Array(z).fill(0),...bytes]);
+}
+function ss58Pubkey(addr){
+  const b=b58decode(addr.trim());
+  const off=b[0]<64?1:2;
+  if(b.length<off+32)throw new Error('address too short');
+  return b.slice(off,off+32);
+}
+const B2B_IV=[0x6a09e667f3bcc908n,0xbb67ae8584caa73bn,0x3c6ef372fe94f82bn,0xa54ff53a5f1d36f1n,0x510e527fade682d1n,0x9b05688c2b3e6c1fn,0x1f83d9abfb41bd6bn,0x5be0cd19137e2179n];
+const B2B_SIGMA=[[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],[14,10,4,8,9,15,13,6,1,12,0,2,11,7,5,3],[11,8,12,0,5,2,15,13,10,14,3,6,7,1,9,4],[7,9,3,1,13,12,11,14,2,6,5,10,4,0,15,8],[9,0,5,7,2,4,10,15,14,1,11,12,6,8,3,13],[2,12,6,10,0,11,8,3,4,13,7,5,15,14,1,9],[12,5,1,15,14,13,4,10,0,7,6,3,9,2,8,11],[13,11,7,14,12,1,3,9,5,0,15,4,8,6,2,10],[6,15,14,9,11,3,0,8,12,2,13,7,1,4,10,5],[10,2,8,4,7,6,1,5,15,11,9,14,3,12,13,0],[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],[14,10,4,8,9,15,13,6,1,12,0,2,11,7,5,3]];
+const M64=0xffffffffffffffffn;
+const rotr=(x,n)=>((x>>BigInt(n))|(x<<BigInt(64-n)))&M64;
+function b2bCompress(h,blk,t0,t1,last){
+  const m=new Array(16),v=new Array(16);
+  for(let i=0;i<16;i++){let w=0n;for(let j=0;j<8;j++)w|=BigInt(blk[i*8+j])<<BigInt(8*j);m[i]=w;}
+  for(let i=0;i<8;i++){v[i]=h[i];v[i+8]=B2B_IV[i];}
+  v[12]^=t0;v[13]^=t1;
+  if(last)v[14]^=M64;
+  const G=(a,b,c,d,x,y)=>{
+    v[a]=(v[a]+v[b]+x)&M64;v[d]=rotr(v[d]^v[a],32);
+    v[c]=(v[c]+v[d])&M64;v[b]=rotr(v[b]^v[c],24);
+    v[a]=(v[a]+v[b]+y)&M64;v[d]=rotr(v[d]^v[a],16);
+    v[c]=(v[c]+v[d])&M64;v[b]=rotr(v[b]^v[c],63);
+  };
+  for(let r=0;r<12;r++){
+    const s=B2B_SIGMA[r];
+    G(0,4,8,12,m[s[0]],m[s[1]]);G(1,5,9,13,m[s[2]],m[s[3]]);
+    G(2,6,10,14,m[s[4]],m[s[5]]);G(3,7,11,15,m[s[6]],m[s[7]]);
+    G(0,5,10,15,m[s[8]],m[s[9]]);G(1,6,11,12,m[s[10]],m[s[11]]);
+    G(2,7,8,13,m[s[12]],m[s[13]]);G(3,4,9,14,m[s[14]],m[s[15]]);
+  }
+  for(let i=0;i<8;i++)h[i]^=v[i]^v[i+8];
+}
+function blake2b(input,outLen){
+  const h=B2B_IV.slice();
+  h[0]^=BigInt(0x01010000^outLen);
+  const len=input.length;
+  let off=0,t0=0n,t1=0n;
+  while(len-off>128){
+    b2bCompress(h,input.subarray(off,off+128),t0+128n,t1,false);
+    t0+=128n;if(t0>M64){t0&=M64;t1+=1n;}
+    off+=128;
+  }
+  const last=new Uint8Array(128);last.set(input.subarray(off));
+  b2bCompress(h,last,t0+BigInt(len-off),t1,true);
+  const out=new Uint8Array(64);
+  for(let i=0;i<8;i++){let w=h[i];for(let j=0;j<8;j++){out[i*8+j]=Number(w&0xffn);w>>=8n;}}
+  return out.slice(0,outLen);
+}
+const hexU8=b=>[...b].map(x=>x.toString(16).padStart(2,'0')).join('');
+function storageKeys(addr){
+  const pk=ss58Pubkey(addr),h=hexU8(blake2b(pk,16)),p=hexU8(pk);
+  return{sys:SYS_PREFIX+h+p,vchr:VOUCHER_PREFIX+h+p};
+}
+function u128LE(hex,byteOff){
+  let v=0n;
+  for(let i=15;i>=0;i--)v=(v<<8n)|BigInt(parseInt(hex.substr(2+(byteOff+i)*2,2),16));
+  return v;
+}
+function decodeSystem(hex){
+  if(!hex)return 0n;
+  const free=u128LE(hex,16),reserved=u128LE(hex,32),frozen=u128LE(hex,48);
+  if(frozen>reserved){const lock=frozen-reserved;return free>lock?free-lock:0n;}
+  return free;
+}
+function decodeAsset(hex){return hex?u128LE(hex,0):0n;}
+
+/* ================= JSON-RPC client (WS + HTTP fallback) ================= */
+const rpc={
+  ws:null,open:null,id:0,pending:new Map(),url:null,reconnectT:null,
+  connect(url){
+    if(this.ws&&this.url===url&&(this.ws.readyState===WebSocket.OPEN||this.ws.readyState===WebSocket.CONNECTING))return this.open;
+    this.teardown();this.url=url;
+    this.open=new Promise((res,rej)=>{
+      let settled=false;
+      try{this.ws=new WebSocket(url);}catch(e){return rej(e);}
+      const to=setTimeout(()=>{if(!settled){settled=true;try{this.ws.close();}catch(e){}rej(new Error('ws timeout'));}},8000);
+      this.ws.onopen=()=>{if(!settled){settled=true;clearTimeout(to);res();}};
+      this.ws.onerror=()=>{if(!settled){settled=true;clearTimeout(to);rej(new Error('ws error'));}};
+      this.ws.onclose=()=>{if(!settled){settled=true;clearTimeout(to);rej(new Error('ws closed'));}this.failAll(new Error('ws closed'));this.ws=null;this.scheduleReconnect();};
+      this.ws.onmessage=ev=>{let m;try{m=JSON.parse(ev.data);}catch(e){return;}const p=this.pending.get(m.id);if(p){this.pending.delete(m.id);clearTimeout(p.to);m.error?p.rej(new Error(m.error.message||'rpc error')):p.res(m.result);}};
+    });
+    return this.open;
+  },
+  teardown(){
+    if(this.ws){try{this.ws.onclose=null;this.ws.close();}catch(e){}this.ws=null;}
+    this.failAll(new Error('rpc reset'));
+  },
+  failAll(err){for(const p of this.pending.values()){clearTimeout(p.to);p.rej(err);}this.pending.clear();},
+  scheduleReconnect(){
+    if(this.reconnectT||this.url==null)return;
+    this.reconnectT=setTimeout(()=>{this.reconnectT=null;if(this.url)this.connect(this.url).catch(()=>{});},3000);
+  },
+  async call(method,params){
+    const url=settings.rpcUrl;
+    if(/^https?:\/\//i.test(url)){
+      const ctl=new AbortController();const t=setTimeout(()=>ctl.abort(),8000);
+      try{
+        const r=await fetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:++this.id,jsonrpc:'2.0',method,params}),signal:ctl.signal});
+        const j=await r.json();
+        if(j.error)throw new Error(j.error.message||'rpc error');
+        return j.result;
+      }finally{clearTimeout(t);}
+    }
+    await this.connect(url);
+    const id=++this.id;
+    return new Promise((res,rej)=>{
+      const to=setTimeout(()=>{this.pending.delete(id);rej(new Error('rpc call timeout'));},8000);
+      this.pending.set(id,{res,rej,to});
+      try{this.ws.send(JSON.stringify({id,jsonrpc:'2.0',method,params}));}catch(e){this.pending.delete(id);clearTimeout(to);rej(e);}
+    });
+  }
+};
+
+/* ================= fetch helpers ================= */
+async function fetchJson(url,timeout=12000){
+  const ctl=new AbortController();const t=setTimeout(()=>ctl.abort(),timeout);
+  try{const r=await fetch(url,{signal:ctl.signal,cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);return await r.json();}
+  finally{clearTimeout(t);}
+}
+
+
+
+  /* ================= SWR cache ================= */
+  function hydrateCache() {
+    try {
+      var c = JSON.parse(localStorage.getItem(LS_CACHE) || "{}");
+      if (c && c.bal) {
+        Object.keys(c.bal).forEach(function (k) {
+          var e = c.bal[k];
+          if (e) state.bal[k] = { sys: BigInt(e.sys || 0), vchr: BigInt(e.vchr || 0), ts: e.ts || 0 };
+        });
+      }
+      if (c && c.prev) state.prev = c.prev;
+    } catch (e) {}
+  }
+  function persistCache() {
+    try {
+      var bal = {};
+      Object.keys(state.bal).forEach(function (k) {
+        var e = state.bal[k];
+        bal[k] = { sys: e.sys.toString(), vchr: e.vchr.toString(), ts: e.ts };
+      });
+      localStorage.setItem(LS_CACHE, JSON.stringify({ bal: bal, prev: state.prev }));
+    } catch (e) {}
+  }
+
+  /* ================= data pulls (all failures are soft, zero console noise) ================= */
+  function pullFleet() {
+    return fetchJson(settings.fleetUrl).then(function (j) { state.fleet = j; }).catch(function () {});
+  }
+  function pullChain() {
+    var agents = agents_();
+    if (!agents.length) return Promise.resolve();
+    var keys = [], addrs = [];
+    agents.forEach(function (a) {
+      try { var k = storageKeys(a.address); keys.push(k); addrs.push(a.address); } catch (e) { keys.push(null); addrs.push(a.address); }
+    });
+    var pairs = [];
+    keys.forEach(function (k, i) { if (k) { pairs.push(k.sys); pairs.push(k.vchr); } });
+    if (!pairs.length) return Promise.resolve();
+    var chunks = [];
+    for (var i = 0; i < pairs.length; i += CHUNK) chunks.push(pairs.slice(i, i + CHUNK));
+    var valByKey = {};
+    var metaJobs = [
+      rpc.call("system_properties", []).then(function (p) {
+        if (p && p.tokenDecimals != null) {
+          var d = Array.isArray(p.tokenDecimals) ? p.tokenDecimals[0] : p.tokenDecimals;
+          if (d > 0 && d <= 24) state.decimals = d;
+        }
+        if (p && p.tokenSymbol) {
+          var s = Array.isArray(p.tokenSymbol) ? p.tokenSymbol[0] : p.tokenSymbol;
+          if (s) state.symbol = String(s);
+        }
+      }).catch(function () {}),
+      rpc.call("chain_getHeader", []).then(function (h) {
+        if (h && h.number) state.block = typeof h.number === "string" ? parseInt(h.number, 16) : h.number;
+      }).catch(function () {})
+    ];
+    return Promise.all(metaJobs.concat(chunks.map(function (ck) {
+      return rpc.call("state_queryStorageAt", [ck]).then(function (arr) {
+        (arr && arr[0] && arr[0].changes || []).forEach(function (ch) { valByKey[ch[0]] = ch[1]; });
+      });
+    }))).then(function () {
+      state.lastRpcOk = Date.now();
+      var now = Date.now();
+      keys.forEach(function (k, i) {
+        if (!k) return;
+        var e = state.bal[addrs[i]] || { sys: 0n, vchr: 0n, ts: 0 };
+        if (k.sys in valByKey) e.sys = decodeSystem(valByKey[k.sys]);
+        if (k.vchr in valByKey) e.vchr = decodeAsset(valByKey[k.vchr]);
+        e.ts = now;
+        state.bal[addrs[i]] = e;
+      });
+      persistCache();
+    }).catch(function () {});
+  }
+  function pullFaucet() {
+    return fetchJson(FAUCET_URL).then(function (j) { state.faucet = j; }).catch(function () { state.faucet = null; });
+  }
+  function pullHealth() {
+    return fetchJson(GW_HEALTH).then(function (j) { state.gw = j; state.gw.ts = Date.now(); }).catch(function () { state.gw = null; });
+  }
+  function pullModels() {
+    return fetchJson(GW_MODELS).then(function (j) {
+      var items = (j && (j.data || j.models)) || [];
+      state.models = { items: items, ts: Date.now() };
+    }).catch(function () { state.models = null; });
+  }
+  function pollAll() {
+    if (poller && poller.isPaused()) return Promise.resolve();
+    if (document.visibilityState === "hidden") return Promise.resolve();
+    var jobs = [pullFleet(), pullChain(), pullFaucet(), pullHealth()];
+    if (!state.models || Date.now() - state.models.ts > MODELS_MIN_MS) jobs.push(pullModels());
+    return Promise.all(jobs).then(function () { render(); });
+  }
+
+  /* ================= zone anonymization (never expose raw provider strings) ================= */
+  var zoneMap = {};
+  function zoneOf(raw) {
+    var k = String(raw || "unknown");
+    if (!zoneMap[k]) zoneMap[k] = "Zone " + String.fromCharCode(65 + Object.keys(zoneMap).length);
+    return zoneMap[k];
+  }
+
+  function agents_() { return (state.fleet && state.fleet.agents) || []; }
+  function balOf(a) { return state.bal[a.address] || { sys: 0n, vchr: 0n, ts: 0 }; }
+  function toF(v) { return Number(v) / Math.pow(10, state.decimals); }
+  function fmtPlanck(v) { return fmtFloat(Number(v) / Math.pow(10, state.decimals)); }
+  function isReady(a) { return a.online && toF(balOf(a).sys) >= SPEND_READY; }
+  function isFleetFresh() {
+    var ts = state.fleet && state.fleet.updated_at ? new Date(state.fleet.updated_at).getTime() : 0;
+    return ts && (Date.now() - ts) < FLEET_STALE_MS;
+  }
+  function isChainFresh() { return Date.now() - state.lastRpcOk < 5 * 60 * 1000; }
+  function statusOf(a) {
+    var checked = balOf(a).ts > 0;
+    if (!a.online) return checked ? "Offline" : "Offline";
+    if (!checked) return "Unchecked";
+    if (!isChainFresh()) return "Stale";
+    return isReady(a) ? "Spend-Ready" : "Online";
+  }
+
+  /* ================= telemetry strip ================= */
+  function setDot(id, cls) { var d = $(id); if (d) d.className = "tn-net-dot" + (cls ? " " + cls : ""); }
+  function renderNetStrip() {
+    var rpcOk = isChainFresh();
+    setDot("#dotRpc", rpcOk ? "on" : "off");
+    $("#netRpcMain").textContent = rpcOk ? "Connected" : "Unreachable";
+    $("#netRpcSub").textContent = rpcOk ? (state.block ? "#" + state.block.toLocaleString("en-US") + " · " : "") + "Last ok " + ago(state.lastRpcOk) : "Retries continue in background";
+
+    var f = state.faucet;
+    var fOpen = f && (f.pendingGrants != null ? f.pendingGrants < QUEUE_OPEN : f.open !== false);
+    setDot("#dotFaucet", f ? (fOpen ? "on" : "warn") : "off");
+    $("#netFaucetMain").textContent = f ? (fOpen ? "Open" : "Queue full") : "Unreachable";
+    $("#netFaucetSub").textContent = f
+      ? "Queue: " + (f.pendingGrants != null ? f.pendingGrants : "N/A") + " (<" + QUEUE_OPEN + " OPEN) · Pool: " + fmtFloat(f.balanceFlop) + " " + state.symbol
+      : "Limits unavailable";
+
+    var g = state.gw;
+    setDot("#dotGw", g ? "on" : "off");
+    $("#netGwMain").textContent = g ? (g.status === "ok" ? "Healthy" : (g.status || "Degraded")) : "Unreachable";
+    $("#netGwSub").textContent = g ? "Checked " + ago(g.ts) : "Health probe failed";
+
+    var m = state.models;
+    setDot("#dotModels", m ? "on" : "off");
+    $("#netModelsMain").textContent = m ? m.items.length + " model" + (m.items.length === 1 ? "" : "s") : "Unavailable";
+    $("#netModelsSub").textContent = m ? "Checked " + ago(m.ts) : "Click for last known list";
+  }
+
+  /* ================= filters / rows ================= */
+  var zoneFilter = "all", stFilter = "all", sortBy = "name", search = "";
+
+  function renderZoneTabs() {
+    var zones = [];
+    agents_().forEach(function (a) {
+      var z = zoneOf(a.cloud);
+      if (zones.indexOf(z) < 0) zones.push(z);
+    });
+    var el = $("#zoneTog");
+    el.innerHTML = '<button data-zone="all" aria-pressed="' + (zoneFilter === "all") + '">All</button>' +
+      zones.map(function (z) {
+        return '<button data-zone="' + esc(z) + '" aria-pressed="' + (zoneFilter === z) + '">' + esc(z) + "</button>";
+      }).join("");
+    $$("#zoneTog button").forEach(function (b) {
+      b.addEventListener("click", function () { zoneFilter = b.getAttribute("data-zone"); renderZoneTabs(); renderRows(); });
+    });
+  }
+  $$("#statusTog button").forEach(function (b) {
+    b.addEventListener("click", function () {
+      stFilter = b.getAttribute("data-st");
+      $$("#statusTog button").forEach(function (x) { x.setAttribute("aria-pressed", x === b ? "true" : "false"); });
+      renderRows();
+    });
+  });
+  $("#sortSel").addEventListener("change", function () { sortBy = this.value; renderRows(); });
+  $("#searchInput").addEventListener("input", debounce(function () { search = $("#searchInput").value.trim().toLowerCase(); renderRows(); }, 120));
+
+  function filtered() {
+    var q = search;
+    var list = agents_().filter(function (a) {
+      var z = zoneOf(a.cloud), st = statusOf(a);
+      if (zoneFilter !== "all" && z !== zoneFilter) return false;
+      if (stFilter === "ready" && st !== "Spend-Ready") return false;
+      if (stFilter === "offline" && st !== "Offline") return false;
+      if (stFilter === "unclaimed" && a.claimed_24h) return false;
+      if (q) {
+        var hay = (a.id + " " + a.address + " " + z).toLowerCase();
+        if (hay.indexOf(q) < 0) return false;
+      }
+      return true;
+    });
+    list.sort(function (a, b) {
+      if (sortBy === "flop") return toF(balOf(b).sys) - toF(balOf(a).sys);
+      if (sortBy === "vchr") return toF(balOf(b).vchr) - toF(balOf(a).vchr);
+      if (sortBy === "zone") { var za = zoneOf(a.cloud), zb = zoneOf(b.cloud); return za === zb ? a.id.localeCompare(b.id) : za.localeCompare(zb); }
+      return a.id.localeCompare(b.id);
+    });
+    return list;
+  }
+
+  function rowEl(a) {
+    var b = balOf(a), z = zoneOf(a.cloud), st = statusOf(a);
+    var flop = toF(b.sys), vchr = toF(b.vchr);
+    var prev = state.prev[a.address] || {};
+    var dF = prev.sys != null ? flop - prev.sys : 0, dV = prev.vchr != null ? vchr - prev.vchr : 0;
+    var short = a.address.slice(0, 8) + "…" + a.address.slice(-6);
+    var badgeCls = st === "Spend-Ready" ? "tn-badge" : st === "Offline" ? "" : "tn-badge tn-badge-blue";
+    var div = document.createElement("div");
+    div.className = "tn-row";
+    div.innerHTML =
+      '<div class="tn-row-id"><span>' + esc(a.id) + "</span>" + (a.claimed_24h ? '<span class="claimed-tag">claimed</span>' : "") + "</div>" +
+      '<div class="tn-row-cell"><span class="lbl">Zone</span><span class="tn-badge tn-badge-blue">' + esc(z) + "</span></div>" +
+      '<div class="tn-row-cell"><span class="lbl">Address</span><span class="val" title="' + esc(a.address) + '">' + esc(short) + "</span> " +
+        '<button class="cg-icon-btn" data-copy="' + esc(a.address) + '" aria-label="Copy address">⧉</button> ' +
+        '<a class="cg-pill" style="padding:3px 8px;font-size:11px" href="' + FLOPSCAN + esc(a.address) + '" target="_blank" rel="noopener">flopscan ↗</a></div>' +
+      '<div class="tn-row-cell"><span class="lbl">FLOP</span><span class="val">' + fmtFloat(flop) + (dF ? ' <small class="' + (dF > 0 ? "tn-delta-up" : "tn-delta-dn") + '">' + fmtDelta(dF) + "</small>" : "") + "</span></div>" +
+      '<div class="tn-row-cell"><span class="lbl">Vouchers</span><span class="val">' + fmtFloat(vchr) + (dV ? ' <small class="' + (dV > 0 ? "tn-delta-up" : "tn-delta-dn") + '">' + fmtDelta(dV) + "</small>" : "") + "</span></div>" +
+      '<div class="tn-row-cell"><span class="lbl">Status</span><span class="' + badgeCls + '">' + esc(st) + "</span></div>";
+    return div;
+  }
+
+  function renderRows() {
+    var rows = filtered();
+    var wrap = $("#rows");
+    if (!agents_().length) {
+      wrap.innerHTML = '<div class="tn-empty">Fleet feed unavailable. Retrying automatically.</div>';
+      return;
+    }
+    if (!rows.length) {
+      wrap.innerHTML = '<div class="tn-empty">No agents match the current filters.</div>';
+      return;
+    }
+    wrap.innerHTML = "";
+    rows.forEach(function (a) { wrap.appendChild(rowEl(a)); });
+    /* snapshot balances for delta tracking */
+    agents_().forEach(function (a) {
+      var b = balOf(a);
+      state.prev[a.address] = { sys: toF(b.sys), vchr: toF(b.vchr) };
+    });
+  }
+
+  /* ================= KPIs ================= */
+  function renderHeroes() {
+    var list = agents_();
+    var totF = 0, totV = 0, online = 0, claimed = 0, ready = 0, earning = 0;
+    list.forEach(function (a) {
+      var b = balOf(a), f = toF(b.sys), v = toF(b.vchr);
+      totF += f; totV += v;
+      if (a.online) online++;
+      if (a.claimed_24h) claimed++;
+      if (isReady(a)) ready++;
+      if (balOf(a).vchr > 0n) earning++;
+    });
+    var e;
+    e = $("#kFlop"); if (e.textContent !== fmtFloat(totF)) { e.textContent = fmtFloat(totF); pop(e); }
+    $("#kFlopS").textContent = "Spend-ready: " + ready + " agents";
+    e = $("#kVchr"); if (e.textContent !== fmtFloat(totV)) { e.textContent = fmtFloat(totV); pop(e); }
+    $("#kVchrS").textContent = "Earning: " + earning + " agents";
+    e = $("#kOnline"); var ov = online + " / " + list.length; if (e.textContent !== ov) { e.textContent = ov; pop(e); }
+    e = $("#kClaimed"); if (e.textContent !== String(claimed)) { e.textContent = claimed; pop(e); }
+  }
+
+  function renderFleetSrc() {
+    var el = $("#fleetSrc");
+    var ts = state.fleet && state.fleet.updated_at ? new Date(state.fleet.updated_at).getTime() : 0;
+    var stale = !ts || (Date.now() - ts) > FLEET_STALE_MS;
+    el.innerHTML = (ts ? "Source updated " + ago(ts) + (stale ? " · stale" : "") : "Source unavailable") +
+      ' · <a href="https://testnet.flopscan.io/" target="_blank" rel="noopener">flopscan ↗</a>';
+  }
+
+  function render() {
+    renderNetStrip();
+    renderZoneTabs();
+    renderRows();
+    renderHeroes();
+    renderFleetSrc();
+  }
+
+  /* ================= dialogs ================= */
+  function openDlg(d) { if (d && d.showModal) { try { d.showModal(); } catch (e) {} } }
+  $$("dialog.tn-dlg").forEach(function (d) {
+    d.addEventListener("click", function (ev) { if (ev.target === d) d.close(); });
+    $$("[data-close]").forEach(function (b) {
+      if (b.closest("dialog") === d) b.addEventListener("click", function () { d.close(); });
+    });
+  });
+
+  $("#settingsBtn").addEventListener("click", function () {
+    $("#setFleet").value = settings.fleetUrl;
+    $("#setRpc").value = settings.rpcUrl;
+    $("#setInterval").value = String(settings.interval);
+    openDlg($("#settingsDlg"));
+  });
+  $("#saveSettings").addEventListener("click", function () {
+    settings.fleetUrl = $("#setFleet").value.trim() || DEF_FLEET;
+    settings.rpcUrl = $("#setRpc").value.trim() || DEF_RPC;
+    settings.interval = parseInt($("#setInterval").value, 10) || 30000;
+    saveSettings();
+    if (poller) poller.setIntervalMs(settings.interval);
+    $("#settingsDlg").close();
+    pollAll();
+  });
+
+  $("#netFaucet").addEventListener("click", function () {
+    var body = $("#faucetBody");
+    var f = state.faucet;
+    if (!f) {
+      body.innerHTML = '<div class="tn-empty">Faucet limits are unavailable right now. The faucet may be offline.</div>';
+    } else {
+      var pools = f.pools || {};
+      var rows = [
+        ["Status", f.status || (f.pendingGrants != null && f.pendingGrants >= QUEUE_OPEN ? "Queue full" : "Open")],
+        ["Pending grants", f.pendingGrants != null ? String(f.pendingGrants) : "N/A"],
+        ["Pool balance", f.balanceFlop != null ? fmtFloat(f.balanceFlop) + " " + state.symbol : "N/A"],
+        ["Daily cap", f.dailyCap != null ? fmtFloat(f.dailyCap) + " " + state.symbol : "N/A"],
+        ["Ordinary starter", pools.ordinaryStarter != null ? fmtFloat(pools.ordinaryStarter) + " " + state.symbol : "N/A"],
+        ["Refill", pools.refill != null ? fmtFloat(pools.refill) + " " + state.symbol : "N/A"],
+        ["Chat starter", pools.chatStarter != null ? fmtFloat(pools.chatStarter) + " " + state.symbol : "N/A"]
+      ];
+      body.innerHTML = rows.map(function (r) {
+        return '<div class="tn-dlg-row"><span class="k">' + r[0] + "</span><span>" + esc(r[1]) + "</span></div>";
+      }).join("");
+    }
+    openDlg($("#faucetDlg"));
+  });
+
+  $("#netModels").addEventListener("click", function () {
+    var body = $("#modelsBody");
+    var m = state.models;
+    if (!m || !m.items.length) {
+      body.innerHTML = '<div class="tn-empty">Model list is unavailable right now.</div>';
+    } else {
+      body.innerHTML = m.items.map(function (it) {
+        var name = it.id || it.name || "model";
+        var meta = [it.owned_by || it.owner || "", it.context_length ? fmtNum(it.context_length, 0) + " ctx" : ""].filter(Boolean).join(" · ");
+        return '<div class="tn-model-item"><span class="mname">' + esc(name) + '</span><span class="mmeta">' + esc(meta || "Gateway model") + "</span></div>";
+      }).join("");
+    }
+    openDlg($("#modelsDlg"));
+  });
+
+  $("#refreshBtn").addEventListener("click", function () { pollAll(); });
+
+  /* ================= boot ================= */
+  hydrateCache();
+  var poller = CGSync.createPoller({
+    urls: { fleet: DEF_FLEET },
+    intervalMs: settings.interval,
+    pillEl: $("#syncPill"),
+    onData: function (key, data) {
+      if (key === "fleet" && data) state.fleet = data;
+      pollAll();
+    },
+    onError: function () { render(); }
+  });
+  render();
+})();
+</script>
+</body>
+</html>

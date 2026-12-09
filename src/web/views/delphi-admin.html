@@ -1,122 +1,138 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>Private Ops — CG Research · Delphi</title>
+<title>Private Ops · CG Research · Delphi</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<script>
+  (function(){var m=document.cookie.match(/(?:^|;\s*)cg-theme=(dark|light)/);var t=m&&m[1];
+  if(!t){try{t=localStorage.getItem('cg-theme')}catch(e){}}
+  document.documentElement.dataset.theme=(t==='light')?'light':'dark';})();
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=Schibsted+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=Schibsted+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" media="print" onload="this.media='all'">
+<noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=Schibsted+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"></noscript>
+<link rel="stylesheet" href="/assets/cg-shell.css?v=20261209">
 <style>
-  :root{--bg:#070A10;--card:#101624;--b:rgba(255,255,255,.08);--em:#10B981;--am:#F59E0B;--in:#6366F1;--cr:#EF4444;--tx:#E6E9F0;--mu:#8B93A7}
-  *{box-sizing:border-box;margin:0}
-  html,body{overflow-x:clip;max-width:100%;scroll-behavior:smooth}
-  body{background:var(--bg);color:var(--tx);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif}
-  .wrap{max-width:1080px;margin:0 auto;padding:18px 16px 64px}
+  /* legacy aliases so existing dashboard JS keeps working in both themes */
+  :root{--em:var(--ok);--am:var(--warn);--in:var(--accent-solid);--cr:var(--danger);--tx:var(--text);--mu:var(--text-muted);--b:var(--border);--card:var(--surface)}
   section{scroll-margin-top:14px}
-  header{display:flex;justify-content:space-between;align-items:center;gap:10px 14px;flex-wrap:wrap;padding-bottom:14px;border-bottom:1px solid var(--b)}
-  .brand{font-weight:750;font-size:16px;letter-spacing:-.01em}
-  .brand span{color:var(--mu);font-weight:500}
+  .adm-head{display:flex;justify-content:space-between;align-items:center;gap:10px 14px;flex-wrap:wrap;padding-block-end:14px;border-block-end:1px solid var(--border);margin-block-end:14px}
+  .brand{font-family:"Bricolage Grotesque",sans-serif;font-weight:750;font-size:17px;letter-spacing:-.01em}
+  .brand span{color:var(--text-muted);font-weight:500}
   .topbadges{display:flex;gap:6px;flex-wrap:wrap}
-  .ctl{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-left:auto}
-  .badge{padding:4px 10px;border-radius:99px;font-size:11px;font-weight:700;border:1px solid var(--b);white-space:nowrap}
-  .badge.ok{background:rgba(16,185,129,.12);color:var(--em)}
-  .badge.paused{background:rgba(245,158,11,.14);color:var(--am)}
-  .btn{padding:6px 12px;border-radius:8px;border:1px solid var(--b);background:#171d2c;color:var(--tx);font-weight:650;font-size:12.5px;cursor:pointer;text-decoration:none;display:inline-block;white-space:nowrap}
-  .btn.go{background:var(--em);color:#04170f;border-color:transparent}
-  .btn.warn{background:rgba(245,158,11,.16);color:var(--am);border-color:transparent}
-  .btn.ghost{background:transparent;color:var(--mu)}
-  .jumpnav{display:flex;gap:6px;flex-wrap:wrap;margin:14px 0}
-  .jumpnav a{padding:5px 12px;border-radius:99px;border:1px solid var(--b);background:var(--card);color:var(--mu);font-size:11.5px;font-weight:700;text-decoration:none;white-space:nowrap}
-  .jumpnav a:hover{color:var(--tx);border-color:rgba(255,255,255,.18)}
-  .card{background:var(--card);border:1px solid var(--b);border-radius:14px;padding:16px;min-width:0;box-shadow:inset 0 1px 0 rgba(255,255,255,.045)}
-  .card h3{font-size:11px;text-transform:uppercase;letter-spacing:.1em;color:var(--mu);font-weight:700;margin-bottom:10px}
-  .kgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:12px}
-  .kpi .kl{font-size:10.5px;text-transform:uppercase;letter-spacing:.1em;color:var(--mu);font-weight:700;margin-bottom:8px}
-  .kpi .big{font-size:22px;font-weight:750;letter-spacing:-.02em;font-variant-numeric:tabular-nums;line-height:1.25}
-  .kpi .big .dim{color:var(--mu);font-size:13px;font-weight:600}
+  .ctl{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-inline-start:auto}
+  .badge{padding-block:4px;padding-inline:10px;border-radius:999px;font-size:11px;font-weight:700;border:1px solid var(--border);white-space:nowrap;color:var(--text-muted)}
+  .badge.ok{background:var(--ok-soft);color:var(--ok);border-color:var(--ok-border)}
+  .badge.paused{background:var(--warn-soft);color:var(--warn);border-color:var(--warn-border)}
+  .btn{padding-block:6px;padding-inline:12px;border-radius:8px;border:1px solid var(--border);background:var(--surface-subtle);color:var(--text);font-weight:650;font-size:12.5px;cursor:pointer;text-decoration:none;display:inline-block;white-space:nowrap;font-family:inherit}
+  .btn.go{background:var(--cg-grad-gold);color:#1B1305;border-color:transparent}
+  .btn.warn{background:var(--warn-soft);color:var(--warn);border-color:var(--warn-border)}
+  .btn.ghost{background:transparent;color:var(--text-muted)}
+  .btn:hover{border-color:var(--border-strong);color:var(--text)}
+  .jumpnav{display:flex;gap:6px;flex-wrap:wrap;margin-block:14px}
+  .jumpnav a{padding-block:5px;padding-inline:12px;border-radius:999px;border:1px solid var(--border);background:var(--surface);color:var(--text-muted);font-size:11.5px;font-weight:700;text-decoration:none;white-space:nowrap}
+  .jumpnav a:hover{color:var(--text);border-color:var(--border-strong)}
+  .card{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding-block:16px;padding-inline:16px;min-width:0;box-shadow:var(--shadow-card)}
+  .card h3{font-family:"JetBrains Mono",monospace;font-size:10.5px;text-transform:uppercase;letter-spacing:.1em;color:var(--text-muted);font-weight:600;margin:0 0 10px}
+  .kgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-block-end:12px}
+  .kpi .kl{font-family:"JetBrains Mono",monospace;font-size:10px;text-transform:uppercase;letter-spacing:.1em;color:var(--text-muted);font-weight:600;margin-block-end:8px}
+  .kpi .big{font-family:"Bricolage Grotesque",sans-serif;font-size:22px;font-weight:750;letter-spacing:-.02em;font-variant-numeric:tabular-nums;line-height:1.25}
+  .kpi .big .dim{color:var(--text-muted);font-size:13px;font-weight:600}
   .kpi .big2{font-size:15.5px;font-weight:750;letter-spacing:-.01em;line-height:1.3}
-  .kpi .sub{font-size:11.5px;color:var(--mu);margin-top:5px;overflow-wrap:break-word}
-  .kpi .sub.err{color:#ffb4b4}
-  .bar{height:5px;border-radius:99px;background:rgba(255,255,255,.07);margin-top:10px;overflow:hidden}
-  .bar i{display:block;height:100%;border-radius:99px;background:var(--em)}
-  .egrid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px}
-  .e .el{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11px;text-transform:uppercase;letter-spacing:.1em;color:var(--mu);font-weight:700;margin-bottom:8px}
-  .e .eb{font-size:20px;font-weight:750;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
-  .e .es{font-size:12px;color:var(--mu);margin-top:3px}
-  .warn{margin-top:8px;padding:7px 10px;border-radius:8px;background:rgba(239,68,68,.1);border:1px solid rgba(239,68,68,.22);color:#ffb4b4;font-size:11.5px}
-  .hosts{margin-top:6px}
-  .hchip{display:inline-block;padding:2px 8px;border-radius:8px;background:rgba(239,68,68,.1);color:#ffb4b4;font-size:10.5px;font-weight:650;margin:0 4px 4px 0;white-space:nowrap}
+  .kpi .sub{font-size:11.5px;color:var(--text-muted);margin-block-start:5px;overflow-wrap:break-word}
+  .kpi .sub.err{color:var(--danger)}
+  .bar{height:5px;border-radius:999px;background:var(--surface-hover);margin-block-start:10px;overflow:hidden}
+  .bar i{display:block;height:100%;border-radius:999px;background:var(--ok)}
+  .egrid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-block-end:12px}
+  .e .el{display:flex;justify-content:space-between;align-items:center;gap:8px;font-family:"JetBrains Mono",monospace;font-size:10.5px;text-transform:uppercase;letter-spacing:.1em;color:var(--text-muted);font-weight:600;margin-block-end:8px}
+  .e .eb{font-family:"Bricolage Grotesque",sans-serif;font-size:20px;font-weight:750;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
+  .e .es{font-size:12px;color:var(--text-muted);margin-block-start:3px}
+  .warn{margin-block-start:8px;padding-block:7px;padding-inline:10px;border-radius:8px;background:var(--danger-soft);border:1px solid var(--danger-border);color:var(--danger);font-size:11.5px}
+  .hosts{margin-block-start:6px}
+  .hchip{display:inline-block;padding-block:2px;padding-inline:8px;border-radius:8px;background:var(--danger-soft);color:var(--danger);font-size:10.5px;font-weight:650;margin:0 4px 4px 0;white-space:nowrap}
   details.more{display:inline}
-  details.more summary{display:inline;cursor:pointer;font-size:11px;color:var(--mu);font-weight:650}
-  details.more summary:hover{color:var(--tx)}
-  .dot{display:inline-block;width:8px;height:8px;border-radius:99px;flex:none}
-  .role{display:flex;gap:10px;font-size:12.5px;margin:7px 0;align-items:baseline;min-width:0}
-  .rl{flex:0 0 44px;color:var(--mu);font-size:10.5px;text-transform:uppercase;letter-spacing:.08em;font-weight:700}
+  details.more summary{display:inline;cursor:pointer;font-size:11px;color:var(--text-muted);font-weight:650}
+  details.more summary:hover{color:var(--text)}
+  .dot{display:inline-block;width:8px;height:8px;border-radius:999px;flex:none}
+  .role{display:flex;gap:10px;font-size:12.5px;margin-block:7px;align-items:baseline;min-width:0}
+  .rl{flex:0 0 44px;color:var(--text-muted);font-family:"JetBrains Mono",monospace;font-size:10px;text-transform:uppercase;letter-spacing:.08em;font-weight:600}
   .role .rv{overflow-wrap:break-word}
-  .rtag{display:inline-block;padding:1px 7px;border-radius:99px;background:rgba(99,102,241,.15);color:#a5a8ff;font-size:10px;font-weight:700;white-space:nowrap}
-  .use{margin:10px 0;font-size:12.5px;min-width:0}
-  .use .lbl{display:flex;justify-content:space-between;align-items:baseline;gap:8px;color:var(--mu);margin-bottom:4px;flex-wrap:wrap}
+  .rtag{display:inline-block;padding-block:1px;padding-inline:7px;border-radius:999px;background:var(--accent-soft);color:var(--accent);font-size:10px;font-weight:700;white-space:nowrap}
+  .use{margin-block:10px;font-size:12.5px;min-width:0}
+  .use .lbl{display:flex;justify-content:space-between;align-items:baseline;gap:8px;color:var(--text-muted);margin-block-end:4px;flex-wrap:wrap}
   .use .lbl .r{font-variant-numeric:tabular-nums;white-space:nowrap}
-  .track{height:8px;border-radius:5px;background:rgba(255,255,255,.06);overflow:hidden}
-  .track i{display:block;height:100%;border-radius:5px;background:var(--in)}
-  .track i.hot{background:var(--am)}
-  .track i.max{background:var(--cr)}
-  .track i.ok{background:var(--em)}
-  .subq{border:1px solid rgba(16,185,129,.22);border-radius:12px;padding:14px;margin:4px 0 14px;background:rgba(16,185,129,.04)}
+  .track{height:8px;border-radius:5px;background:var(--surface-hover);overflow:hidden}
+  .track i{display:block;height:100%;border-radius:5px;background:var(--accent-solid)}
+  .track i.hot{background:var(--warn)}
+  .track i.max{background:var(--danger)}
+  .track i.ok{background:var(--ok)}
+  .subq{border:1px solid var(--ok-border);border-radius:12px;padding-block:14px;padding-inline:14px;margin-block:4px 14px;background:var(--ok-soft)}
   .subq .ph{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
   .subq .pn{font-size:14.5px;font-weight:750}
-  .subq .pmodel{color:var(--mu);font-size:11.5px;font-weight:500}
-  .subq .pstats{font-variant-numeric:tabular-nums;font-size:13px;margin:8px 0 8px}
-  .subq .track i{background:linear-gradient(90deg,var(--em),#22D3EE)}
-  .subq .psub{font-size:11px;color:var(--mu);margin-top:6px}
-  .pill{display:inline-block;padding:2px 9px;border-radius:99px;font-size:10.5px;font-weight:700;white-space:nowrap}
-  .pill.ok{background:rgba(16,185,129,.13);color:var(--em)}
-  .pill.hot{background:rgba(245,158,11,.14);color:var(--am)}
-  .pill.rej{background:rgba(239,68,68,.13);color:var(--cr)}
-  .pill.off{background:rgba(139,147,167,.15);color:var(--mu)}
-  .pill.paid{background:rgba(16,185,129,.13);color:var(--em)}
-  .pill.zero{background:rgba(139,147,167,.15);color:var(--mu)}
-  .pill.flag{background:rgba(99,102,241,.15);color:#a5a8ff}
+  .subq .pmodel{color:var(--text-muted);font-size:11.5px;font-weight:500}
+  .subq .pstats{font-variant-numeric:tabular-nums;font-size:13px;margin-block:8px}
+  .subq .track i{background:linear-gradient(90deg,var(--ok),#22D3EE)}
+  .subq .psub{font-size:11px;color:var(--text-muted);margin-block-start:6px}
+  .pill{display:inline-block;padding-block:2px;padding-inline:9px;border-radius:999px;font-size:10.5px;font-weight:700;white-space:nowrap}
+  .pill.ok{background:var(--ok-soft);color:var(--ok)}
+  .pill.hot{background:var(--warn-soft);color:var(--warn)}
+  .pill.rej{background:var(--danger-soft);color:var(--danger)}
+  .pill.off{background:var(--surface-hover);color:var(--text-muted)}
+  .pill.paid{background:var(--ok-soft);color:var(--ok)}
+  .pill.zero{background:var(--surface-hover);color:var(--text-muted)}
+  .pill.flag{background:var(--accent-soft);color:var(--accent)}
   .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
   .card.full{grid-column:1/-1}
   table{width:100%;border-collapse:collapse;font-size:12.5px}
-  th{text-align:left;font-size:10px;text-transform:uppercase;letter-spacing:.09em;color:var(--mu);font-weight:700;padding:6px 5px;border-bottom:1px solid var(--b);white-space:nowrap}
-  td{padding:7px 5px;border-bottom:1px solid rgba(255,255,255,.05);vertical-align:top;overflow-wrap:break-word}
-  tr:last-child td{border-bottom:0}
-  .num{font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
-  .muted{color:var(--mu)}
-  .empty{color:var(--mu);font-size:12.5px;padding:10px 0}
-  footer{margin-top:26px;padding-top:14px;border-top:1px solid var(--b);color:var(--mu);font-size:11.5px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px}
+  th{text-align:start;font-family:"JetBrains Mono",monospace;font-size:9.5px;text-transform:uppercase;letter-spacing:.09em;color:var(--text-muted);font-weight:600;padding-block:6px;padding-inline:5px;border-block-end:1px solid var(--border);white-space:nowrap}
+  td{padding-block:7px;padding-inline:5px;border-block-end:1px solid var(--border);vertical-align:top;overflow-wrap:break-word;color:var(--text-secondary)}
+  tr:last-child td{border-block-end:0}
+  .num{font-variant-numeric:tabular-nums;text-align:end;white-space:nowrap}
+  .muted{color:var(--text-muted)}
+  .empty{color:var(--text-muted);font-size:12.5px;padding-block:10px}
+  footer{margin-block-start:26px;padding-block-start:14px;border-block-start:1px solid var(--border);color:var(--text-muted);font-size:11.5px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px}
   @media(max-width:900px){.kgrid{grid-template-columns:1fr 1fr}}
   @media(max-width:820px){.grid{grid-template-columns:1fr}.egrid{grid-template-columns:1fr}}
   @media(max-width:720px){
     .rt thead{display:none}
     .rt,.rt tbody,.rt tr{display:block;width:100%}
-    .rt tr{display:flex;flex-wrap:wrap;align-items:center;gap:5px 12px;padding:11px 0;border-bottom:1px solid var(--b)}
-    .rt tr:last-child{border-bottom:0}
+    .rt tr{display:flex;flex-wrap:wrap;align-items:center;gap:5px 12px;padding-block:11px;border-block-end:1px solid var(--border)}
+    .rt tr:last-child{border-block-end:0}
     .rt td{display:block;padding:0;border:0}
     .rt td.ttl{flex:1 1 100%;font-weight:600;line-height:1.4;min-width:0}
     .rt td:not(.ttl){white-space:nowrap}
-    .rt td:last-child{margin-left:auto}
-    .ctl{margin-left:0;width:100%}
+    .rt td:last-child{margin-inline-start:auto}
+    .ctl{margin-inline-start:0;width:100%}
   }
   @media(max-width:420px){.kgrid{grid-template-columns:1fr 1fr}.kpi .big{font-size:19px}}
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header>
-    <div class="brand">CG Research <span>· Private Ops</span></div>
+<div class="cg-app">
+  <aside class="cg-rail" id="cgRail" aria-label="Primary"></aside>
+  <div class="cg-scrim" id="cgScrim"></div>
+  <header class="cg-topbar" id="cgTopbar"></header>
+  <main class="cg-main">
+    <div class="cg-canvas">
+
+  <div class="adm-head">
+    <div class="brand">CG Research <span>&middot; Private Ops</span></div>
     <div class="topbadges">
-      <span class="badge ok" id="paused">…</span>
-      <span class="badge" id="tier">…</span>
+      <span class="badge ok" id="paused">&hellip;</span>
+      <span class="badge" id="tier">&hellip;</span>
     </div>
     <div class="ctl">
       <button class="btn warn" id="pauseBtn">Pause</button>
-      <button class="btn" id="refreshBtn">⟳ Auto 30s</button>
-      <a class="btn ghost" href="/delphi" target="_blank" rel="noopener">Public ↗</a>
+      <button class="btn" id="refreshBtn">&#10227; Auto 30s</button>
+      <a class="btn ghost" href="/delphi" target="_blank" rel="noopener">Public &#8599;</a>
       <button class="btn" id="logoutBtn">Logout</button>
     </div>
-  </header>
+  </div>
 
   <nav class="jumpnav" aria-label="Sections">
     <a href="#overview">Overview</a><a href="#apis">APIs</a><a href="#markets">Markets</a><a href="#learn">Learn</a><a href="#calendar">Calendar</a><a href="#blocked">Blocked</a>
@@ -125,21 +141,21 @@
   <section class="kgrid" id="overview" aria-label="Executive summary">
     <div class="card kpi">
       <div class="kl">Rank &amp; Earnings</div>
-      <div class="big"><span id="kRank">—</span> <span class="dim" id="kTotal">$0.00</span></div>
-      <div class="sub" id="kEarnSub">judgement — · settlement —</div>
+      <div class="big"><span id="kRank">-</span> <span class="dim" id="kTotal">$0.00</span></div>
+      <div class="sub" id="kEarnSub">judgement - &middot; settlement -</div>
     </div>
     <div class="card kpi">
       <div class="kl">Submits &amp; Speed</div>
-      <div class="big"><span id="kHour">—</span><span class="dim"> this hr</span></div>
-      <div class="sub" id="kLastSub">last submit —</div>
-      <div class="sub" id="kAvg">avg change→submit —</div>
+      <div class="big"><span id="kHour">-</span><span class="dim"> this hr</span></div>
+      <div class="sub" id="kLastSub">last submit -</div>
+      <div class="sub" id="kAvg">avg change&rarr;submit -</div>
     </div>
     <div class="card kpi">
       <div class="kl">Mode &amp; Qualification</div>
-      <div class="big2" id="kMode">—</div>
+      <div class="big2" id="kMode">-</div>
       <div class="bar"><i id="kQualBar" style="width:0%"></i></div>
-      <div class="sub" id="kQualSub">—</div>
-      <div class="sub" id="kQualCap">—</div>
+      <div class="sub" id="kQualSub">-</div>
+      <div class="sub" id="kQualCap">-</div>
     </div>
     <div class="card kpi">
       <div class="kl">Safety &amp; Strikes</div>
@@ -151,10 +167,10 @@
   <section class="egrid" aria-label="Engine health">
     <div class="card e">
       <div class="el"><span>Source Watcher</span><span class="dot" id="wDot" style="background:var(--em)"></span></div>
-      <div class="eb"><span id="wSources">—</span> <span class="dim muted" style="font-size:13px">sources</span></div>
-      <div class="es" id="wChanges">— changes (24h)</div>
-      <div class="es" id="wBurst">— burst windows</div>
-      <div class="es" id="wCoverage">— coverage</div>
+      <div class="eb"><span id="wSources">-</span> <span class="dim muted" style="font-size:13px">sources</span></div>
+      <div class="es" id="wChanges">- changes (24h)</div>
+      <div class="es" id="wBurst">- burst windows</div>
+      <div class="es" id="wCoverage">- coverage</div>
       <div class="warn" id="wDisabled" hidden></div>
     </div>
     <div class="card e">
@@ -164,61 +180,65 @@
     </div>
     <div class="card e">
       <div class="el"><span>SearXNG Search</span><span class="dot" id="sxDot" style="background:var(--em)"></span></div>
-      <div class="eb" id="sxPct">—%</div>
-      <div class="track" style="margin-top:8px"><i class="ok" id="sxBar" style="width:0%"></i></div>
-      <div class="es" id="sxLine">—</div>
+      <div class="eb" id="sxPct">-%</div>
+      <div class="track" style="margin-block-start:8px"><i class="ok" id="sxBar" style="width:0%"></i></div>
+      <div class="es" id="sxLine">-</div>
     </div>
     <div class="card e">
       <div class="el"><span>AI Pipeline Roles</span></div>
-      <div class="role"><span class="rl">Write</span><span class="rv" id="roleW">—</span></div>
-      <div class="role"><span class="rl">Check</span><span class="rv" id="roleC">—</span></div>
+      <div class="role"><span class="rl">Write</span><span class="rv" id="roleW">-</span></div>
+      <div class="role"><span class="rl">Check</span><span class="rv" id="roleC">-</span></div>
     </div>
   </section>
 
-  <section class="card full" id="apis" style="margin-bottom:12px" aria-labelledby="apisT">
-    <h3 id="apisT">Spend &amp; usage by API — today vs real ceilings</h3>
+  <section class="card full" id="apis" style="margin-block-end:12px" aria-labelledby="apisT">
+    <h3 id="apisT">Spend &amp; usage by API &middot; today vs real ceilings</h3>
     <div class="subq">
-      <div class="ph"><span class="pn">SubQ <span class="pmodel" id="subqModel">—</span></span><span class="pill off" id="subqPill">—</span></div>
-      <div class="pstats" id="subqStats">—</div>
+      <div class="ph"><span class="pn">SubQ <span class="pmodel" id="subqModel">-</span></span><span class="pill off" id="subqPill">-</span></div>
+      <div class="pstats" id="subqStats">-</div>
       <div class="track"><i id="subqBar" style="width:0%"></i></div>
-      <div class="psub" id="subqSub">$0.00 · free tier</div>
+      <div class="psub" id="subqSub">$0.00 &middot; free tier</div>
     </div>
-    <div class="use"><div class="lbl"><span>DeepSeek Flash <span class="rtag">paid fallback</span></span><span class="r" id="dsUse">—</span></div>
+    <div class="use"><div class="lbl"><span>DeepSeek Flash <span class="rtag">paid fallback</span></span><span class="r" id="dsUse">-</span></div>
       <div class="track"><i id="dsBar" style="width:0%"></i></div></div>
     <div id="providers"></div>
   </section>
 
   <div class="grid">
-    <div class="card full" id="learn"><h3>Learn table — every submission outcome</h3>
+    <div class="card full" id="learn"><h3>Learn table &middot; every submission outcome</h3>
       <table class="rt"><thead><tr><th>Market</th><th>Source</th><th>Lang</th><th>vsOdds</th><th>Dir</th><th>Verdict</th><th class="num">Payout</th></tr></thead>
       <tbody id="learnRows"></tbody></table><div class="empty" id="learnE" hidden>No submissions yet.</div></div>
 
     <div class="card" id="markets"><h3>Top open markets (ranked)</h3>
       <table class="rt"><thead><tr><th>Market</th><th class="num">Pot</th><th class="num">Odds</th><th>Cutoff</th><th class="num">Score</th></tr></thead>
       <tbody id="top"></tbody></table><div class="empty" id="topE" hidden>No ranked markets.</div>
-      <h3 style="margin-top:14px">Pot drains (24h)</h3>
+      <h3 style="margin-block-start:14px">Pot drains (24h)</h3>
       <table class="rt"><tbody id="drains"></tbody></table><div class="empty" id="drainsE" hidden>None.</div></div>
 
-    <div class="card" id="calendar"><h3>Release-snipe calendar · <span id="rebuilt" class="muted" style="text-transform:none;letter-spacing:0">—</span></h3>
-      <div class="muted" style="font-size:10.5px;text-transform:uppercase;letter-spacing:.08em;margin-bottom:4px">Next cutoffs</div>
+    <div class="card" id="calendar"><h3>Release-snipe calendar &middot; <span id="rebuilt" class="muted" style="text-transform:none;letter-spacing:0">-</span></h3>
+      <div class="muted" style="font-size:10.5px;text-transform:uppercase;letter-spacing:.08em;margin-block-end:4px">Next cutoffs</div>
       <table class="rt"><tbody id="nextcut"></tbody></table><div class="empty" id="nextcutE" hidden>No upcoming cutoffs.</div>
-      <table class="rt" style="margin-top:10px"><thead><tr><th>WAT</th><th>Type</th><th>Market</th><th>Trig</th></tr></thead>
+      <table class="rt" style="margin-block-start:10px"><thead><tr><th>WAT</th><th>Type</th><th>Market</th><th>Trig</th></tr></thead>
       <tbody id="cal"></tbody></table><div class="empty" id="calE" hidden>No upcoming releases.</div></div>
 
     <div class="card"><h3>Submit queue</h3>
       <table class="rt"><thead><tr><th>Market</th><th>Dir</th><th>Source</th><th>Flag</th><th class="num">Prio</th></tr></thead>
       <tbody id="queue"></tbody></table><div class="empty" id="queueE" hidden>Queue empty.</div></div>
 
-    <div class="card" id="blocked"><h3>Blocked candidates — exact reasons</h3>
+    <div class="card" id="blocked"><h3>Blocked candidates &middot; exact reasons</h3>
       <table class="rt"><thead><tr><th>Market</th><th>Source</th><th>Block reason</th><th>WAT</th></tr></thead>
       <tbody id="blockedRows"></tbody></table><div class="empty" id="blockedE" hidden>Nothing blocked.</div></div>
   </div>
 
   <footer>
-    <span>cg-research · private ops</span>
-    <span>generated <span id="gen">—</span></span>
+    <span>cg-research &middot; private ops</span>
+    <span>generated <span id="gen">-</span></span>
   </footer>
+
+    </div>
+  </main>
 </div>
+<script src="/assets/cg-shell.js?v=20261209"></script>
 <script>
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const usd=n=>"$"+Number(n||0).toFixed(2);
@@ -248,17 +268,17 @@ function load(){fetch("/api/delphi/private").then(r=>r.json()).then(d=>{
   document.getElementById("pauseBtn").className="btn "+(paused?"go":"warn");
 
   // ---- Executive KPI cards ----
-  document.getElementById("kRank").textContent=d.leaderboard.ourRank?"#"+d.leaderboard.ourRank:"—";
+  document.getElementById("kRank").textContent=d.leaderboard.ourRank?"#"+d.leaderboard.ourRank:"-";
   document.getElementById("kTotal").textContent=usd(d.leaderboard.totalUsd);
   document.getElementById("kEarnSub").textContent=
     `judgement ${usd(d.leaderboard.judgementUsd)} · settlement ${usd(d.leaderboard.settlementUsd)} · ${usd4(d.standing.costPerSubmitUsd)}/sub`;
   document.getElementById("kHour").textContent=`${d.standing.submitsThisHour}/${d.standing.submitsPerHour}`;
   const o=d.ops||{};
   document.getElementById("kLastSub").textContent=
-    `last submit ${o.lastSubmitWat??"—"}${o.lastSubmitLatencyMs!=null?` · ${(o.lastSubmitLatencyMs/1000).toFixed(1)}s`:""}`;
+    `last submit ${o.lastSubmitWat??"-"}${o.lastSubmitLatencyMs!=null?` · ${(o.lastSubmitLatencyMs/1000).toFixed(1)}s`:""}`;
   const w=d.watcher||{};
   document.getElementById("kAvg").textContent=w.avgChangeToSubmitMs!=null
-    ?`avg change→submit ${(w.avgChangeToSubmitMs/1000).toFixed(1)}s`:"avg change→submit —";
+    ?`avg change→submit ${(w.avgChangeToSubmitMs/1000).toFixed(1)}s`:"avg change→submit -";
   const q=d.qualify||{};
   const precision=q.reason==="qualified_precision_mode";
   document.getElementById("kMode").textContent=precision
@@ -304,8 +324,8 @@ function load(){fetch("/api/delphi/private").then(r=>r.json()).then(d=>{
   sxB.className=sx.successRatePct>=80?"ok":sx.successRatePct>=50?"hot":"max";
   document.getElementById("sxLine").textContent=`${sx.ok}/${sx.total} ok · ${sx.errors} err`;
   const ar=d.aiRoles||{};
-  document.getElementById("roleW").textContent=ar.writing??"—";
-  document.getElementById("roleC").textContent=ar.checking??"—";
+  document.getElementById("roleW").textContent=ar.writing??"-";
+  document.getElementById("roleC").textContent=ar.checking??"-";
 
   // ---- Spend & usage ----
   const sq=d.usage.subq||{};
@@ -341,21 +361,21 @@ function load(){fetch("/api/delphi/private").then(r=>r.json()).then(d=>{
     return `<td class="ttl">${esc(r.market)}</td><td>${esc(r.sourceType)}</td><td>${esc(r.language)}</td>
       <td>${esc(r.vsOdds)}</td><td>${esc(r.direction)}</td>
       <td><span class="pill ${cls}">${esc(r.verdict)}</span>${r.zeroPayReason?`<div class="muted" style="font-size:10.5px;white-space:normal">${esc(r.zeroPayReason)}</div>`:""}</td>
-      <td class="num">${r.payoutUsd!=null?usd(r.payoutUsd):"—"}</td>`;});
+      <td class="num">${r.payoutUsd!=null?usd(r.payoutUsd):"-"}</td>`;});
 
   rows("top","topE",d.topMarkets,r=>`<td class="ttl">${esc(r.question)}</td>
     <td class="num">${usd(r.potRemainingUsd)}</td><td class="num">${(r.oddsYes*100).toFixed(0)}%</td>
-    <td class="muted">${esc(r.cutoffWat??"—")}</td><td class="num">${r.score.toLocaleString()}</td>`);
+    <td class="muted">${esc(r.cutoffWat??"-")}</td><td class="num">${r.score.toLocaleString()}</td>`);
   rows("drains","drainsE",d.potDrains,r=>`<td class="ttl">${esc(r.question)}</td>
     <td class="num" style="color:var(--cr)">-${usd(r.potDrop24hUsd)}</td>
     <td class="num muted">${usd(r.remainingUsd)} left</td>`);
   rows("nextcut","nextcutE",d.nextCutoffs||[],r=>`<td><span class="pill ${r.snipeMode==="pre_event"?"flag":"paid"}">${esc(r.snipeMode)}</span></td>
-    <td class="ttl">${esc(r.market)}</td><td class="muted">${esc(r.windowEndWat??"—")} → ${esc(r.cutoffWat)}</td>
-    <td>${r.triggered?"✓":"—"}</td>`);
-  document.getElementById("rebuilt").textContent=d.lastRebuildWat?`rebuilt ${d.lastRebuildWat}`:"—";
+    <td class="ttl">${esc(r.market)}</td><td class="muted">${esc(r.windowEndWat??"-")} → ${esc(r.cutoffWat)}</td>
+    <td>${r.triggered?"✓":"-"}</td>`);
+  document.getElementById("rebuilt").textContent=d.lastRebuildWat?`rebuilt ${d.lastRebuildWat}`:"-";
   rows("cal","calE",d.releaseCalendar,r=>`<td class="muted">${esc(r.scheduledWat)}</td>
     <td><span class="pill flag">${esc(r.eventType)}</span></td><td class="ttl">${esc(r.market)}</td>
-    <td>${r.triggered?"✓":"—"}</td>`);
+    <td>${r.triggered?"✓":"-"}</td>`);
   rows("queue","queueE",d.queue,r=>`<td class="ttl">${esc(r.market)}</td><td>${esc(r.direction??"?")}</td>
     <td class="muted">${esc(r.sourceHost)}</td><td><span class="pill flag">${esc(r.flag)}</span></td>
     <td class="num">${r.priority.toLocaleString()}</td>`);
@@ -371,5 +391,4 @@ document.getElementById("refreshBtn").onclick=()=>{
 };
 load();
 </script>
-</body>
-</html>
+</body></html>

@@ -6,3 +6,6 @@ logs/
 .env.*
 *.sqlite
 *.sqlite-*
+poa-preview/orig/
+*.bak
+*.bak_*

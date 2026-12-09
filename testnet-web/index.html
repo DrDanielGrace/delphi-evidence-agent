@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Testnet Operations Hub · Creative Grace</title>
+<meta name="description" content="Live validator, auto-compounding miner, and multi-agent testnet telemetry synced directly from static edge feeds.">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Creative Grace">
+<meta property="og:title" content="Testnet Operations Hub · Creative Grace">
+<meta property="og:description" content="Live validator, auto-compounding miner, and multi-agent testnet telemetry.">
+<meta property="og:url" content="https://testnet.creativegrace.tech/">
+<meta property="og:image" content="https://creativegrace.tech/images/creative-grace-og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Testnet Operations Hub · Creative Grace">
+<meta name="twitter:description" content="Live validator, auto-compounding miner, and multi-agent testnet telemetry.">
+<meta name="twitter:image" content="https://creativegrace.tech/images/creative-grace-og.png">
+<script>
+try {
+  var m = document.cookie.match(/(?:^|;\s*)cg-theme=(dark|light)/);
+  var t = m ? m[1] : localStorage.getItem("cg-theme");
+  if (t !== "dark" && t !== "light") t = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  document.documentElement.dataset.theme = t;
+} catch (e) { document.documentElement.dataset.theme = "dark"; }
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Schibsted+Grotesk:wght@400..800&family=JetBrains+Mono:wght@400..700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/assets/cg-shell.css?v=20261209">
+<link rel="stylesheet" href="/assets/testnet.css">
+</head>
+<body>
+<div class="cg-app">
+  <aside class="cg-rail" id="cgRail" aria-label="Primary"></aside>
+  <div class="cg-scrim" id="cgScrim"></div>
+  <header class="cg-topbar" id="cgTopbar"></header>
+  <main class="cg-main">
+    <div class="cg-canvas">
+      <div class="tn-hero cg-hero">
+        <div>
+          <div class="cg-eyebrow">CREATIVE GRACE · TESTNET NETWORKS</div>
+          <h1 class="cg-title">Testnet Operations Hub</h1>
+          <p class="cg-sub">Live validator, auto-compounding miner, and multi-agent testnet telemetry synced directly from static edge feeds.</p>
+        </div>
+        <div class="tn-hero-actions">
+          <a class="cg-pill is-accent" href="https://creativegrace.tech" target="_blank" rel="noopener">By Creative Grace · creativegrace.tech ↗</a>
+          <span class="cg-pill cg-pill-sync" id="syncPill">Live · syncing…</span>
+        </div>
+      </div>
+
+      <div class="tn-banner" id="staleBanner" hidden role="status">
+        <span aria-hidden="true">!</span>
+        <span id="staleMsg">One or more feeds look stale. Showing the last good snapshot.</span>
+      </div>
+
+      <section class="tn-kpis" id="kpis" aria-label="Key metrics">
+        <div class="tn-kpi">
+          <div class="tn-kpi-label">Active Monitors</div>
+          <div class="tn-kpi-value"><span id="kMonitors">N/A</span></div>
+          <div class="tn-kpi-sub" id="kMonitorsSub">Trac/RESET &amp; FLOP Fleet</div>
+        </div>
+        <div class="tn-kpi tn-kpi-gold">
+          <div class="tn-kpi-label">Trac Validator</div>
+          <div class="tn-kpi-value"><span id="kTracBal">N/A</span> <small>tTNK</small></div>
+          <div class="tn-kpi-sub" id="kTracSub">Loading…</div>
+        </div>
+        <div class="tn-kpi tn-kpi-gold">
+          <div class="tn-kpi-label">RESET Miner</div>
+          <div class="tn-kpi-value"><span id="kResetVal">N/A</span> <small>RESET</small></div>
+          <div class="tn-kpi-sub" id="kResetSub">Loading…</div>
+        </div>
+        <div class="tn-kpi tn-kpi-green">
+          <div class="tn-kpi-label">FLOP Fleet</div>
+          <div class="tn-kpi-value"><span id="kFleet">N/A</span></div>
+          <div class="tn-kpi-sub" id="kFleetSub">Loading…</div>
+        </div>
+      </section>
+
+      <div class="cg-bento">
+        <section class="tn-card tn-launch cg-span-6" id="cardTrac">
+          <div class="tn-card-head">
+            <div>
+              <div class="tn-card-title">Trac &amp; RESET Monitor</div>
+              <div class="tn-card-sub">Validator node + auto-compounding miner</div>
+            </div>
+            <span class="tn-status" id="tracStatus"><i></i>Syncing</span>
+          </div>
+          <div class="tn-subgrid">
+            <div class="tn-sub"><div class="tn-sub-label">tTNK Balance</div><div class="tn-sub-value" id="lTracBal">N/A</div></div>
+            <div class="tn-sub"><div class="tn-sub-label">Peers &amp; Epoch</div><div class="tn-sub-value" id="lTracNet">N/A</div></div>
+            <div class="tn-sub"><div class="tn-sub-label">RESET Value</div><div class="tn-sub-value" id="lResetVal">N/A</div></div>
+            <div class="tn-sub"><div class="tn-sub-label">Auto-Compound</div><div class="tn-sub-value" id="lResetPct">N/A</div><div class="tn-bar"><i id="lResetBar" style="width:0%"></i></div></div>
+          </div>
+          <div class="tn-card-foot">
+            <span>Validator Node <b id="fTracSvc">N/A</b></span>
+            <span>RESET Worker <b id="fResetSvc">N/A</b></span>
+            <span>Host Memory <b id="fMem">N/A</b></span>
+          </div>
+          <a class="cg-btn cg-btn-primary" href="/trac/">Open Trac &amp; RESET Monitor →</a>
+        </section>
+
+        <section class="tn-card tn-launch cg-span-6" id="cardFlop">
+          <div class="tn-card-head">
+            <div>
+              <div class="tn-card-title">FLOP Fleet Monitor</div>
+              <div class="tn-card-sub">Multi-agent testnet fleet with client-side RPC checks</div>
+            </div>
+            <span class="tn-status" id="flopStatus"><i></i>Syncing</span>
+          </div>
+          <div class="tn-subgrid">
+            <div class="tn-sub"><div class="tn-sub-label">Online Agents</div><div class="tn-sub-value" id="lFlopOnline">N/A</div></div>
+            <div class="tn-sub"><div class="tn-sub-label">Claimed 24h</div><div class="tn-sub-value" id="lFlopClaimed">N/A</div></div>
+            <div class="tn-sub"><div class="tn-sub-label">Active Zones</div><div class="tn-sub-value" id="lFlopZones">N/A</div></div>
+            <div class="tn-sub"><div class="tn-sub-label">Feed Updated</div><div class="tn-sub-value" id="lFlopAge">N/A</div></div>
+          </div>
+          <div class="tn-card-foot">
+            <span>Multi-Zone Fleet</span>
+            <span>Client-side RPC &amp; Faucet checks</span>
+          </div>
+          <a class="cg-btn cg-btn-primary" href="/flop/">Open FLOP Fleet Monitor →</a>
+        </section>
+      </div>
+    </div>
+  </main>
+</div>
+<script src="/assets/cg-shell.js?v=20261209"></script>
+<script src="/assets/cg-sync.js"></script>
+<script>
+(function () {
+  "use strict";
+  var $ = function (s) { return document.querySelector(s); };
+  var STALE_MS = 15 * 60 * 1000;
+
+  function pop(el) {
+    if (!el) return;
+    el.classList.remove("kpi-pop");
+    void el.offsetWidth;
+    el.classList.add("kpi-pop");
+  }
+  function set(id, v) { var el = document.getElementById(id); if (el && el.textContent !== String(v)) { el.textContent = v; pop(el); } else if (el) el.textContent = v; }
+  function fmtUptime(s) {
+    if (!s) return "N/A";
+    var h = Math.floor(s / 3600);
+    if (h < 24) return h + "h";
+    return Math.floor(h / 24) + "d " + (h % 24) + "h";
+  }
+  function rel(ts) {
+    var s = Math.max(0, Math.round((Date.now() - new Date(ts).getTime()) / 1000));
+    if (s < 60) return s + "s ago";
+    var m = Math.round(s / 60);
+    if (m < 60) return m + "m ago";
+    return Math.round(m / 60) + "h ago";
+  }
+  function statusPill(el, ok, stale) {
+    el.className = "tn-status " + (ok ? (stale ? "tn-stale" : "tn-live") : "tn-err");
+    el.innerHTML = "<i></i>" + (ok ? (stale ? "Stale" : "Live") : "Offline");
+  }
+
+  /* Zone anonymization: map each unique raw cloud value to Zone A/B/C in order of appearance */
+  var zoneMap = {};
+  function zoneOf(raw) {
+    var k = String(raw || "unknown");
+    if (!zoneMap[k]) {
+      var n = Object.keys(zoneMap).length;
+      zoneMap[k] = "Zone " + String.fromCharCode(65 + n);
+    }
+    return zoneMap[k];
+  }
+
+  var tracSeen = false, flopSeen = false, tracStale = true, flopStale = true;
+
+  function renderTrac(d) {
+    if (!d) return;
+    tracSeen = true;
+    var t = d.trac || {}, r = d.reset || {}, vps = d.vps || {}, sv = d.services || {};
+    var upd = d.updatedAt ? new Date(d.updatedAt).getTime() : 0;
+    tracStale = !upd || (Date.now() - upd > STALE_MS);
+    statusPill($("#tracStatus"), true, tracStale);
+    set("kTracBal", t.balance != null ? t.balance : "N/A");
+    $("#kTracSub").textContent = (t.peers != null ? t.peers + " peers" : "N/A") + " · Epoch #" + (t.epoch || "N/A");
+    var tv = r.totalValue != null ? r.totalValue : (r.value != null ? r.value : "N/A");
+    set("kResetVal", typeof tv === "number" ? tv.toFixed(2) : tv);
+    var pct = r.compoundProgressPct != null ? r.compoundProgressPct : null;
+    var cnt = r.compoundsCount != null ? r.compoundsCount : r.compounds;
+    $("#kResetSub").textContent = (pct != null ? pct.toFixed(1) + "%" : "N/A") + " · " + (cnt != null ? cnt : 0) + " compounds";
+    set("lTracBal", (t.balance != null ? t.balance : "N/A") + " tTNK");
+    set("lTracNet", (t.peers != null ? t.peers : "N/A") + " peers · E" + (t.epoch || "N/A"));
+    set("lResetVal", (typeof tv === "number" ? tv.toFixed(2) : tv) + " RESET");
+    set("lResetPct", pct != null ? pct.toFixed(1) + "%" : "N/A");
+    var bar = $("#lResetBar"); if (bar && pct != null) bar.style.width = Math.min(100, pct) + "%";
+    $("#fTracSvc").textContent = sv.tracChallenge ? (sv.tracChallenge.active ? "active · " + fmtUptime(sv.tracChallenge.uptimeSec) : "inactive") : "N/A";
+    $("#fResetSvc").textContent = sv.resetMiner ? (sv.resetMiner.active ? "active · " + fmtUptime(sv.resetMiner.uptimeSec) : "inactive") : "N/A";
+    $("#fMem").textContent = vps.memPct != null ? vps.memPct.toFixed(0) + "%" : "N/A";
+    refreshMonitors();
+    renderBanner();
+  }
+
+  function renderFlop(d) {
+    if (!d) return;
+    flopSeen = true;
+    var agents = d.agents || [];
+    var online = 0, claimed = 0, zones = {};
+    agents.forEach(function (a) {
+      if (a.online) online++;
+      if (a.claimed_24h) claimed++;
+      zones[zoneOf(a.cloud)] = 1;
+    });
+    var upd = d.updated_at ? new Date(d.updated_at).getTime() : 0;
+    flopStale = !upd || (Date.now() - upd > STALE_MS);
+    statusPill($("#flopStatus"), true, flopStale);
+    set("kFleet", online + " / " + agents.length);
+    $("#kFleetSub").textContent = claimed + " claimed today";
+    set("lFlopOnline", online + " / " + agents.length);
+    set("lFlopClaimed", String(claimed));
+    set("lFlopZones", Object.keys(zones).length + " zones");
+    set("lFlopAge", upd ? rel(upd) : "N/A");
+    refreshMonitors();
+    renderBanner();
+  }
+
+  function refreshMonitors() {
+    var on = (tracSeen ? 1 : 0) + (flopSeen ? 1 : 0);
+    var el = document.getElementById("kMonitors");
+    if (el) el.textContent = on + " / 2";
+  }
+
+  function renderBanner() {
+    var b = $("#staleBanner"), m = $("#staleMsg");
+    if (!b) return;
+    var bad = [];
+    if (!tracSeen || tracStale) bad.push("Trac/RESET");
+    if (!flopSeen || flopStale) bad.push("FLOP Fleet");
+    if (!bad.length) { b.hidden = true; return; }
+    b.hidden = false;
+    m.textContent = bad.join(" and ") + (bad.length > 1 ? " feeds look" : " feed looks") + " stale or unavailable. Showing the last good snapshot.";
+  }
+
+  var poller = CGSync.createPoller({
+    urls: { trac: "/trac/status.json", flop: "/flop/fleet.json" },
+    intervalMs: 30000,
+    pillEl: $("#syncPill"),
+    onData: function (key, data) {
+      if (key === "trac") renderTrac(data);
+      if (key === "flop") renderFlop(data);
+    },
+    onError: function () { renderBanner(); }
+  });
+})();
+</script>
+</body>
+</html>

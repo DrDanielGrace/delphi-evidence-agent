@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Creative Grace">
+  <defs>
+    <linearGradient id="cg-cobalt-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4168D6"/>
+      <stop offset="0.52" stop-color="#3557B7"/>
+      <stop offset="1" stop-color="#223B89"/>
+    </linearGradient>
+    <linearGradient id="cg-gold-grad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#FFD466"/>
+      <stop offset="1" stop-color="#E59822"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="16" fill="url(#cg-cobalt-grad)"/>
+  <rect x="4.5" y="4.5" width="55" height="55" rx="15.5" fill="none" stroke="#FFFFF5" stroke-opacity="0.24"/>
+  <path d="M32 13 48.3 22.4v18.9L32 51 15.7 41.3V22.4Z" fill="#FFFFF5" fill-opacity="0.12"/>
+  <g fill="none" stroke="#F4F1EB" stroke-width="4" stroke-linecap="round">
+    <circle cx="21.5" cy="32" r="9" pathLength="360" stroke-dasharray="290 70" transform="rotate(35 21.5 32)"/>
+    <circle cx="42.5" cy="32" r="9" pathLength="360" stroke-dasharray="275 85" transform="rotate(42.5 42.5 32)"/>
+    <path d="M41 32h9"/>
+  </g>
+  <path d="M44 4.5A10.5 10.5 0 0 1 54.5 15" fill="none" stroke="url(#cg-gold-grad)" stroke-width="2.4" stroke-linecap="round"/>
+  <circle cx="54.5" cy="15" r="3" fill="url(#cg-gold-grad)"/>
+</svg>

@@ -1,59 +1,72 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>Sign In — CG Research · Delphi</title>
+<title>Sign In · CG Research · Delphi</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<script>
+  (function(){var m=document.cookie.match(/(?:^|;\s*)cg-theme=(dark|light)/);var t=m&&m[1];
+  if(!t){try{t=localStorage.getItem('cg-theme')}catch(e){}}
+  document.documentElement.dataset.theme=(t==='light')?'light':'dark';})();
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=Schibsted+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=Schibsted+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" media="print" onload="this.media='all'">
+<noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=Schibsted+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"></noscript>
+<link rel="stylesheet" href="/assets/cg-shell.css?v=20261209">
 <style>
-  :root{--bg:#070A10;--card:rgba(16,22,36,.82);--b:rgba(255,255,255,.09);--em:#10B981;--in:#6366F1;--cr:#EF4444;--tx:#E6E9F0;--mu:#8B93A7}
-  *{box-sizing:border-box;margin:0}
-  html,body{overflow-x:clip;max-width:100%}
-  body{background:var(--bg);color:var(--tx);font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;position:relative}
-  .fx{position:fixed;inset:0;overflow:hidden;pointer-events:none}
-  .fx .glow{position:absolute;top:-180px;left:50%;transform:translateX(-50%);width:min(760px,140vw);height:520px;
-    background:radial-gradient(ellipse at center,rgba(16,185,129,.13),rgba(99,102,241,.07) 45%,transparent 70%)}
-  .fx .glow2{position:absolute;bottom:-240px;right:-15%;width:min(560px,110vw);height:480px;
-    background:radial-gradient(ellipse at center,rgba(99,102,241,.08),transparent 65%)}
-  .card{position:relative;background:var(--card);border:1px solid var(--b);border-radius:18px;padding:30px 28px 26px;width:100%;max-width:384px;
-    box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 24px 70px rgba(0,0,0,.5);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
-  .badge{display:inline-flex;align-items:center;gap:7px;padding:4px 11px;border-radius:99px;border:1px solid rgba(16,185,129,.35);
-    background:rgba(16,185,129,.09);color:var(--em);font-size:10.5px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;margin-bottom:14px}
-  .badge i{width:7px;height:7px;border-radius:50%;background:var(--em)}
+  body{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;position:relative}
+  .login-card{position:relative;background:var(--surface);border:1px solid var(--border);border-radius:18px;
+    padding-block:30px 26px;padding-inline:28px;width:100%;max-width:384px;
+    box-shadow:var(--shadow-card);backdrop-filter:blur(14px)}
+  .badge{display:inline-flex;align-items:center;gap:7px;padding-block:4px;padding-inline:11px;border-radius:999px;
+    border:1px solid var(--ok-border);background:var(--ok-soft);color:var(--ok);
+    font-family:"JetBrains Mono",monospace;font-size:10px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;margin-block-end:14px}
+  .badge i{width:7px;height:7px;border-radius:999px;background:var(--ok)}
   h1{font-size:21px;letter-spacing:-.02em;font-weight:750}
-  .sub{color:var(--mu);font-size:12.5px;margin:6px 0 22px}
-  label{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.1em;color:var(--mu);font-weight:700;margin-bottom:7px}
+  .sub{color:var(--text-muted);font-size:12.5px;margin-block:6px 22px}
+  label{display:block;font-family:"JetBrains Mono",monospace;font-size:10px;text-transform:uppercase;letter-spacing:.1em;color:var(--text-muted);font-weight:600;margin-block-end:7px}
   .pwrow{position:relative}
-  input{width:100%;padding:12px 46px 12px 13px;border-radius:11px;border:1px solid var(--b);background:#0B101C;color:var(--tx);font-size:16px;outline:none;
+  input{width:100%;padding-block:12px;padding-inline:13px 46px;border-radius:11px;border:1px solid var(--border);
+    background:var(--surface-subtle);color:var(--text);font-size:16px;outline:none;
     transition:border-color .15s,box-shadow .15s}
-  input:focus{border-color:var(--em);box-shadow:0 0 0 3px rgba(16,185,129,.14)}
-  .show{position:absolute;top:50%;right:7px;transform:translateY(-50%);width:34px;height:34px;margin:0;padding:0;border-radius:8px;
-    border:0;background:transparent;color:var(--mu);font-size:11px;font-weight:800;cursor:pointer;display:flex;align-items:center;justify-content:center}
-  .show:hover{color:var(--tx);background:rgba(255,255,255,.06)}
-  .show:focus-visible{outline:2px solid var(--in);outline-offset:1px}
-  .btn{width:100%;margin-top:16px;padding:12px;border-radius:11px;border:0;background:var(--em);color:#04170f;font-weight:750;font-size:14px;cursor:pointer;
+  input:focus{border-color:var(--accent-border);box-shadow:0 0 0 3px var(--accent-soft)}
+  .show{position:absolute;top:50%;inset-inline-end:7px;transform:translateY(-50%);width:34px;height:34px;margin:0;padding:0;border-radius:8px;
+    border:0;background:transparent;color:var(--text-muted);font-family:"JetBrains Mono",monospace;font-size:10px;font-weight:600;cursor:pointer;display:flex;align-items:center;justify-content:center}
+  .show:hover{color:var(--text);background:var(--surface-hover)}
+  .show:focus-visible{outline:2px solid var(--accent-solid);outline-offset:1px}
+  .btn{width:100%;margin-block-start:16px;padding-block:12px;border-radius:11px;border:0;background:var(--cg-grad-cobalt);color:#F4F7FF;
+    font-weight:700;font-size:14px;cursor:pointer;box-shadow:0 8px 22px rgba(53,87,183,.35);
     transition:filter .15s,transform .1s}
-  .btn:hover{filter:brightness(1.07)}
+  .btn:hover{filter:brightness(1.08)}
   .btn:active{transform:translateY(1px)}
   .btn:disabled{opacity:.55;cursor:default}
-  .btn .spin{display:none;width:14px;height:14px;border:2px solid rgba(4,23,15,.3);border-top-color:#04170f;border-radius:50%;
-    vertical-align:-2px;margin-right:7px;animation:spin .7s linear infinite}
+  .btn .spin{display:none;width:14px;height:14px;border:2px solid rgba(244,247,255,.3);border-top-color:#F4F7FF;border-radius:999px;
+    vertical-align:-2px;margin-inline-end:7px;animation:spin .7s linear infinite}
   .btn.loading .spin{display:inline-block}
   @keyframes spin{to{transform:rotate(360deg)}}
-  .err{display:none;margin-top:14px;padding:11px 13px;border-radius:11px;background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.25);
-    color:#ffb4b4;font-size:12.5px;line-height:1.45}
+  .err{display:none;margin-block-start:14px;padding-block:11px;padding-inline:13px;border-radius:11px;
+    background:var(--danger-soft);border:1px solid var(--danger-border);
+    color:var(--danger);font-size:12.5px;line-height:1.45}
   .err.show{display:block}
-  .back{display:block;margin-top:18px;text-align:center;color:var(--mu);font-size:12.5px;text-decoration:none}
-  .back:hover{color:var(--tx)}
+  .back{display:block;margin-block-start:18px;text-align:center;color:var(--text-muted);font-size:12.5px;text-decoration:none}
+  .back:hover{color:var(--text)}
+  .login-brand{display:flex;align-items:center;gap:8px;margin-block-end:16px}
+  .login-brand .cg-wordmark{height:26px}
+  .theme-fab{position:fixed;top:14px;inset-inline-end:14px;z-index:10}
   @media(prefers-reduced-motion:reduce){.btn .spin{animation:none}}
 </style>
 </head>
 <body>
-<div class="fx" aria-hidden="true"><div class="glow"></div><div class="glow2"></div></div>
-<div class="card">
-  <div class="badge"><i aria-hidden="true"></i>CG Research · Delphi Arena</div>
+<button class="cg-icon-btn theme-fab" data-theme-toggle aria-label="Toggle theme"></button>
+<div class="login-card">
+  <div class="login-brand"><span class="cg-wordmark" role="img" aria-label="Creative Grace Studios"></span></div>
+  <div class="badge"><i aria-hidden="true"></i>CG Research &middot; Delphi Arena</div>
   <h1>Private Ops sign-in</h1>
-  <p class="sub">Owner access — live dashboard, sources &amp; spend.</p>
+  <p class="sub">Owner access &middot; live dashboard, sources &amp; spend.</p>
   <form id="f">
     <label for="pw">Password</label>
     <div class="pwrow">
@@ -63,11 +76,18 @@
     <button class="btn" id="btn" type="submit"><span class="spin" aria-hidden="true"></span><span id="btnTxt">Sign In</span></button>
   </form>
   <div class="err" id="err" role="alert"></div>
-  <a class="back" href="/delphi">← Back to Public Showcase</a>
+  <a class="back" href="/delphi">&larr; Back to Public Showcase</a>
 </div>
 <script>
 const f=document.getElementById("f"),err=document.getElementById("err"),btn=document.getElementById("btn"),
       btnTxt=document.getElementById("btnTxt"),pw=document.getElementById("pw"),showBtn=document.getElementById("showBtn");
+(function(){var t=document.querySelector('[data-theme-toggle]');
+  function lbl(){var d=document.documentElement.dataset.theme!=="light";t.textContent=d?"\u2600":"\u263E";}
+  lbl();t.addEventListener("click",function(){var n=document.documentElement.dataset.theme!=="light"?"light":"dark";
+    document.documentElement.dataset.theme=n;try{localStorage.setItem('cg-theme',n)}catch(e){}
+    var c="cg-theme="+n+"; Path=/; Max-Age=31536000; SameSite=Lax";
+    if(/creativegrace\.tech$/.test(location.hostname))c+="; Domain=.creativegrace.tech";
+    document.cookie=c;lbl();});})();
 showBtn.addEventListener("click",()=>{
   const show=pw.type==="password";
   pw.type=show?"text":"password";
@@ -76,7 +96,7 @@ showBtn.addEventListener("click",()=>{
   showBtn.setAttribute("aria-label",show?"Hide password":"Show password");
   pw.focus();
 });
-function setLoading(on){btn.disabled=on;btn.classList.toggle("loading",on);btnTxt.textContent=on?"Signing in…":"Sign In";}
+function setLoading(on){btn.disabled=on;btn.classList.toggle("loading",on);btnTxt.textContent=on?"Signing in...":"Sign In";}
 f.addEventListener("submit",async e=>{
   e.preventDefault();
   err.classList.remove("show");setLoading(true);
@@ -86,13 +106,13 @@ f.addEventListener("submit",async e=>{
     const j=await r.json().catch(()=>({}));
     if(r.status===429){
       const s=j.retryAfterSec??900;
-      err.textContent=`Too many attempts — locked for ${Math.ceil(s/60)} more minute${Math.ceil(s/60)===1?"":"s"}.`;
+      err.textContent=`Too many attempts · locked for ${Math.ceil(s/60)} more minute${Math.ceil(s/60)===1?"":"s"}.`;
     }else{
       err.textContent="Wrong password.";
     }
     err.classList.add("show");
   }catch{
-    err.textContent="Network error — try again.";err.classList.add("show");
+    err.textContent="Network error · try again.";err.classList.add("show");
   }finally{setLoading(false);}
 });
 </script>

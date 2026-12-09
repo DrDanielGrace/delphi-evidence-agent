@@ -1,57 +1,202 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>CG Research · Hackathons</title>
+<meta name="description" content="Live hackathon builds and upcoming tracks from Creative Grace.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Creative Grace">
+<meta property="og:url" content="https://hackathon.creativegrace.tech/">
+<meta property="og:title" content="Hackathon Command Center · Creative Grace">
+<meta property="og:description" content="Live hackathon builds and upcoming tracks from Creative Grace.">
+<meta property="og:image" content="https://creativegrace.tech/images/creative-grace-og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Hackathon Command Center · Creative Grace">
+<meta name="twitter:description" content="Live hackathon builds and upcoming tracks from Creative Grace.">
+<meta name="twitter:image" content="https://creativegrace.tech/images/creative-grace-og.png">
+<title>CG Research · Hackathon Command Center</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<script>
+  (function(){var m=document.cookie.match(/(?:^|;\s*)cg-theme=(dark|light)/);var t=m&&m[1];
+  if(!t){try{t=localStorage.getItem('cg-theme')}catch(e){}}
+  document.documentElement.dataset.theme=(t==='light')?'light':'dark';})();
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=Schibsted+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=Schibsted+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" media="print" onload="this.media='all'">
+<noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=Schibsted+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"></noscript>
+<link rel="stylesheet" href="/assets/cg-shell.css?v=20261209">
 <style>
-  :root{--bg:#090B10;--card:#111622;--b:rgba(255,255,255,.08);--em:#10B981;--am:#F59E0B;--in:#6366F1;--cr:#EF4444;--tx:#E6E9F0;--mu:#8B93A7}
-  *{box-sizing:border-box;margin:0}
-  body{background:var(--bg);color:var(--tx);font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;min-height:100vh}
-  .wrap{max-width:920px;margin:0 auto;padding:56px 20px 80px}
-  h1{font-size:30px;letter-spacing:-.02em}
-  .sub{color:var(--mu);margin-top:6px;margin-bottom:36px}
-  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px}
-  .card{background:var(--card);border:1px solid var(--b);border-radius:14px;padding:20px 22px;display:flex;flex-direction:column;gap:10px;transition:border-color .2s}
-  .card:hover{border-color:rgba(255,255,255,.2)}
-  .row{display:flex;justify-content:space-between;align-items:center;gap:8px}
-  .name{font-weight:650;font-size:17px}
-  .badge{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;padding:3px 9px;border-radius:99px}
-  .live{background:rgba(16,185,129,.15);color:var(--em);border:1px solid rgba(16,185,129,.4)}
-  .planned{background:rgba(139,147,167,.12);color:var(--mu);border:1px solid var(--b)}
-  .pulse{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--em);margin-right:5px;animation:p 1.6s infinite}
-  @keyframes p{0%,100%{box-shadow:0 0 0 0 rgba(16,185,129,.5)}55%{box-shadow:0 0 0 7px rgba(16,185,129,0)}}
-  .tag{color:var(--am);font-size:12.5px;font-weight:600}
-  .desc{color:var(--mu);font-size:13.5px;flex:1}
-  .meta{display:flex;gap:16px;font-size:13px;color:var(--mu);font-variant-numeric:tabular-nums}
-  .meta b{color:var(--tx)}
-  .cta{display:inline-block;margin-top:6px;padding:9px 14px;border-radius:10px;background:linear-gradient(135deg,var(--in),#4F46E5);color:#fff;text-decoration:none;font-size:13.5px;font-weight:600;align-self:flex-start}
-  footer{margin-top:44px;color:#5b6377;font-size:12px}
+  .track-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(340px,100%),1fr));gap:18px}
+  .track-card{
+    display:grid;grid-row:span 4;grid-template-rows:subgrid;
+    background:var(--surface);border:1px solid var(--border);border-radius:18px;
+    box-shadow:var(--shadow-card);padding-block:20px;padding-inline:22px;
+    container-type:inline-size;min-width:0;
+    transition:border-color .18s ease,transform .18s ease;
+  }
+  .track-card:hover{border-color:var(--border-strong);transform:translateY(-2px)}
+  .track-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+  .track-name{font-family:"Bricolage Grotesque",sans-serif;font-weight:700;font-size:18px;line-height:1.25}
+  .track-tag{font-family:"JetBrains Mono",monospace;font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--gold);margin-block-start:4px}
+  .track-desc{color:var(--text-muted);font-size:13.5px;align-self:start}
+  .track-metrics{
+    display:flex;gap:14px;flex-wrap:wrap;align-self:end;
+    padding-block:10px;padding-inline:14px;border-radius:12px;
+    background:var(--surface-subtle);border:1px solid var(--border);
+    font-size:12px;color:var(--text-muted);
+  }
+  .track-metrics b{color:var(--text);font-variant-numeric:tabular-nums;font-family:"JetBrains Mono",monospace;font-weight:600}
+  .track-cta{align-self:end}
+  .hub-toolbar{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-block-end:18px}
+  .hub-toolbar .cg-input{max-width:340px}
+  .hub-count{font-family:"JetBrains Mono",monospace;font-size:11px;color:var(--text-muted);margin-inline-start:auto}
+  .hub-empty{
+    border:1px dashed var(--border-strong);border-radius:18px;padding:44px 24px;text-align:center;
+    color:var(--text-muted);font-size:14px;
+  }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <h1>CG Research</h1>
-  <p class="sub">Autonomous agent hackathons — live builds &amp; queued tracks.</p>
-  <div class="grid" id="grid">Loading…</div>
-  <footer>cg-research · hackathon.creativegrace.tech</footer>
+<div class="cg-app">
+  <aside class="cg-rail" id="cgRail" aria-label="Primary"></aside>
+  <div class="cg-scrim" id="cgScrim"></div>
+  <header class="cg-topbar" id="cgTopbar"></header>
+  <main class="cg-main">
+    <div class="cg-canvas">
+
+      <div class="cg-hero">
+        <div>
+          <div class="cg-eyebrow">Creative Grace Studios &middot; Research Lab</div>
+          <h1 class="cg-title">Hackathon Command Center</h1>
+          <p class="cg-sub">Live hackathon builds and upcoming tracks from Creative Grace.</p>
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+          <a class="cg-pill is-accent" href="https://creativegrace.tech" target="_blank" rel="noopener">By Creative Grace &middot; creativegrace.tech &#8599;</a>
+          <span class="cg-pill is-ok" id="hubLive"><span class="cg-dot"></span>Live telemetry</span>
+        </div>
+      </div>
+
+      <div class="cg-kpis">
+        <div class="cg-tile">
+          <div class="cg-tile-label">Live Tracks</div>
+          <div class="cg-tile-value" id="kpiLive">-</div>
+          <div class="cg-tile-sub">Competitions in flight</div>
+        </div>
+        <div class="cg-tile">
+          <div class="cg-tile-label">Queued Tracks</div>
+          <div class="cg-tile-value" id="kpiQueued">-</div>
+          <div class="cg-tile-sub">Upcoming hackathons</div>
+        </div>
+        <div class="cg-tile">
+          <div class="cg-tile-label">Total Tracks</div>
+          <div class="cg-tile-value" id="kpiTotal">-</div>
+          <div class="cg-tile-sub">All competition tracks</div>
+        </div>
+      </div>
+
+      <div class="hub-toolbar">
+        <div class="cg-fps" id="hubFilters">
+          <button class="cg-fp is-on" data-f="all">All</button>
+          <button class="cg-fp" data-f="Live">Live</button>
+          <button class="cg-fp" data-f="Planned">Planned</button>
+        </div>
+        <input class="cg-input" id="hubSearch" type="search" placeholder="Search tracks, chains, or stacks..." autocomplete="off">
+        <span class="hub-count num" id="hubCount"></span>
+      </div>
+
+      <div class="track-grid" id="grid">Loading...</div>
+      <div class="hub-empty" id="hubEmpty" hidden>No tracks match this filter. Try clearing the search.</div>
+
+      <footer class="cg-foot">
+        <span>cg-research &middot; hackathon.creativegrace.tech</span>
+        <a href="https://creativegrace.tech" target="_blank" rel="noopener">creativegrace.tech &#8599;</a>
+        <a href="/delphi/login">operator sign in</a>
+      </footer>
+
+    </div>
+  </main>
 </div>
+<script src="/assets/cg-shell.js?v=20261209"></script>
 <script>
-const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const MOCK=window.__MOCK_HACKATHONS__;
-function render(cards){
-  document.getElementById('grid').innerHTML=cards.map(c=>`
-    <div class="card">
-      <div class="row"><span class="name">${esc(c.name)}</span>
-        <span class="badge ${c.status==='Live'?'live':'planned'}">${c.status==='Live'?'<span class="pulse"></span>':''}${esc(c.status)}</span></div>
-      <div class="tag">${esc(c.tag||'')}</div>
-      <div class="desc">${esc(c.description||'')}</div>
-      <div class="meta">${c.prizePool?`<span>Prize <b>${esc(c.prizePool)}</b></span>`:''}${c.deadline?`<span>Deadline <b>${esc(c.deadline)}</b></span>`:''}</div>
-      ${c.href?`<a class="cta" href="${esc(c.href)}">${esc(c.ctaLabel || 'Open Private Dashboard →')}</a>`:''}
-    </div>`).join('');
-}
-if(MOCK)render(MOCK);else fetch('/api/hackathons').then(r=>r.json()).then(render).catch(()=>{document.getElementById('grid').textContent='Failed to load.'});
+(function(){
+  var MOCK = window.__MOCK_HACKATHONS__;
+  var all = [];
+  var filter = 'all';
+  var query = '';
+
+  var grid = document.getElementById('grid');
+  var empty = document.getElementById('hubEmpty');
+  var count = document.getElementById('hubCount');
+
+  function esc(s){ return (window.CGShell && CGShell.esc) ? CGShell.esc(s) : String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];}); }
+
+  function matches(c){
+    if(filter !== 'all' && c.status !== filter) return false;
+    if(!query) return true;
+    var hay = [c.name,c.tag,c.description,c.prizePool].join(' ').toLowerCase();
+    return hay.indexOf(query) > -1;
+  }
+
+  function render(){
+    var cards = all.filter(matches);
+    grid.innerHTML = cards.map(function(c){
+      var live = c.status === 'Live';
+      return '<article class="track-card">' +
+        '<div class="track-head"><div><div class="track-name">'+esc(c.name)+'</div>' +
+          '<div class="track-tag">'+esc(c.tag||'')+'</div></div>' +
+          '<span class="cg-pill '+(live?'is-ok':'is-gold')+'">'+(live?'<span class="cg-dot"></span>Live':'Queued')+'</span></div>' +
+        '<p class="track-desc">'+esc(c.description||'')+'</p>' +
+        '<div class="track-metrics">' +
+          (c.prizePool?'<span>Prize <b>'+esc(c.prizePool)+'</b></span>':'') +
+          (c.deadline?'<span>Deadline <b>'+esc(c.deadline)+'</b></span>':'') +
+          (!c.prizePool && !c.deadline?'<span>In planning queue</span>':'') +
+        '</div>' +
+        '<div class="track-cta">' +
+          (c.href
+            ? '<a class="cg-btn cg-btn-primary" href="'+esc(c.href)+'">'+esc(c.ctaLabel||'Open')+'</a>'
+            : '<span class="cg-chip" style="cursor:default">In the build queue</span>') +
+        '</div>' +
+      '</article>';
+    }).join('');
+    empty.hidden = cards.length > 0;
+    grid.hidden = cards.length === 0;
+    count.textContent = cards.length + ' of ' + all.length + ' tracks';
+  }
+
+  function hydrate(items){
+    all = Array.isArray(items) ? items : [];
+    document.getElementById('kpiLive').textContent = all.filter(function(c){return c.status==='Live'}).length;
+    document.getElementById('kpiQueued').textContent = all.filter(function(c){return c.status!=='Live'}).length;
+    document.getElementById('kpiTotal').textContent = all.length;
+    render();
+  }
+
+  document.getElementById('hubFilters').addEventListener('click', function(ev){
+    var b = ev.target.closest('.cg-fp');
+    if(!b) return;
+    filter = b.getAttribute('data-f');
+    this.querySelectorAll('.cg-fp').forEach(function(x){ x.classList.toggle('is-on', x===b); });
+    render();
+  });
+  document.getElementById('hubSearch').addEventListener('input', function(ev){
+    query = ev.target.value.trim().toLowerCase();
+    render();
+  });
+
+  if(MOCK) hydrate(MOCK);
+  else {
+    var cached = window.CGShell && CGShell.getHackathonsCached ? CGShell.getHackathonsCached() : null;
+    if(cached) hydrate(cached);
+    CGShell.getHackathons().then(hydrate).catch(function(){
+      grid.textContent = 'Failed to load hackathons.';
+    });
+  }
+})();
 </script>
 </body>
 </html>

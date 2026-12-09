@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>PoA Fleet Console · Creative Grace</title>
+<meta name="description" content="Live Proof-of-Authority fleet console: agent rosters, epochs, competitors, jury scores, NFTs and tokens.">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Creative Grace">
+<meta property="og:title" content="PoA Fleet Console · Creative Grace">
+<meta property="og:description" content="Live Proof-of-Authority fleet console.">
+<meta property="og:url" content="https://poa.creativegrace.tech/">
+<meta property="og:image" content="https://creativegrace.tech/images/creative-grace-og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="PoA Fleet Console · Creative Grace">
+<meta name="twitter:description" content="Live Proof-of-Authority fleet console.">
+<meta name="twitter:image" content="https://creativegrace.tech/images/creative-grace-og.png">
+<script>
+try {
+  var m = document.cookie.match(/(?:^|;\s*)cg-theme=(dark|light)/);
+  var t = m ? m[1] : localStorage.getItem("cg-theme");
+  if (t !== "dark" && t !== "light") t = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  document.documentElement.dataset.theme = t;
+} catch (e) { document.documentElement.dataset.theme = "dark"; }
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Schibsted+Grotesk:wght@400..800&family=JetBrains+Mono:wght@400..700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/assets/cg-shell.css?v=20261209">
+<link rel="stylesheet" href="/styles.css">
+</head><body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <div class="app-shell cg-app">
+    <!-- Luxury App Shell rail (rendered by js/cg-shell.js) -->
+    <aside class="cg-rail" id="cgRail" aria-label="Primary"></aside>
+    <div class="cg-scrim" id="cgScrim"></div>
+    <header class="cg-topbar" id="cgTopbar"></header>
+
+    <!-- Main Column -->
+    <div class="workspace-col cg-main">
+      <!-- Compact Top Bar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <a class="mobile-brand" id="mobile-brand-home" href="/" data-route="/" aria-label="PoA Fleet Console home">
+            <span class="mobile-mark" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 32 32" fill="none">
+                <defs>
+                  <linearGradient id="cgLogoBgMob" x1="2" y1="1.5" x2="30" y2="30.5" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="#4168D6"/>
+                    <stop offset="52%" stop-color="#3557B7"/>
+                    <stop offset="100%" stop-color="#223B89"/>
+                  </linearGradient>
+                  <linearGradient id="cgLogoGoldMob" x1="16.5" y1="18" x2="25.5" y2="25" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="#FFD466"/>
+                    <stop offset="100%" stop-color="#E59822"/>
+                  </linearGradient>
+                </defs>
+                <rect x="1" y="1" width="30" height="30" rx="8" fill="url(#cgLogoBgMob)"/>
+                <rect x="1.5" y="1.5" width="29" height="29" rx="7.5" stroke="#FFFFF5" stroke-opacity="0.24" stroke-width="1"/>
+                <path d="M16 4.4L25.6 9.95V22.05L16 27.6L6.4 22.05V9.95L16 4.4Z" stroke="#FFFFF5" stroke-opacity="0.14" stroke-width="1"/>
+                <rect x="7.4" y="6.8" width="3.7" height="17.8" rx="1.05" fill="#FFFFF5"/>
+                <path d="M12.5 6.8H16.2C19.55 6.8 21.85 8.85 21.85 11.9C21.85 14.95 19.55 17.0 16.2 17.0H12.5V13.9H16.05C17.55 13.9 18.5 13.05 18.5 11.9C18.5 10.75 17.55 9.9 16.05 9.9H12.5V6.8Z" fill="#FFFFF5"/>
+                <path d="M16.2 21.8L18.95 24.45L25.0 18.4" stroke="url(#cgLogoGoldMob)" stroke-width="3.0" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </span>
+          </a>
+          <div class="view-heading-wrap">
+            <h1 class="view-title" id="topbar-view-title" tabindex="-1">Overview</h1>
+            <p class="view-subtitle" id="topbar-view-sub">Fleet status, epoch progress and active exceptions</p>
+          </div>
+        </div>
+
+        <div class="topbar-controls">
+          <span class="status-pill status-neutral" id="demo-banner-pill" hidden>Demo sample</span>
+
+          <button type="button" class="freshness-trigger" id="btn-source-details" aria-expanded="false" aria-controls="source-popover">
+            <span class="freshness-dot" id="freshness-dot" aria-hidden="true"></span>
+            <span class="freshness-text num" id="freshness-label">Loading source…</span>
+            <span class="sep" aria-hidden="true">·</span>
+            <span class="source-link-text">Source details</span>
+          </button>
+
+          <a class="cg-pill is-accent" href="https://creativegrace.tech" target="_blank" rel="noopener">By Creative Grace · creativegrace.tech ↗</a>
+          <button type="button" class="cg-pill cg-pill-sync" id="syncPill" aria-pressed="false">Live · syncing…</button>
+          <button type="button" class="theme-toggle" id="theme-toggle" data-theme-toggle aria-label="Toggle theme" aria-pressed="false"><span aria-hidden="true">☾</span></button>
+
+          <div class="unit-switcher" role="group" aria-label="Valuation Unit">
+            <button type="button" class="unit-btn active" data-unit="poa" aria-pressed="true">POA</button>
+            <button type="button" class="unit-btn" data-unit="ask" aria-pressed="false">USD Ask</button>
+            <button type="button" class="unit-btn" data-unit="last" aria-pressed="false">USD Last</button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Deliberate Tablet / Mobile Navigation -->
+      <nav class="compact-nav" aria-label="Console Sections">
+        <a class="cnav-item" href="/" data-route="/" aria-current="page">Overview</a>
+        <a class="cnav-item" href="/cluster-a" data-route="/cluster-a">Cluster A <span class="num" id="mcnt-cluster-a"></span></a>
+        <a class="cnav-item" href="/cluster-b" data-route="/cluster-b">Cluster B <span class="num" id="mcnt-cluster-b"></span></a>
+        <a class="cnav-item" href="/cluster-c" data-route="/cluster-c">Cluster C <span class="num" id="mcnt-cluster-c"></span></a>
+        <a class="cnav-item" href="/epochs" data-route="/epochs">Epochs</a>
+        <a class="cnav-item" href="/competitors" data-route="/competitors">Competitors</a>
+        <a class="cnav-item" href="/jury" data-route="/jury">Jury &amp; AI</a>
+        <a class="cnav-item" href="/nfts" data-route="/nfts">NFTs</a>
+        <a class="cnav-item" href="/tokens" data-route="/tokens">Tokens</a>
+      </nav>
+
+      <!-- Global Sync / Stale / Failure Banner (only shown when degraded) -->
+      <div class="sync-banner" id="sync-banner" role="status" aria-live="polite" hidden>
+        <div class="sync-banner-msg" id="sync-banner-text"></div>
+        <button type="button" class="btn-secondary btn-sm" id="btn-retry-sync">Retry sync</button>
+      </div>
+
+      <!-- Main Viewport -->
+      <main id="main-content" class="main-canvas" tabindex="-1">
+        <div id="loading-state" class="state-card">
+          <div class="state-title">Loading fleet telemetry…</div>
+          <div class="state-desc">Waiting for the first fleet snapshot.</div>
+        </div>
+
+        <div id="cold-error-state" class="state-card state-error" hidden>
+          <div class="state-title">Telemetry unavailable</div>
+          <div class="state-desc">The fleet feed is unavailable. Try refreshing in a moment.</div>
+          <div style="margin-top:12px;">
+            <button type="button" class="btn-primary" id="btn-cold-retry">Retry request</button>
+          </div>
+        </div>
+
+        <!-- VIEW 1: OVERVIEW -->
+        <section id="view-overview" class="view-pane" hidden></section>
+
+        <!-- VIEW 2 & 3: CLUSTER A / CLUSTER B POD -->
+        <section id="view-pod" class="view-pane" hidden></section>
+
+        <!-- VIEW 4: EPOCHS & FORECASTS -->
+        <section id="view-epochs" class="view-pane" hidden></section>
+
+        <!-- VIEW 5: COMPETITORS -->
+        <section id="view-competitors" class="view-pane" hidden></section>
+
+        <!-- VIEW 6: JURY & AI -->
+        <section id="view-jury" class="view-pane" hidden></section>
+
+        <!-- VIEW 7: NFTs -->
+        <section id="view-nfts" class="view-pane" hidden></section>
+
+        <!-- VIEW 8: TOKENS -->
+        <section id="view-tokens" class="view-pane" hidden></section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Source Details Dialog / Popover -->
+  <dialog id="source-popover" class="source-dialog" aria-labelledby="source-dlg-title">
+    <div class="dlg-header">
+      <div>
+        <h2 id="source-dlg-title" class="dlg-title">Source &amp; Observation Details</h2>
+        <p class="dlg-subtitle">Distinguishes browser fetch time, server snapshot time, pod push age and explorer lag</p>
+      </div>
+      <button type="button" class="icon-close" id="btn-close-source" aria-label="Close source details">Close</button>
+    </div>
+    <div class="dlg-body" id="source-dlg-body"></div>
+  </dialog>
+
+  <!-- Agent Detail Drawer (Desktop slide-over / Mobile full-height screen) -->
+  <dialog id="agent-dialog" class="agent-drawer" aria-labelledby="agent-dlg-name">
+    <div class="drawer-topbar">
+      <button type="button" class="drawer-back-btn" id="btn-back-agent">← Back to Roster</button>
+      <div class="drawer-title-group">
+        <div class="drawer-heading-row">
+          <h2 id="agent-dlg-name" class="dlg-title">Agent Detail</h2>
+          <span class="pod-tag" id="agent-dlg-pod">Pod</span>
+          <span class="status-pill" id="agent-dlg-ep-status">Status</span>
+        </div>
+        <div id="agent-dlg-role" class="dlg-subtitle"></div>
+      </div>
+      <button type="button" class="icon-close desktop-close" id="btn-close-agent" aria-label="Close agent detail">Close</button>
+    </div>
+    <div class="drawer-body" id="agent-dlg-body"></div>
+  </dialog>
+
+  <div class="sidebar-meta-row" id="sidebar-mode-row" hidden><span class="status-pill status-warn" id="env-mode-badge">Preview</span></div>
+  <script src="/js/cg-shell.js?v=20261209"></script>
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Covenant Jury Guide · Creative Grace</title>
+<meta name="description" content="Free local pre-checks for PoA jury drafts. Three deterministic checks, no AI calls, no wallet key.">
+<script>
+/* anti-flash theme bootstrap: read cg-theme cookie/localStorage before paint */
+(function(){var t=null;try{var m=document.cookie.match(/(?:^|;\s*)cg-theme=(light|dark)/);t=m&&m[1];}catch(e){}
+if(t!=='light'&&t!=='dark'){try{t=localStorage.getItem('cg-theme');}catch(e){}}
+if(t!=='light'&&t!=='dark'){t=(window.matchMedia&&matchMedia('(prefers-color-scheme: light)').matches)?'light':'dark';}
+document.documentElement.dataset.theme=t;})();
+</script>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Creative Grace">
+<meta property="og:title" content="Covenant Jury Guide · Creative Grace">
+<meta property="og:description" content="Free local pre-checks for PoA jury drafts. Three deterministic checks, no AI calls, no wallet key.">
+<meta property="og:url" content="https://jury.creativegrace.tech/">
+<meta property="og:image" content="https://creativegrace.tech/images/creative-grace-og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Covenant Jury Guide · Creative Grace">
+<meta name="twitter:description" content="Free local pre-checks for PoA jury drafts. Three deterministic checks, no AI calls, no wallet key.">
+<meta name="twitter:image" content="https://creativegrace.tech/images/creative-grace-og.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Schibsted+Grotesk:wght@400..700&family=JetBrains+Mono:wght@400..700&display=swap">
+<link rel="stylesheet" href="/assets/cg-shell.css?v=20261209">
+<link rel="stylesheet" href="/assets/jury.css">
+</head>
+<body>
+<div class="cg-app">
+  <aside class="cg-rail" id="cgRail" aria-label="Primary"></aside>
+  <div class="cg-main">
+    <header class="cg-topbar" id="cgTopbar"></header>
+    <div class="cg-scrim" id="cgScrim"></div>
+    <main class="cg-content">
+
+      <!-- ============ HERO ============ -->
+      <section class="jr-hero">
+        <div class="jr-hero-row">
+          <a class="cg-pill is-accent" href="https://creativegrace.tech" target="_blank" rel="noopener">By Creative Grace · creativegrace.tech ↗</a>
+          <button type="button" class="cg-pill cg-pill-sync" id="healthPill" aria-pressed="false">LIVE · CHECKING…</button>
+        </div>
+        <h1 class="jr-h1">Check a PoA draft <em>before</em> the jury sees it.</h1>
+        <p class="jr-sub">Free local pre-checks for Covenant draft answers. Three deterministic screens run on this server; nothing reaches an AI reviewer. Pass a sample draft below to see exactly what a flag looks like.</p>
+
+        <div class="jr-kpis">
+          <div class="jr-kpi"><span class="num jr-kpi-v">0</span><span class="jr-kpi-l">AI calls in a local check</span></div>
+          <div class="jr-kpi"><span class="num jr-kpi-v">3</span><span class="jr-kpi-l">Local checks per draft</span></div>
+          <div class="jr-kpi"><span class="num jr-kpi-v">20</span><span class="jr-kpi-l">Checks per key / 24h</span></div>
+        </div>
+
+        <div class="jr-checks">
+          <article class="jr-check-card">
+            <span class="jr-check-num num">01</span>
+            <h2>Format</h2>
+            <p>Length window, all three required words, at least 12 tokens, and a minimum token diversity floor.</p>
+          </article>
+          <article class="jr-check-card">
+            <span class="jr-check-num num">02</span>
+            <h2>Repetition &amp; Manipulation</h2>
+            <p>Flags near-duplicate answers, filler phrases, padding, and instructions aimed at the reviewer.</p>
+          </article>
+          <article class="jr-check-card">
+            <span class="jr-check-num num">03</span>
+            <h2>Mechanism Evidence</h2>
+            <p>Looks for a real cost, a verifier, and a consequence. Vague claims get plain-English advice.</p>
+          </article>
+        </div>
+      </section>
+
+      <!-- ============ BENTO ============ -->
+      <div class="jr-bento">
+
+        <!-- LEFT: playground -->
+        <section class="jr-card jr-span7" id="playground">
+          <div class="jr-card-head">
+            <h2>Draft-Check Playground</h2>
+            <p class="jr-card-sub">Runs the same local screens every draft gets. Requires a free service key; one is created for you on first run.</p>
+          </div>
+
+          <div class="jr-chips">
+            <button type="button" class="jr-chip" id="chipPass">Passing sample</button>
+            <button type="button" class="jr-chip jr-chip-flag" id="chipFlag">Flagged sample</button>
+          </div>
+
+          <div class="jr-form-grid">
+            <label class="jr-field">
+              <span class="jr-label">Challenge Epoch</span>
+              <input class="num" id="pgEpoch" type="number" min="0" step="1" value="123" inputmode="numeric">
+            </label>
+            <label class="jr-field jr-field-wide">
+              <span class="jr-label">Three Required Words <small>(space separated, lowercase)</small></span>
+              <input class="num" id="pgWords" type="text" value="bond jury river" spellcheck="false" autocomplete="off">
+            </label>
+            <label class="jr-field jr-field-wide">
+              <span class="jr-label jr-label-row">Draft Answer <span class="num jr-bytes" id="pgBytes">0 / 4,000 bytes</span></span>
+              <textarea id="pgDraft" rows="7" spellcheck="false" placeholder="Paste the draft answer here. Aim for 120 to 600 characters, include all three required words, and name a cost, a verifier, and a consequence."></textarea>
+            </label>
+          </div>
+
+          <details class="jr-details" id="pgPriorWrap">
+            <summary>Compare Previous Answers <span class="jr-dim">(up to 3, optional)</span></summary>
+            <div class="jr-prior-list">
+              <textarea class="jr-prior" rows="3" spellcheck="false" placeholder="Previous answer 1"></textarea>
+              <textarea class="jr-prior" rows="3" spellcheck="false" placeholder="Previous answer 2"></textarea>
+              <textarea class="jr-prior" rows="3" spellcheck="false" placeholder="Previous answer 3"></textarea>
+            </div>
+          </details>
+
+          <details class="jr-details" id="pgSavedKeyWrap">
+            <summary>Use Saved Service Key</summary>
+            <div class="jr-savedkey">
+              <input class="num" id="pgSavedKey" type="password" autocomplete="off" placeholder="Paste a saved service key">
+              <button type="button" class="jr-btn jr-btn-ghost" id="pgUseSaved">Use this key</button>
+            </div>
+          </details>
+
+          <div class="jr-keybanner" id="keyBanner" hidden>
+            <div class="jr-keybanner-top">
+              <span class="jr-keybanner-title">Service key for this session</span>
+              <span class="jr-keybanner-actions">
+                <button type="button" class="jr-btn jr-btn-mini" id="keyShow">Show</button>
+                <button type="button" class="jr-btn jr-btn-mini" id="keyCopy">Copy</button>
+              </span>
+            </div>
+            <code class="num jr-keyval" id="keyValue">••••••••••••••••</code>
+            <p class="jr-keybanner-note">Customer ID <span class="num" id="keyCustomer"></span> · shown once for this session · keep it private</p>
+          </div>
+
+          <div class="jr-run-row">
+            <button type="button" class="jr-btn jr-btn-primary" id="runBtn">Run Local Checks -&gt;</button>
+            <span class="jr-run-note" id="runNote"></span>
+          </div>
+
+          <div class="jr-result" id="resultPanel" hidden>
+            <div class="jr-result-head">
+              <div class="jr-stage-pills" id="stagePills"></div>
+              <span class="num jr-jobid" id="jobId"></span>
+            </div>
+            <div class="jr-stages" id="stageDetails"></div>
+            <div class="jr-evidence" id="evidenceChips"></div>
+            <div class="jr-ideas" id="ideaBox"></div>
+            <ul class="jr-limitations" id="limitList"></ul>
+            <details class="jr-details">
+              <summary>View Raw JSON</summary>
+              <pre class="num jr-raw" id="rawJson"></pre>
+            </details>
+            <div class="jr-result-actions">
+              <button type="button" class="jr-btn jr-btn-ghost" id="copyCurl">Copy cURL</button>
+            </div>
+          </div>
+
+          <div class="jr-error" id="errBox" hidden></div>
+        </section>
+
+        <!-- RIGHT: integration -->
+        <aside class="jr-card jr-span5">
+          <div class="jr-card-head">
+            <h2>Agent Integration</h2>
+            <p class="jr-card-sub">Everything an agent needs: skill file, endpoints, and limits.</p>
+          </div>
+
+          <div class="jr-int-block">
+            <div class="jr-int-label">1 · Read the agent skill file</div>
+            <div class="jr-code-row">
+              <code class="num jr-code">curl -sS https://jury.creativegrace.tech/skill.md</code>
+              <button type="button" class="jr-btn jr-btn-mini" data-copy="curl -sS https://jury.creativegrace.tech/skill.md">Copy</button>
+            </div>
+            <a class="jr-link" href="/skill.md" target="_blank" rel="noopener">Open /skill.md ↗</a>
+          </div>
+
+          <div class="jr-int-block">
+            <div class="jr-int-label">2 · Register a free key</div>
+            <div class="jr-code-row">
+              <code class="num jr-code">curl -sS -X POST https://jury.creativegrace.tech/v1/register -H "Content-Type: application/json" -d '{"source":"direct"}'</code>
+              <button type="button" class="jr-btn jr-btn-mini" data-copy='curl -sS -X POST https://jury.creativegrace.tech/v1/register -H "Content-Type: application/json" -d "{\"source\":\"direct\"}"'>Copy</button>
+            </div>
+          </div>
+
+          <div class="jr-int-block">
+            <div class="jr-int-label">3 · Submit a draft</div>
+            <div class="jr-code-row">
+              <code class="num jr-code">curl -sS -X POST https://jury.creativegrace.tech/v1/reviews -H "Authorization: Bearer $COVENANT_SERVICE_KEY" -H "Content-Type: application/json" -d @draft.json</code>
+              <button type="button" class="jr-btn jr-btn-mini" data-copy='curl -sS -X POST https://jury.creativegrace.tech/v1/reviews -H "Authorization: Bearer $COVENANT_SERVICE_KEY" -H "Content-Type: application/json" -d @draft.json'>Copy</button>
+            </div>
+          </div>
+
+          <div class="jr-limits">
+            <div class="jr-limit"><span class="num">20</span><span>checks / key / 24h</span></div>
+            <div class="jr-limit"><span class="num">1</span><span>active job per key</span></div>
+            <div class="jr-limit"><span class="num">4,000</span><span>bytes / answer</span></div>
+            <div class="jr-limit"><span class="num">32 KiB</span><span>max request body</span></div>
+            <div class="jr-limit jr-limit-wide"><span>Public key scope</span><span>local checks only</span></div>
+          </div>
+
+          <details class="jr-details">
+            <summary>What happens to my data?</summary>
+            <div class="jr-privacy">
+              <p>Hosted drafts are encrypted and removed on completion. Reports expire after 24 hours.</p>
+              <p>Job metadata persists; encrypted backups can retain older records. Signup stores a keyed network-address hash for up to 30 days.</p>
+              <p>Local checks use English heuristics, not jury verdicts. A pass is not approval, a flag is not a verdict, and neither guarantees any reward or jury score.</p>
+              <p>Prefer not to send drafts at all? The same checks ship in the open-source package for fully local use.</p>
+            </div>
+          </details>
+
+          <div class="jr-int-links">
+            <a class="jr-link" href="https://github.com/DrDanielGrace/POA-Mining/tree/main/covenant-jury-guide-ecosystem" target="_blank" rel="noopener">GitHub source ↗</a>
+            <a class="jr-link" href="/status" target="_blank" rel="noopener">/status ↗</a>
+          </div>
+        </aside>
+      </div>
+
+      <footer class="jr-foot">
+        <span>Covenant Jury Guide · local pre-checks only · no reward or jury-score guarantee</span>
+      </footer>
+    </main>
+  </div>
+</div>
+<script src="/assets/cg-shell.js?v=20261209"></script>
+<script src="/assets/jury.js"></script>
+</body>
+</html>

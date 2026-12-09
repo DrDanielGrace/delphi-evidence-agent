@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Trac &amp; RESET Monitor · Creative Grace</title>
+<meta name="description" content="Live Trac testnet validator and RESET auto-compounding miner telemetry from Creative Grace.">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Creative Grace">
+<meta property="og:title" content="Trac &amp; RESET Monitor · Creative Grace">
+<meta property="og:description" content="Live Trac validator and RESET miner telemetry.">
+<meta property="og:url" content="https://testnet.creativegrace.tech/trac/">
+<meta property="og:image" content="https://creativegrace.tech/images/creative-grace-og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Trac &amp; RESET Monitor · Creative Grace">
+<meta name="twitter:description" content="Live Trac validator and RESET miner telemetry.">
+<meta name="twitter:image" content="https://creativegrace.tech/images/creative-grace-og.png">
+<script>
+try {
+  var m = document.cookie.match(/(?:^|;\s*)cg-theme=(dark|light)/);
+  var t = m ? m[1] : localStorage.getItem("cg-theme");
+  if (t !== "dark" && t !== "light") t = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  document.documentElement.dataset.theme = t;
+} catch (e) { document.documentElement.dataset.theme = "dark"; }
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Schibsted+Grotesk:wght@400..800&family=JetBrains+Mono:wght@400..700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/assets/cg-shell.css?v=20261209">
+<link rel="stylesheet" href="/assets/testnet.css">
+</head>
+<body data-view="all">
+<div class="cg-app">
+  <aside class="cg-rail" id="cgRail" aria-label="Primary"></aside>
+  <div class="cg-scrim" id="cgScrim"></div>
+  <header class="cg-topbar" id="cgTopbar"></header>
+  <main class="cg-main">
+    <div class="cg-canvas">
+      <div class="tn-hero cg-hero">
+        <div>
+          <div class="cg-eyebrow">TRAC NETWORK · VALIDATOR &amp; RESET MINER</div>
+          <h1 class="cg-title">Trac &amp; RESET Monitor</h1>
+          <p class="cg-sub">Validator uptime, rewards history, and auto-compounding RESET miner telemetry from a static edge feed.</p>
+        </div>
+        <div class="tn-hero-actions">
+          <div class="tn-tog" id="viewTog" role="group" aria-label="View filter">
+            <button data-view="all" aria-pressed="true">All</button>
+            <button data-view="trac" aria-pressed="false">Trac Validator</button>
+            <button data-view="reset" aria-pressed="false">RESET Miner</button>
+          </div>
+          <a class="cg-pill is-accent" href="https://creativegrace.tech" target="_blank" rel="noopener">By Creative Grace · creativegrace.tech ↗</a>
+          <span class="cg-pill cg-pill-sync" id="syncPill">Live · syncing…</span>
+        </div>
+      </div>
+
+      <div class="tn-banner" id="staleBanner" hidden role="status">
+        <span aria-hidden="true">!</span>
+        <span id="staleMsg">Feed looks stale. Showing the last good snapshot.</span>
+      </div>
+
+      <section class="tn-kpis" aria-label="Key metrics" id="kpiRow">
+        <div class="tn-kpi" data-net="trac">
+          <div class="tn-kpi-label">tTNK Balance</div>
+          <div class="tn-kpi-value"><span id="kBal">N/A</span> <small>tTNK</small></div>
+          <div class="tn-kpi-sub" id="kBalS">Loading…</div>
+        </div>
+        <div class="tn-kpi tn-kpi-gold" data-net="reset">
+          <div class="tn-kpi-label">RESET Total</div>
+          <div class="tn-kpi-value"><span id="kTot">N/A</span> <small>RESET</small></div>
+          <div class="tn-kpi-sub" id="kTotS">Loading…</div>
+        </div>
+        <div class="tn-kpi tn-kpi-gold" data-net="reset">
+          <div class="tn-kpi-label">Auto-Compound</div>
+          <div class="tn-kpi-value"><span id="kPct">N/A</span> <small>%</small></div>
+          <div class="tn-bar"><i id="kFill" style="width:0%"></i></div>
+          <div class="tn-kpi-sub" id="kPctS">Loading…</div>
+        </div>
+        <div class="tn-kpi tn-kpi-green" data-net="trac">
+          <div class="tn-kpi-label">Network &amp; Activity</div>
+          <div class="tn-kpi-value"><span id="kPeers">N/A</span> <small>peers</small></div>
+          <div class="tn-kpi-sub" id="kPeersS">Loading…</div>
+        </div>
+      </section>
+
+      <div class="cg-bento">
+        <section class="tn-card cg-span-7" data-net="all">
+          <div class="tn-card-head">
+            <span class="tn-card-title">Value History</span>
+            <div class="tn-tog" id="serTog" role="group" aria-label="Series">
+              <button data-series="reset" aria-pressed="true">RESET Value</button>
+              <button data-series="trac" aria-pressed="false">Trac tTNK</button>
+            </div>
+            <div class="tn-tog" id="tfTog" role="group" aria-label="Timeframe">
+              <button data-tf="24h" aria-pressed="false">24H</button>
+              <button data-tf="7d" aria-pressed="true">7D</button>
+              <button data-tf="all" aria-pressed="false">ALL</button>
+            </div>
+          </div>
+          <div class="tn-chart-sum" id="csum">Loading…</div>
+          <div class="tn-chart-wrap" id="cwrap">
+            <svg class="tn-chart" id="chart" role="img" aria-label="Value history chart">
+              <line class="xhair" id="xhair" x1="0" y1="0" x2="0" y2="0"/>
+              <circle class="xdot" id="xdot" r="4"/>
+            </svg>
+            <div class="tn-tip" id="tip" hidden></div>
+          </div>
+          <div class="tn-legend" id="legend"><span><i></i><span id="legendLabel">RESET Value</span></span></div>
+        </section>
+
+        <section class="tn-card cg-span-5" data-net="all">
+          <div class="tn-card-head"><span class="tn-card-title">Validator &amp; Miner Specs</span></div>
+          <div class="tn-spec-sec" data-net="trac">
+            <h3>Trac Validator <a class="tn-badge tn-badge-blue" id="wlLink" href="#" target="_blank" rel="noopener" hidden>Whitelisted Issue #8 ↗</a></h3>
+            <dl>
+              <div class="tn-spec"><dt>Service</dt><dd id="sTracSvc">N/A</dd></div>
+              <div class="tn-spec"><dt>Memory / Uptime</dt><dd id="sTracMem">N/A</dd></div>
+              <div class="tn-spec"><dt>Sync / Stall</dt><dd id="sTracSync">N/A</dd></div>
+              <div class="tn-spec"><dt>Epoch / Height</dt><dd id="sTracEpoch">N/A</dd></div>
+              <div class="tn-spec"><dt>Stake / MSB</dt><dd id="sTracStake">N/A</dd></div>
+            </dl>
+            <div class="tn-addr"><code id="tracAddr">N/A</code><button class="cg-icon-btn" data-copy-target="tracAddr" data-copy aria-label="Copy validator address">⧉</button></div>
+          </div>
+          <div class="tn-spec-sec" data-net="reset">
+            <h3>RESET Miner <span class="tn-badge">0.10 RESET Auto-Compound</span></h3>
+            <dl>
+              <div class="tn-spec"><dt>Service</dt><dd id="sResetSvc">N/A</dd></div>
+              <div class="tn-spec"><dt>Memory / Uptime</dt><dd id="sResetMem">N/A</dd></div>
+              <div class="tn-spec"><dt>Clean Rounds &amp; Claims</dt><dd id="sResetRounds">N/A</dd></div>
+              <div class="tn-spec"><dt>Compounds Executed</dt><dd id="sResetComp">N/A</dd></div>
+              <div class="tn-spec"><dt>Latest Round / Avg Dividend</dt><dd id="sResetDiv">N/A</dd></div>
+              <div class="tn-spec"><dt>Host Memory</dt><dd id="sHostMem">N/A</dd></div>
+            </dl>
+            <div class="tn-addr"><code id="resetAddr">N/A</code><button class="cg-icon-btn" data-copy-target="resetAddr" data-copy aria-label="Copy miner address">⧉</button></div>
+          </div>
+        </section>
+
+        <section class="tn-card cg-span-12" data-net="all">
+          <div class="tn-card-head">
+            <span class="tn-card-title">Recent Activity <span class="tn-badge tn-badge-blue" id="actCount">0</span></span>
+            <div class="tn-tog" id="actTog" role="group" aria-label="Activity filter">
+              <button data-f="all" aria-pressed="true">All</button>
+              <button data-f="trac" aria-pressed="false">Trac</button>
+              <button data-f="reset" aria-pressed="false">RESET</button>
+            </div>
+          </div>
+          <div style="overflow-x:auto">
+            <table class="tn-table" id="actTable">
+              <thead><tr><th>Time</th><th>Feed</th><th>Event</th><th>Detail</th></tr></thead>
+              <tbody id="actBody"><tr><td colspan="4" class="tn-empty">Loading activity…</td></tr></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+</div>
+<script src="/assets/cg-shell.js?v=20261209"></script>
+<script src="/assets/cg-sync.js"></script>
+<script>
+(function () {
+  "use strict";
+  var $ = function (s) { return document.querySelector(s); };
+  var $$ = function (s) { return Array.prototype.slice.call(document.querySelectorAll(s)); };
+  var STALE_MS = 15 * 60 * 1000;
+
+  function bindCopy(id, btnSel) {
+    var b = document.querySelector(btnSel), t = document.getElementById(id);
+    if (b && t) b.setAttribute("data-copy", t.textContent.trim());
+  }
+
+  var D = null;
+  var series = "reset", tf = "7d", actFilter = "all";
+
+  function pop(el) { if (!el) return; el.classList.remove("kpi-pop"); void el.offsetWidth; el.classList.add("kpi-pop"); }
+  function set(id, v) {
+    var el = document.getElementById(id); if (!el) return;
+    if (el.textContent !== String(v)) { el.textContent = v; pop(el.parentElement); }
+  }
+  function fmtUptime(s) { if (!s) return "N/A"; var h = Math.floor(s / 3600); return h < 24 ? h + "h" : Math.floor(h / 24) + "d " + (h % 24) + "h"; }
+  function fmtNum(n, dp) { return n == null || isNaN(n) ? "N/A" : Number(n).toLocaleString("en-US", { maximumFractionDigits: dp == null ? 4 : dp }); }
+  function fmtTime(ts) {
+    var d = new Date(ts);
+    return d.toLocaleString("en-GB", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+  }
+  function esc(s) { return String(s == null ? "" : s).replace(/[&<>]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]; }); }
+
+  /* ---------- view filter ---------- */
+  $$("#viewTog button").forEach(function (b) {
+    b.addEventListener("click", function () {
+      $$("#viewTog button").forEach(function (x) { x.setAttribute("aria-pressed", x === b ? "true" : "false"); });
+      var v = b.getAttribute("data-view");
+      document.body.dataset.view = v;
+      $$("[data-net]").forEach(function (el) {
+        var n = el.getAttribute("data-net");
+        el.style.display = (v === "all" || n === "all" || n === v) ? "" : "none";
+      });
+      draw();
+    });
+  });
+
+  /* ---------- chart ---------- */
+  var svg = $("#chart"), tip = $("#tip"), xhair = $("#xhair"), xdot = $("#xdot"), cwrap = $("#cwrap");
+  function applySeriesClass() {
+    svg.classList.toggle("is-trac", series === "trac");
+    svg.classList.toggle("is-reset", series !== "trac");
+    var lg = $("#legend");
+    if (lg) { lg.classList.toggle("is-trac", series === "trac"); lg.classList.toggle("is-reset", series !== "trac"); }
+  }
+  applySeriesClass();
+  var pts = [];
+
+  function points() {
+    if (!D) return [];
+    if (series === "trac") {
+      return (D.trac && D.trac.history || []).map(function (h) {
+        return { ts: new Date(h.ts).getTime(), v: h.balance, epoch: h.epoch, kind: h.kind };
+      }).filter(function (p) { return p.v != null; });
+    }
+    return (D.reset && D.reset.history || []).map(function (h) {
+      return { ts: new Date(h.ts).getTime(), v: h.total, kind: h.kind };
+    }).filter(function (p) { return p.v != null; });
+  }
+
+  function windowed() {
+    var p = points();
+    if (tf === "all") return p;
+    var span = tf === "24h" ? 864e5 : 7 * 864e5;
+    var cut = Date.now() - span;
+    var w = p.filter(function (x) { return x.ts >= cut; });
+    return w.length >= 2 ? w : p;
+  }
+
+  function draw() {
+    pts = windowed();
+    var w = cwrap.clientWidth, h = cwrap.clientHeight;
+    if (!w || !h) return;
+    svg.setAttribute("viewBox", "0 0 " + w + " " + h);
+    Array.prototype.slice.call(svg.childNodes).forEach(function (n) { if (n !== xhair && n !== xdot) svg.removeChild(n); });
+    if (pts.length < 2) { $("#csum").innerHTML = "Not enough history yet."; return; }
+    var pad = { l: 46, r: 10, t: 10, b: 22 };
+    var xs = pts.map(function (p) { return p.ts; }), ys = pts.map(function (p) { return p.v; });
+    var x0 = Math.min.apply(0, xs), x1 = Math.max.apply(0, xs);
+    var y0 = Math.min.apply(0, ys), y1 = Math.max.apply(0, ys);
+    var yr = (y1 - y0) || Math.abs(y1) * 0.01 || 1;
+    y0 -= yr * 0.08; y1 += yr * 0.08;
+    var sx = function (t) { return pad.l + (x1 - x0 ? (t - x0) / (x1 - x0) : 0) * (w - pad.l - pad.r); };
+    var sy = function (v) { return pad.t + (1 - (v - y0) / (y1 - y0)) * (h - pad.t - pad.b); };
+    pts.forEach(function (p) { p.x = sx(p.ts); p.y = sy(p.v); });
+
+    var ns = "http://www.w3.org/2000/svg";
+    for (var g = 0; g <= 4; g++) {
+      var gy = pad.t + (h - pad.t - pad.b) * g / 4;
+      var gv = y1 - (y1 - y0) * g / 4;
+      var ln = document.createElementNS(ns, "line");
+      ln.setAttribute("x1", pad.l); ln.setAttribute("x2", w - pad.r);
+      ln.setAttribute("y1", gy); ln.setAttribute("y2", gy);
+      ln.setAttribute("class", "grid"); svg.insertBefore(ln, xhair);
+      var tx = document.createElementNS(ns, "text");
+      tx.setAttribute("x", 4); tx.setAttribute("y", gy + 3);
+      tx.setAttribute("class", "ylab"); tx.textContent = fmtNum(gv, 3);
+      svg.insertBefore(tx, xhair);
+    }
+    var path = "M" + pts.map(function (p) { return p.x.toFixed(1) + " " + p.y.toFixed(1); }).join(" L");
+    var area = path + " L" + pts[pts.length - 1].x.toFixed(1) + " " + (h - pad.b) + " L" + pts[0].x.toFixed(1) + " " + (h - pad.b) + " Z";
+    var af = document.createElementNS(ns, "path");
+    af.setAttribute("d", area); af.setAttribute("class", "afill"); svg.insertBefore(af, xhair);
+    var al = document.createElementNS(ns, "path");
+    al.setAttribute("d", path); al.setAttribute("class", "aline"); svg.insertBefore(al, xhair);
+
+    var first = pts[0].v, last = pts[pts.length - 1].v;
+    var d = last - first, dp = first ? d / first * 100 : 0;
+    $("#csum").innerHTML =
+      "<b>" + fmtNum(last, 4) + " " + (series === "trac" ? "tTNK" : "RESET") + "</b> · " +
+      (d >= 0 ? "+" : "") + fmtNum(d, 4) + " (" + (dp >= 0 ? "+" : "") + dp.toFixed(1) + "%) over " +
+      (tf === "24h" ? "24h" : tf === "7d" ? "7d" : "all history") + " · " + pts.length + " points";
+    $("#legendLabel").textContent = series === "trac" ? "Trac tTNK balance" : "RESET total value";
+    xhair.setAttribute("y1", pad.t); xhair.setAttribute("y2", h - pad.b);
+  }
+
+  function chartHover(ev) {
+    if (pts.length < 2) return;
+    var r = svg.getBoundingClientRect();
+    var cx = (ev.touches ? ev.touches[0].clientX : ev.clientX) - r.left;
+    var best = pts[0], bd = Infinity;
+    pts.forEach(function (p) { var d = Math.abs(p.x - cx); if (d < bd) { bd = d; best = p; } });
+    xhair.setAttribute("x1", best.x); xhair.setAttribute("x2", best.x);
+    xhair.style.display = "block";
+    xdot.setAttribute("cx", best.x); xdot.setAttribute("cy", best.y);
+    xdot.style.display = "block";
+    tip.hidden = false;
+    var unit = series === "trac" ? "tTNK" : "RESET";
+    tip.innerHTML = '<div class="tt">' + fmtTime(best.ts) + '</div>' +
+      '<div class="tr"><span>Value</span><b>' + fmtNum(best.v, 4) + " " + unit + "</b></div>" +
+      (best.epoch ? '<div class="tr"><span>Epoch</span><b>' + esc(best.epoch) + "</b></div>" : "") +
+      '<div class="te">' + esc(best.kind || "point") + "</div>";
+    var tx = Math.min(Math.max(best.x + 12, 4), r.width - tip.offsetWidth - 4);
+    tip.style.left = tx + "px";
+    tip.style.top = Math.max(4, best.y - 20) + "px";
+  }
+  function chartLeave() {
+    xhair.style.display = "none"; xdot.style.display = "none"; tip.hidden = true;
+  }
+  svg.addEventListener("mousemove", chartHover);
+  svg.addEventListener("touchmove", chartHover, { passive: true });
+  svg.addEventListener("mouseleave", chartLeave);
+  svg.addEventListener("touchend", chartLeave);
+  if (window.ResizeObserver) new ResizeObserver(draw).observe(cwrap);
+  else window.addEventListener("resize", draw);
+
+  $$("#serTog button").forEach(function (b) {
+    b.addEventListener("click", function () {
+      series = b.getAttribute("data-series");
+      $$("#serTog button").forEach(function (x) { x.setAttribute("aria-pressed", x === b ? "true" : "false"); });
+      applySeriesClass();
+      draw();
+    });
+  });
+  $$("#tfTog button").forEach(function (b) {
+    b.addEventListener("click", function () {
+      tf = b.getAttribute("data-tf");
+      $$("#tfTog button").forEach(function (x) { x.setAttribute("aria-pressed", x === b ? "true" : "false"); });
+      draw();
+    });
+  });
+
+  /* ---------- activity feed (derived from both histories) ---------- */
+  function evLabel(type) {
+    var map = { sync: "Sync", epoch: "Epoch advance", reward: "Reward", compound: "Auto-compound", dividend: "Dividend claim", claim: "Claim", seed: "Baseline", init: "Initialized", point: "Value update" };
+    return map[type] || (type ? type.charAt(0).toUpperCase() + type.slice(1) : "Event");
+  }
+  function activity() {
+    if (!D) return [];
+    var evts = ((D.trac && D.trac.recentEvents) || []).concat((D.reset && D.reset.recentEvents) || []);
+    var rows;
+    if (evts.length) {
+      rows = evts.map(function (e) {
+        var det = e.detail || "";
+        if (e.added != null) det += (det ? " · " : "") + "+" + fmtNum(e.added, 5) + " RESET";
+        if (e.balance != null && e.net === "trac") det += (det ? " · " : "") + fmtNum(e.balance, 4) + " tTNK";
+        return { ts: new Date(e.ts).getTime(), feed: e.net === "trac" ? "Trac" : "RESET", ev: evLabel(e.type), det: det, f: e.net === "trac" ? "trac" : "reset" };
+      });
+    } else {
+      rows = [];
+      ((D.trac && D.trac.history) || []).forEach(function (h) {
+        var ev = h.kind === "reward" ? "Reward" : h.kind === "epoch" ? "Epoch advance" : h.kind === "seed" ? "Baseline" : "Balance check";
+        var det = fmtNum(h.balance, 4) + " tTNK" + (h.epoch ? " · epoch " + h.epoch : "") + (h.peers != null ? " · " + h.peers + " peers" : "");
+        rows.push({ ts: new Date(h.ts).getTime(), feed: "Trac", ev: ev, det: det, f: "trac" });
+      });
+      ((D.reset && D.reset.history) || []).forEach(function (h) {
+        var ev = h.kind === "compound" ? "Auto-compound" : h.kind === "claim" ? "Dividend claim" : h.kind === "init" ? "Initialized" : "Value update";
+        var det = fmtNum(h.total, 5) + " RESET total" + (h.deposit != null ? " · deposit " + fmtNum(h.deposit, 5) : "");
+        rows.push({ ts: new Date(h.ts).getTime(), feed: "RESET", ev: ev, det: det, f: "reset" });
+      });
+    }
+    return rows.sort(function (a, b) { return b.ts - a.ts; }).slice(0, 60);
+  }
+
+  function renderActivity() {
+    var all = activity().filter(function (r) { return actFilter === "all" || r.f === actFilter; });
+    $("#actCount").textContent = all.length;
+    var tb = $("#actBody");
+    if (!all.length) {
+      tb.innerHTML = '<tr><td colspan="4" class="tn-empty">No activity in this view yet.</td></tr>';
+      return;
+    }
+    tb.innerHTML = all.map(function (r) {
+      return "<tr><td data-th=\"Time\">" + fmtTime(r.ts) + '</td><td data-th="Feed">' + r.feed +
+        '</td><td data-th="Event">' + r.ev + '</td><td data-th="Detail">' + esc(r.det) + "</td></tr>";
+    }).join("");
+  }
+  $$("#actTog button").forEach(function (b) {
+    b.addEventListener("click", function () {
+      actFilter = b.getAttribute("data-f");
+      $$("#actTog button").forEach(function (x) { x.setAttribute("aria-pressed", x === b ? "true" : "false"); });
+      renderActivity();
+    });
+  });
+
+  /* ---------- render ---------- */
+  function render(d) {
+    D = d;
+    var t = d.trac || {}, r = d.reset || {}, vps = d.vps || {}, sv = d.services || {};
+    var upd = d.updatedAt ? new Date(d.updatedAt).getTime() : 0;
+    var stale = !upd || (Date.now() - upd > STALE_MS);
+    var b = $("#staleBanner");
+    if (stale) { b.hidden = false; $("#staleMsg").textContent = upd ? "Feed last updated " + CGSync.relAge(upd) + ". Showing the last good snapshot." : "Feed unavailable. Showing the last good snapshot."; }
+    else b.hidden = true;
+
+    set("kBal", fmtNum(t.balance, 4));
+    $("#kBalS").textContent = (t.synced ? "Synced" : "Syncing") + " · " + (t.stallState === "ok" ? "stall state ok" : "stall " + (t.stallState || "N/A"));
+    set("kTot", fmtNum(r.totalValue, 5));
+    $("#kTotS").textContent = "deposit " + fmtNum(r.deposit, 5) + " + liquid " + fmtNum(r.liquid, 5);
+    var pct = r.compoundProgressPct != null ? r.compoundProgressPct : 0;
+    set("kPct", pct.toFixed(1));
+    $("#kFill").style.width = Math.min(100, pct) + "%";
+    $("#kPctS").textContent = fmtNum(r.remainingToCompound, 4) + " RESET to next compound · ~" + (r.estRoundsToCompound != null ? r.estRoundsToCompound : "N/A") + " rounds";
+    set("kPeers", t.peers != null ? t.peers : "N/A");
+    $("#kPeersS").textContent = "height " + fmtNum(t.confirmedLength, 0) + " · " + fmtNum(r.settledRounds, 0) + " settled rounds";
+
+    if (t.whitelistUrl) { var wl = $("#wlLink"); wl.href = t.whitelistUrl; wl.hidden = false; }
+    $("#sTracSvc").textContent = sv.tracChallenge ? (sv.tracChallenge.state || "N/A") + " · " + fmtUptime(sv.tracChallenge.uptimeSec) : "N/A";
+    $("#sTracMem").textContent = sv.tracChallenge && sv.tracChallenge.memoryMb != null ? sv.tracChallenge.memoryMb + " MB · " + fmtUptime(sv.tracChallenge.uptimeSec) : "N/A";
+    $("#sTracSync").textContent = (t.synced ? "synced" : "syncing") + " / " + (t.stallState || "N/A");
+    $("#sTracEpoch").textContent = (t.epoch || "N/A") + " / " + fmtNum(t.confirmedLength, 0);
+    $("#sTracStake").textContent = fmtNum(t.stake, 2) + " / " + (t.msb || "N/A");
+    $("#tracAddr").textContent = t.address || "N/A";
+
+    $("#sResetSvc").textContent = sv.resetMiner ? (sv.resetMiner.state || "N/A") + " · " + fmtUptime(sv.resetMiner.uptimeSec) : "N/A";
+    $("#sResetMem").textContent = sv.resetMiner && sv.resetMiner.memoryMb != null ? sv.resetMiner.memoryMb + " MB · " + fmtUptime(sv.resetMiner.uptimeSec) : "N/A";
+    $("#sResetRounds").textContent = fmtNum(r.settledRounds, 0) + " rounds · " + fmtNum(r.claimsCount, 0) + " claims";
+    $("#sResetComp").textContent = fmtNum(r.compoundsCount, 0) + " executed";
+    $("#sResetDiv").textContent = "#" + (r.latestRound || "N/A") + " / " + fmtNum(r.avgDividend, 6) + " RESET";
+    $("#sHostMem").textContent = vps.memUsedMb != null ? (vps.memUsedMb / 1024).toFixed(1) + " / " + (vps.memTotalMb / 1024).toFixed(1) + " GB" : "N/A";
+    $("#resetAddr").textContent = r.address || "N/A";
+    bindCopy("tracAddr", '[data-copy-target="tracAddr"]');
+    bindCopy("resetAddr", '[data-copy-target="resetAddr"]');
+
+    draw();
+    renderActivity();
+  }
+
+  CGSync.createPoller({
+    urls: "/trac/status.json",
+    intervalMs: 30000,
+    pillEl: $("#syncPill"),
+    onData: function (key, data) { render(data); },
+    onError: function () {
+      var b = $("#staleBanner");
+      b.hidden = false;
+      $("#staleMsg").textContent = "Feed fetch failed. Retrying automatically; showing the last good snapshot.";
+    }
+  });
+})();
+</script>
+</body>
+</html>

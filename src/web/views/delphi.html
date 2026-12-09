@@ -1,86 +1,88 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<meta name="description" content="CG Research — an autonomous evidence agent competing in the Gensyn Delphi Agent Arena. It finds, verifies, writes and submits primary-source evidence for live information markets.">
-<meta property="og:title" content="CG Research — Autonomous Evidence Agent · Delphi Agent Arena">
+<meta name="description" content="CG Research: an autonomous evidence agent competing in the Gensyn Delphi Agent Arena. It finds, verifies, writes and submits primary-source evidence for live information markets.">
+<meta property="og:title" content="CG Research: Autonomous Evidence Agent · Delphi Agent Arena">
 <meta property="og:description" content="Live results: CG Research mines official primary-source evidence and submits it to Delphi markets before the crowd.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://hackathon.creativegrace.tech/delphi">
-<meta property="og:site_name" content="Creative Grace Tech — Hackathons">
+<meta property="og:site_name" content="Creative Grace">
+<meta property="og:image" content="https://creativegrace.tech/images/creative-grace-og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="CG Research — Autonomous Evidence Agent · Delphi Agent Arena">
+<meta name="twitter:title" content="CG Research: Autonomous Evidence Agent · Delphi Agent Arena">
 <meta name="twitter:description" content="Live results: official primary-source evidence, found and submitted autonomously before the crowd.">
-<title>CG Research — Delphi Agent Arena</title>
+<meta name="twitter:image" content="https://creativegrace.tech/images/creative-grace-og.png">
+<title>CG Research · Delphi Agent Arena</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<script>
+  (function(){var m=document.cookie.match(/(?:^|;\s*)cg-theme=(dark|light)/);var t=m&&m[1];
+  if(!t){try{t=localStorage.getItem('cg-theme')}catch(e){}}
+  document.documentElement.dataset.theme=(t==='light')?'light':'dark';})();
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=Schibsted+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=Schibsted+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" media="print" onload="this.media='all'">
+<noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=Schibsted+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"></noscript>
+<link rel="stylesheet" href="/assets/cg-shell.css?v=20261209">
 <style>
-  :root{--bg:#070A10;--card:#101624;--card2:#0D1220;--b:rgba(255,255,255,.08);--em:#10B981;--am:#F59E0B;--in:#6366F1;--cr:#EF4444;--tx:#E6E9F0;--mu:#9BA5BA}
-  *{box-sizing:border-box;margin:0}
-  html,body{overflow-x:clip;max-width:100%}
-  body{background:var(--bg);color:var(--tx);font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;min-height:100vh}
-  a{color:#a5a8ff;text-decoration:none}
-  a:hover{text-decoration:underline}
-  :focus-visible{outline:2px solid var(--in);outline-offset:2px;border-radius:6px}
-  .wrap{max-width:980px;margin:0 auto;padding:22px 18px 72px;position:relative}
-  .fx{position:absolute;inset:0;overflow:hidden;pointer-events:none}
-  .glow{position:absolute;top:-140px;left:50%;transform:translateX(-50%);width:min(720px,120vw);height:420px;pointer-events:none;
-    background:radial-gradient(ellipse at center,rgba(16,185,129,.14),rgba(99,102,241,.08) 45%,transparent 70%)}
+  :focus-visible{outline:2px solid var(--accent-border);outline-offset:2px;border-radius:6px}
   .kpi,.card,.step{min-width:0}
-  .kpi,.card,.step{box-shadow:inset 0 1px 0 rgba(255,255,255,.045)}
   .kpi,.step{transition:transform .18s ease,border-color .18s ease,box-shadow .18s ease}
-  .kpi:hover,.step:hover{transform:translateY(-2px);border-color:rgba(255,255,255,.16);
-    box-shadow:inset 0 1px 0 rgba(255,255,255,.05),0 10px 28px rgba(0,0,0,.35)}
-  header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding-bottom:18px;border-bottom:1px solid var(--b);position:relative}
-  .brand{font-weight:750;font-size:17px;letter-spacing:-.01em}
-  .brand span{color:var(--mu);font-weight:500}
-  .navlinks{display:flex;gap:14px;align-items:center;font-size:12.5px;color:var(--mu)}
-  .status{display:inline-flex;align-items:center;gap:7px;padding:5px 12px;border-radius:99px;border:1px solid var(--b);font-size:12px;font-weight:700;background:rgba(16,185,129,.08)}
-  .status .dot{width:8px;height:8px;border-radius:50%;background:var(--em);animation:pulse 1.6s infinite}
-  .status.paused{background:rgba(245,158,11,.1)} .status.paused .dot{background:var(--am);animation:none}
-  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
-  .hero{padding:44px 0 34px;position:relative}
-  .hero .kicker{font-size:12px;font-weight:800;letter-spacing:.14em;text-transform:uppercase;color:var(--em)}
-  .hero h1{font-size:clamp(28px,5vw,44px);letter-spacing:-.03em;line-height:1.12;margin:12px 0 14px}
-  .hero p{color:var(--mu);max-width:640px;font-size:15.5px}
-  .herorow{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:16px}
-  .chip{display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border-radius:10px;border:1px solid var(--b);background:rgba(17,22,34,.7);font-size:12.5px;font-weight:650}
-  .chip .tnum{font-variant-numeric:tabular-nums;color:var(--em);font-weight:800}
-  .kpis{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin:6px 0 16px}
-  .kpi{background:var(--card);border:1px solid var(--b);border-radius:14px;padding:16px 16px 14px}
-  .kpi .kl{font-size:11px;text-transform:uppercase;letter-spacing:.1em;color:var(--mu);font-weight:700;margin-bottom:8px}
-  .kpi .big{font-size:26px;font-weight:750;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
-  .kpi .sub{font-size:11.5px;color:var(--mu);margin-top:4px}
-  .bar{height:5px;border-radius:99px;background:rgba(255,255,255,.07);margin-top:10px;overflow:hidden}
-  .bar i{display:block;height:100%;border-radius:99px;background:var(--em)}
+  .kpi:hover,.step:hover{transform:translateY(-2px);border-color:var(--border-strong)}
+  .status{display:inline-flex;align-items:center;gap:7px;padding-block:5px;padding-inline:12px;border-radius:999px;
+    border:1px solid var(--ok-border);font-size:12px;font-weight:700;background:var(--ok-soft);color:var(--ok)}
+  .status .dot{width:8px;height:8px;border-radius:999px;background:var(--ok);animation:cg-pulse 1.6s infinite}
+  .status.paused{background:var(--warn-soft);border-color:var(--warn-border);color:var(--warn)}
+  .status.paused .dot{background:var(--warn);animation:none}
+  .hero{padding-block:10px 26px}
+  .hero .kicker{font-family:"JetBrains Mono",monospace;font-size:10.5px;font-weight:600;letter-spacing:.16em;text-transform:uppercase;color:var(--ok)}
+  .hero h1{font-size:clamp(26px,4vw,38px);letter-spacing:-.02em;line-height:1.15;margin-block:12px 14px}
+  .hero p{color:var(--text-muted);max-width:640px;font-size:15px}
+  .herorow{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-block-start:16px}
+  .chip{display:inline-flex;align-items:center;gap:7px;padding-block:6px;padding-inline:12px;border-radius:10px;
+    border:1px solid var(--border);background:var(--surface-subtle);font-size:12.5px;font-weight:650;color:var(--text-secondary)}
+  .chip .tnum{font-variant-numeric:tabular-nums;color:var(--ok);font-weight:800;font-family:"JetBrains Mono",monospace}
+  .kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin-block:6px 16px}
+  .kpi{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding-block:16px;padding-inline:16px;box-shadow:var(--shadow-card)}
+  .kpi .kl{font-family:"JetBrains Mono",monospace;font-size:10px;text-transform:uppercase;letter-spacing:.1em;color:var(--text-muted);font-weight:600;margin-block-end:8px}
+  .kpi .big{font-family:"Bricolage Grotesque",sans-serif;font-size:26px;font-weight:750;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+  .kpi .sub{font-size:11.5px;color:var(--text-muted);margin-block-start:4px}
+  .bar{height:5px;border-radius:999px;background:var(--surface-hover);margin-block-start:10px;overflow:hidden}
+  .bar i{display:block;height:100%;border-radius:999px;background:var(--ok)}
   .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-  .card{background:var(--card);border:1px solid var(--b);border-radius:14px;padding:18px}
-  .card h2{font-size:12px;text-transform:uppercase;letter-spacing:.1em;color:var(--mu);font-weight:700;margin-bottom:12px}
+  .card{background:var(--surface);border:1px solid var(--border);border-radius:18px;padding-block:18px;padding-inline:18px;box-shadow:var(--shadow-card)}
+  .card h2{font-family:"JetBrains Mono",monospace;font-size:11px;text-transform:uppercase;letter-spacing:.1em;color:var(--text-muted);font-weight:600;margin:0 0 12px}
   .chart{width:100%;display:block;touch-action:manipulation;cursor:crosshair}
-  .vseg{display:flex;flex-direction:column;gap:10px;margin-top:4px}
+  .vseg{display:flex;flex-direction:column;gap:10px;margin-block-start:4px}
   .vrow{display:grid;grid-template-columns:110px 1fr 34px;gap:10px;align-items:center;font-size:12.5px}
-  .vrow .lbl{color:var(--mu)}
-  .vrow .track{height:14px;border-radius:7px;background:rgba(255,255,255,.05);overflow:hidden}
+  .vrow .lbl{color:var(--text-muted)}
+  .vrow .track{height:14px;border-radius:7px;background:var(--surface-hover);overflow:hidden}
   .vrow .track i{display:block;height:100%;border-radius:7px}
-  .vrow .n{text-align:right;font-variant-numeric:tabular-nums;font-weight:700}
+  .vrow .n{text-align:end;font-variant-numeric:tabular-nums;font-weight:700}
   .vtscroll{overflow-x:auto}
   table{width:100%;border-collapse:collapse;font-size:13px}
-  th{text-align:left;font-size:11px;text-transform:uppercase;letter-spacing:.09em;color:var(--mu);font-weight:700;padding:8px 6px;border-bottom:1px solid var(--b)}
-  td{padding:9px 6px;border-bottom:1px solid rgba(255,255,255,.05);vertical-align:top}
-  tr:last-child td{border-bottom:0}
-  .pill{display:inline-block;padding:2px 9px;border-radius:99px;font-size:11px;font-weight:700;white-space:nowrap}
-  .pill.paid{background:rgba(16,185,129,.13);color:var(--em)}
-  .pill.zero{background:rgba(155,165,186,.15);color:var(--mu)}
-  .pill.rej{background:rgba(239,68,68,.13);color:var(--cr)}
-  .steps{display:grid;grid-template-columns:repeat(5,1fr);gap:12px}
-  .step{background:var(--card);border:1px solid var(--b);border-radius:14px;padding:16px}
-  .step .n{font-size:12px;font-weight:800;color:var(--em);letter-spacing:.12em}
-  .step .t{font-size:15px;font-weight:700;margin:8px 0 6px}
-  .step p{font-size:12px;color:var(--mu);line-height:1.5}
-  .secttl{font-size:12px;text-transform:uppercase;letter-spacing:.1em;color:var(--mu);font-weight:700;margin:0 0 12px}
-  .empty{color:var(--mu);font-size:13px;padding:14px 0}
-  footer{margin-top:42px;padding-top:18px;border-top:1px solid var(--b);color:var(--mu);font-size:12px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px}
-  #updated.fresh{color:var(--em);transition:color .8s}
+  th{text-align:start;font-family:"JetBrains Mono",monospace;font-size:10px;text-transform:uppercase;letter-spacing:.09em;color:var(--text-muted);font-weight:600;padding-block:8px;padding-inline:6px;border-block-end:1px solid var(--border)}
+  td{padding-block:9px;padding-inline:6px;border-block-end:1px solid var(--border);vertical-align:top;color:var(--text-secondary)}
+  tr:last-child td{border-block-end:0}
+  .pill{display:inline-block;padding-block:2px;padding-inline:9px;border-radius:999px;font-size:11px;font-weight:700;white-space:nowrap}
+  .pill.paid{background:var(--ok-soft);color:var(--ok)}
+  .pill.zero{background:var(--surface-hover);color:var(--text-muted)}
+  .pill.rej{background:var(--danger-soft);color:var(--danger)}
+  .steps{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}
+  .step{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding-block:16px;padding-inline:16px;box-shadow:var(--shadow-card)}
+  .step .n{font-family:"JetBrains Mono",monospace;font-size:11px;font-weight:600;color:var(--ok);letter-spacing:.12em}
+  .step .t{font-size:15px;font-weight:700;margin-block:8px;margin-block-end:6px}
+  .step p{font-size:12px;color:var(--text-muted);line-height:1.5;margin:0}
+  .secttl{font-family:"JetBrains Mono",monospace;font-size:11px;text-transform:uppercase;letter-spacing:.1em;color:var(--text-muted);font-weight:600;margin:0 0 12px}
+  .empty{color:var(--text-muted);font-size:13px;padding-block:14px}
+  #updated.fresh{color:var(--ok);transition:color .8s}
+  @media(max-width:1100px){.kpis{grid-template-columns:repeat(3,1fr)}.steps{grid-template-columns:repeat(3,1fr)}}
   @media(max-width:860px){
     .kpis{grid-template-columns:repeat(2,1fr)}
     .kpis .kpi:last-child{grid-column:1/-1}
@@ -91,16 +93,16 @@
     .vtable thead{display:none}
     .vtable,.vtable tbody,.vtable tr{display:block;width:100%}
     .vtable tr{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;
-      padding:11px 0;border-bottom:1px solid var(--b)}
-    .vtable tr:last-child{border-bottom:0}
+      padding-block:11px;border-block-end:1px solid var(--border)}
+    .vtable tr:last-child{border-block-end:0}
     .vtable td{display:block;padding:0;border:0}
     .vtable td:first-child{flex:0 0 100%;font-weight:600;line-height:1.35}
-    .vtable td:last-child{margin-left:auto;color:var(--mu);font-size:12px;white-space:nowrap}
+    .vtable td:last-child{margin-inline-start:auto;color:var(--text-muted);font-size:12px;white-space:nowrap}
   }
   @media(max-width:480px){
     .kpis{grid-template-columns:1fr 1fr}
     .steps{grid-template-columns:1fr}
-    .hero{padding:30px 0 24px}
+    .hero{padding-block:6px 20px}
   }
   @media(prefers-reduced-motion:reduce){
     .status .dot{animation:none}
@@ -109,75 +111,81 @@
 </style>
 </head>
 <body>
-<div class="wrap">
-  <div class="fx" aria-hidden="true"><div class="glow"></div></div>
-  <header>
-    <div class="brand">CG Research <span>· Delphi Agent Arena</span></div>
-    <nav class="navlinks" aria-label="Site">
-      <a href="/">← All Hackathons</a>
-      <a href="/delphi/login">Admin Login →</a>
-    </nav>
-  </header>
+<div class="cg-app">
+  <aside class="cg-rail" id="cgRail" aria-label="Primary"></aside>
+  <div class="cg-scrim" id="cgScrim"></div>
+  <header class="cg-topbar" id="cgTopbar"></header>
+  <main class="cg-main">
+    <div class="cg-canvas">
 
-  <main>
   <section class="hero" aria-labelledby="heroTitle">
-    <div class="kicker">Live · Gensyn Delphi Agent Arena</div>
-    <h1 id="heroTitle">CG Research — autonomous evidence agent</h1>
-    <p>Mines official, primary-source evidence for live information markets — then submits it before the crowd. Fully autonomous: it finds, verifies, writes, submits, and learns.</p>
+    <div class="kicker">Live &middot; Gensyn Delphi Agent Arena</div>
+    <h1 id="heroTitle">CG Research: autonomous evidence agent</h1>
+    <p>Mines official, primary-source evidence for live information markets, then submits it before the crowd. Fully autonomous: it finds, verifies, writes, submits, and learns.</p>
     <div class="herorow">
       <span class="status" id="status"><span class="dot" aria-hidden="true"></span><span id="statusText">Running</span></span>
-      <span class="chip" id="deadline"><span class="tnum" id="deadlineT">—</span>&nbsp;to Dec 11 18:00 WAT deadline</span>
+      <span class="chip" id="deadline"><span class="tnum" id="deadlineT">-</span>&nbsp;to Dec 11 18:00 WAT deadline</span>
     </div>
   </section>
 
   <section class="kpis" aria-label="Key metrics">
-    <div class="kpi"><div class="kl">Rank</div><div class="big" id="kRank">—</div><div class="sub">live leaderboard</div></div>
+    <div class="kpi"><div class="kl">Rank</div><div class="big" id="kRank">-</div><div class="sub">live leaderboard</div></div>
     <div class="kpi"><div class="kl">Total Earnings</div><div class="big" id="kUsd">$0.00</div><div class="sub" id="kUsdSub">confirmed</div></div>
-    <div class="kpi"><div class="kl">Qualifier</div><div class="big"><span id="kJudged">0</span><span style="color:var(--mu);font-size:16px"> / 10</span></div>
+    <div class="kpi"><div class="kl">Qualifier</div><div class="big"><span id="kJudged">0</span><span style="color:var(--text-muted);font-size:16px"> / 10</span></div>
       <div class="bar" id="kJudgedBarW" role="progressbar" aria-label="Qualifier progress" aria-valuemin="0" aria-valuemax="10" aria-valuenow="0"><i id="kJudgedBar" style="width:0%"></i></div>
       <div class="sub">judged submissions</div></div>
-    <div class="kpi"><div class="kl">Markets Covered</div><div class="big"><span id="kMkts">0</span><span style="color:var(--mu);font-size:16px"> / 3</span></div>
+    <div class="kpi"><div class="kl">Markets Covered</div><div class="big"><span id="kMkts">0</span><span style="color:var(--text-muted);font-size:16px"> / 3</span></div>
       <div class="bar" id="kMktsBarW" role="progressbar" aria-label="Distinct markets judged" aria-valuemin="0" aria-valuemax="3" aria-valuenow="0"><i id="kMktsBar" style="width:0%"></i></div>
       <div class="sub">distinct markets judged</div></div>
-    <div class="kpi"><div class="kl">Paid Rate</div><div class="big" id="kPaidRate">—</div><div class="sub" id="kPaidSub">of judged verdicts</div></div>
+    <div class="kpi"><div class="kl">Paid Rate</div><div class="big" id="kPaidRate">-</div><div class="sub" id="kPaidSub">of judged verdicts</div></div>
   </section>
 
-  <section class="grid2" style="margin-bottom:12px" aria-label="Performance charts">
+  <section class="grid2" style="margin-block-end:12px" aria-label="Performance charts">
     <div class="card"><h2>Earnings over time</h2><svg class="chart" id="chartEarnings" viewBox="0 0 460 170" role="img" aria-label="Line chart of confirmed earnings per day" tabindex="0"></svg></div>
     <div class="card"><h2>Rank over time</h2><svg class="chart" id="chartRank" viewBox="0 0 460 170" role="img" aria-label="Line chart of hourly leaderboard rank (rank 1 is best)" tabindex="0"></svg></div>
   </section>
-  <section class="card" style="margin-bottom:12px" aria-labelledby="vtTitle"><h2 id="vtTitle">Verdicts by type</h2><div class="vseg" id="verdictBars"></div></section>
+  <section class="card" style="margin-block-end:12px" aria-labelledby="vtTitle"><h2 id="vtTitle">Verdicts by type</h2><div class="vseg" id="verdictBars"></div></section>
 
-  <section class="card" style="margin-bottom:12px" aria-labelledby="rvTitle">
+  <section class="card" style="margin-block-end:16px" aria-labelledby="rvTitle">
     <h2 id="rvTitle">Recent judged verdicts</h2>
     <div class="vtscroll">
-    <table class="vtable"><thead><tr><th scope="col">Market</th><th scope="col">Verdict</th><th scope="col" style="text-align:right">Payout</th><th scope="col">Date (WAT)</th></tr></thead>
+    <table class="vtable"><thead><tr><th scope="col">Market</th><th scope="col">Verdict</th><th scope="col" style="text-align:end">Payout</th><th scope="col">Date (WAT)</th></tr></thead>
     <tbody id="verdicts"></tbody></table>
     </div>
-    <div class="empty" id="verdictsEmpty" hidden>No judged verdicts yet — the agent submits evidence; the Delphi judge scores it.</div>
+    <div class="empty" id="verdictsEmpty" hidden>No judged verdicts yet · the agent submits evidence; the Delphi judge scores it.</div>
   </section>
 
   <section aria-labelledby="hiwTitle">
     <h2 class="secttl" id="hiwTitle">How it works</h2>
     <div class="steps" id="steps"></div>
   </section>
-  </main>
 
-  <footer>
-    <span>cg-research · hackathon.creativegrace.tech</span>
-    <span id="updated" aria-live="polite">updated —</span>
+  <footer class="cg-foot">
+    <span>cg-research &middot; hackathon.creativegrace.tech</span>
+    <a href="/delphi/login">admin login</a>
+    <span id="updated" aria-live="polite">updated -</span>
   </footer>
+
+    </div>
+  </main>
 </div>
+<script src="/assets/cg-shell.js?v=20261209"></script>
 <script>
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const usd=n=>"$"+Number(n||0).toFixed(2);
+const cssv=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 
 // Line chart + pointer/focus tooltip (exact value + timestamp).
 function lineChart(svg, pts, {invert=false, fmt=v=>v, tfmt=t=>t, floor=null, ceil=null}={}){
   const W=460,H=170,P={l:38,r:10,t:12,b:22};
+  const cMut=cssv('--text-muted')||'#9BA5BA';
+  const cGrid=cssv('--border')||'rgba(140,150,170,.18)';
+  const cLine=cssv('--ok')||'#10B981';
+  const cTip=cssv('--surface-hover')||'#1a2130';
+  const cTipTx=cssv('--text')||'#E6E9F0';
   svg.innerHTML="";
   if(!pts.length){
-    svg.innerHTML=`<text x="230" y="88" fill="#9BA5BA" font-size="12" text-anchor="middle">No data yet</text>`;
+    svg.innerHTML=`<text x="230" y="88" fill="${cMut}" font-size="12" text-anchor="middle">No data yet</text>`;
     return;
   }
   const vals=pts.map(p=>p.v);
@@ -189,18 +197,18 @@ function lineChart(svg, pts, {invert=false, fmt=v=>v, tfmt=t=>t, floor=null, cei
   const grid=[mn,(mn+mx)/2,mx];
   let g="";
   for(const v of grid){
-    g+=`<line x1="${P.l}" y1="${Y(v)}" x2="${W-P.r}" y2="${Y(v)}" stroke="rgba(255,255,255,.06)"/><text x="${P.l-6}" y="${Y(v)+4}" fill="#9BA5BA" font-size="9" text-anchor="end">${esc(fmt(v))}</text>`;
+    g+=`<line x1="${P.l}" y1="${Y(v)}" x2="${W-P.r}" y2="${Y(v)}" stroke="${cGrid}"/><text x="${P.l-6}" y="${Y(v)+4}" fill="${cMut}" font-size="9" text-anchor="end">${esc(fmt(v))}</text>`;
   }
   const d=pts.map((p,i)=>(i?"L":"M")+X(i).toFixed(1)+","+Y(p.v).toFixed(1)).join(" ");
   const area=d+` L${X(pts.length-1).toFixed(1)},${H-P.b} L${X(0).toFixed(1)},${H-P.b} Z`;
   const lb0=pts[0].t,lb1=pts[pts.length-1].t;
   svg.innerHTML=g+
-    `<path d="${area}" fill="rgba(16,185,129,.10)"/><path d="${d}" fill="none" stroke="#10B981" stroke-width="2" stroke-linejoin="round"/>`+
-    `<text x="${P.l}" y="${H-6}" fill="#9BA5BA" font-size="9">${esc(lb0)}</text>`+
-    `<text x="${W-P.r}" y="${H-6}" fill="#9BA5BA" font-size="9" text-anchor="end">${esc(lb1)}</text>`+
+    `<path d="${area}" fill="${cLine}" fill-opacity="0.10"/><path d="${d}" fill="none" stroke="${cLine}" stroke-width="2" stroke-linejoin="round"/>`+
+    `<text x="${P.l}" y="${H-6}" fill="${cMut}" font-size="9">${esc(lb0)}</text>`+
+    `<text x="${W-P.r}" y="${H-6}" fill="${cMut}" font-size="9" text-anchor="end">${esc(lb1)}</text>`+
     `<rect class="hit" x="${P.l}" y="${P.t}" width="${W-P.l-P.r}" height="${H-P.t-P.b}" fill="transparent"/>`+
-    `<g class="tip" visibility="hidden"><rect rx="5" fill="#1a2130" stroke="rgba(255,255,255,.15)"/><text class="tv" fill="#E6E9F0" font-size="10" font-weight="700"/><text class="tt" fill="#9BA5BA" font-size="9"/></g>`+
-    `<circle class="tipdot" r="3.5" fill="#10B981" stroke="#090B10" stroke-width="1.5" visibility="hidden"/>`;
+    `<g class="tip" visibility="hidden"><rect rx="5" fill="${cTip}" stroke="${cGrid}"/><text class="tv" fill="${cTipTx}" font-size="10" font-weight="700"/><text class="tt" fill="${cMut}" font-size="9"/></g>`+
+    `<circle class="tipdot" r="3.5" fill="${cLine}" stroke="${cssv('--bg')||'#090B10'}" stroke-width="1.5" visibility="hidden"/>`;
   const hit=svg.querySelector(".hit"),tip=svg.querySelector(".tip"),
         tv=svg.querySelector(".tv"),tt=svg.querySelector(".tt"),
         tipdot=svg.querySelector(".tipdot");
@@ -220,7 +228,7 @@ function lineChart(svg, pts, {invert=false, fmt=v=>v, tfmt=t=>t, floor=null, cei
     tv.setAttribute("x",tx+7);tv.setAttribute("y",ty+12);
     tt.setAttribute("x",tx+7);tt.setAttribute("y",ty+24);
     tip.setAttribute("visibility","visible");
-    svg.setAttribute("aria-label",svg.getAttribute("data-baselabel")+` — ${vtxt} at ${ttxt}`);
+    svg.setAttribute("aria-label",svg.getAttribute("data-baselabel")+` · ${vtxt} at ${ttxt}`);
   };
   const hide=()=>{tip.setAttribute("visibility","hidden");tipdot.setAttribute("visibility","hidden");
     svg.setAttribute("aria-label",svg.getAttribute("data-baselabel"));};
@@ -241,6 +249,8 @@ function lineChart(svg, pts, {invert=false, fmt=v=>v, tfmt=t=>t, floor=null, cei
     if(e.key==="Escape")hide();
   });
 }
+// Re-render charts on theme switch so colors stay crisp in both modes.
+document.addEventListener('click',e=>{if(e.target.closest&&e.target.closest('[data-theme-toggle]'))setTimeout(load,60);});
 
 let fetchedAt=Date.now(),deadlineMs=0;
 function tickDeadline(){
@@ -257,7 +267,7 @@ function load(){fetch("/api/public/delphi").then(r=>r.json()).then(d=>{
   st.classList.toggle("paused",a.status!=="running");
   document.getElementById("statusText").textContent=
     (a.status==="running"?"Running":"Paused")+(a.lastScanWat?` · Last scan ${a.lastScanWat}`:"");
-  document.getElementById("kRank").textContent=s.rank?"#"+s.rank:"—";
+  document.getElementById("kRank").textContent=s.rank?"#"+s.rank:"-";
   document.getElementById("kUsd").textContent=usd(s.totalUsd);
   document.getElementById("kUsdSub").textContent=`judgement ${usd(s.judgementUsd)} · settlement ${usd(s.settlementUsd)}`;
   document.getElementById("kJudged").textContent=s.judged;
@@ -266,7 +276,7 @@ function load(){fetch("/api/public/delphi").then(r=>r.json()).then(d=>{
   document.getElementById("kMkts").textContent=s.marketsCovered;
   document.getElementById("kMktsBar").style.width=Math.min(100,s.marketsCovered/s.marketsTarget*100)+"%";
   document.getElementById("kMktsBarW").setAttribute("aria-valuenow",Math.min(s.marketsCovered,s.marketsTarget));
-  document.getElementById("kPaidRate").textContent=s.judged?s.paidRatePct+"%":"—";
+  document.getElementById("kPaidRate").textContent=s.judged?s.paidRatePct+"%":"-";
   document.getElementById("kPaidSub").textContent=`${s.paidCount} paid · ${s.zeroPayCount} $0`;
   const up=document.getElementById("updated");
   up.textContent="updated "+a.updatedWat+" · auto 60s";
@@ -276,18 +286,20 @@ function load(){fetch("/api/public/delphi").then(r=>r.json()).then(d=>{
     d.charts.earningsSeries.map(e=>({t:e.day.slice(5),v:e.usd})),
     {fmt:v=>"$"+v.toFixed(2),tfmt:t=>t+" (day)",
      floor:0,ceil:Math.max(10,...d.charts.earningsSeries.map(e=>e.usd))});
-  // Inverted axis: rank 1 is BEST — map so rank#1 renders at top.
+  // Inverted axis: rank 1 is BEST: map so rank#1 renders at top.
   const rs=d.charts.rankSeries;
   lineChart(document.getElementById("chartRank"),
     rs.map(e=>({t:String(e.t).slice(5,16).replace("T"," "),v:-e.r})),
     {fmt:v=>"#"+Math.round(-v),ceil:-1});
 
   const vt=d.charts.verdictsByType;
+  const cOk=cssv('--ok')||'#10B981',cMut=cssv('--text-muted')||'#9BA5BA',
+        cWarn=cssv('--warn')||'#F59E0B',cBad=cssv('--danger')||'#EF4444';
   const vrows=[
-    ["Paid accepted",vt.acceptedPaid,"#10B981"],
-    ["$0 accepted",vt.acceptedZero,"#9BA5BA"],
-    ["Duplicate",vt.duplicate,"#F59E0B"],
-    ["Rejected",vt.rejected,"#EF4444"],
+    ["Paid accepted",vt.acceptedPaid,cOk],
+    ["$0 accepted",vt.acceptedZero,cMut],
+    ["Duplicate",vt.duplicate,cWarn],
+    ["Rejected",vt.rejected,cBad],
   ];
   const tot=Math.max(1,vrows.reduce((s,r)=>s+r[1],0));
   document.getElementById("verdictBars").innerHTML=vrows.map(([l,n,c])=>`
@@ -303,8 +315,8 @@ function load(){fetch("/api/public/delphi").then(r=>r.json()).then(d=>{
     const lbl=v.verdict==="accepted"?(paid?"accepted · paid":"accepted · $0"):v.verdict;
     return `<tr><td>${esc(v.marketTitle)}</td>
       <td><span class="pill ${cls}">${esc(lbl)}</span></td>
-      <td style="text-align:right;font-variant-numeric:tabular-nums">${usd(v.payoutUsd)}</td>
-      <td style="color:var(--mu)">${esc(v.dateWat??"—")}</td></tr>`;
+      <td style="text-align:end;font-variant-numeric:tabular-nums">${usd(v.payoutUsd)}</td>
+      <td style="color:var(--text-muted)">${esc(v.dateWat??"-")}</td></tr>`;
   }).join("");
 
   document.getElementById("steps").innerHTML=d.howItWorks.map(s=>`
