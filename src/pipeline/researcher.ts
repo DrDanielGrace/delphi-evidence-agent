@@ -28,6 +28,7 @@ import { parseMarketRules } from "./rulesParser.js";
 import {
   checkNeutralWording,
   failsNoteIntegrityCheck,
+  failsUngroundedNumberCheck,
   isErrorOrBlockPageText,
   isNearDuplicateText,
   sanitizeScrapedText,
@@ -1934,6 +1935,11 @@ export async function runResearchCycle(
         );
       } else {
         if (isTier1Breaking && deps.router?.writeHedgedJson) {
+          const isNonEnglish =
+            /[\u0400-\u05ff\u0600-\u06ff\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(
+              primaryContent,
+            ) ||
+            ((plan.localLanguage ?? "en").toLowerCase() !== "en");
           try {
             const hedged = await deps.router.writeHedgedJson<ExtractResponse>(
               buildFastExtractAndWritePrompt(
@@ -1949,6 +1955,7 @@ export async function runResearchCycle(
                 mode: quotaMode,
                 task: "extract",
                 marketAddress: market.address,
+                allowGroqHedge: !isNonEnglish,
                 fullPrompt:
                   deps.router.effectiveSubqMode?.() === "primary" ||
                   deps.router.effectiveSubqMode?.() === "shadow"
@@ -2366,9 +2373,15 @@ export async function runResearchCycle(
           );
           continue;
         }
-        // Note-integrity lock — fetch-error admissions / site-chrome leaks
-        // can NEVER be submitted as evidence.
-        const integrity = failsNoteIntegrityCheck(noteText);
+        // Note-integrity lock — fetch-error admissions, site-chrome leaks,
+        // internal prompt leaks, or invented statistics can NEVER be submitted.
+        const integrity =
+          failsNoteIntegrityCheck(noteText) ??
+          failsUngroundedNumberCheck(
+            noteText,
+            sourceExcerpt,
+            `${market.question}\n${market.resolutionCriteria ?? ""}`,
+          );
         if (integrity) {
           deps.db.insertCandidate({
             marketAddress: market.address,

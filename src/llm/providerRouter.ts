@@ -162,7 +162,7 @@ const MAX_PROVIDER_ATTEMPTS = 2;
  *  DeepSeek in the SAME request instead of burning a retry sleep. */
 export const CHECKER_GEMINI_TIMEOUT_MS = 8_000;
 /** SubQ→Groq hedge delay on breaking Tier-1 writes. */
-export const HEDGE_DELAY_MS = 4_000;
+export const HEDGE_DELAY_MS = 10_000;
 /** Groq hedge is skipped entirely once today's Groq usage reaches 900. */
 export const GROQ_HEDGE_MAX_USED_TODAY = 900;
 
@@ -832,6 +832,7 @@ export class ProviderRouter {
       label?: string;
       mode?: QuotaMode;
       hedgeDelayMs?: number;
+      allowGroqHedge?: boolean;
       validate?: (data: T) => boolean;
     } & SubQCallOpts = {},
   ): Promise<{
@@ -914,8 +915,10 @@ export class ProviderRouter {
         )
         .catch(() => onFail("subq"));
       pending++;
-      timer = setTimeout(startGroq, opts.hedgeDelayMs ?? HEDGE_DELAY_MS);
-      timer.unref?.();
+      if (opts.allowGroqHedge !== false) {
+        timer = setTimeout(startGroq, opts.hedgeDelayMs ?? HEDGE_DELAY_MS);
+        timer.unref?.();
+      }
     });
     try {
       const r = await winner;

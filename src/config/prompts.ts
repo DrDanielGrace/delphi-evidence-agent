@@ -229,13 +229,13 @@ export function buildFastExtractAndWritePrompt(
 ` +
     `Note-writing rules — for EVERY passing candidate write note (max 1,500 chars, one dated development, plain factual prose):
 ` +
-    `- THRESHOLD-GAP MATH (MANDATORY): for EVERY numerical, vote, count, pace, or percentage market, the FIRST 2 SENTENCES MUST lead with explicit threshold-gap math — exact verified reading/tally vs exact market threshold vs computed gap/margin/pace. NEVER open with a bare single number and NO gap math.
+    `- THRESHOLD-GAP MATH (ONLY WHEN VERIFIED NUMBERS EXIST): if the fetched source text contains an exact verified number/tally, lead the first 2 sentences with that exact number vs the market threshold and computed gap. NEVER invent seat counts, whip counts, percentages, or statistics that do not appear verbatim in the fetched source text; if the article has no numeric count, report ONLY the exact dated action verbatim from the article.
 ` +
-    `- Then: exact verbatim official line in quotes + UTC timestamp, publisher + direct source URL, and how the fact ties to the named resolution-criteria clause (exact inputs, formula, result).
+    `- Then: exact verbatim official line in quotes + UTC timestamp, publisher + direct source URL, and how the fact ties to the named resolution-criteria clause.
 ` +
-    `- DIRECTIONAL SIGNAL REQUIRED: the note MUST assert a directional driver that shifts YES vs NO probability — never schedule-only, qualification-only, or inconclusive.
+    `- DIRECTIONAL SIGNAL REQUIRED: the note MUST report a concrete dated development affecting the outcome — never schedule-only, qualification-only, or inconclusive.
 ` +
-    `- NEVER address the judge, ask for a verdict, include opinions/odds, or mention internal pipeline words like "candidate", "dateUtc", "isLocalLanguage", "mathSummary", or "CSV preview".
+    `- NEVER address the judge, ask for a verdict, include opinions/odds, or leak internal prompt/pipeline words like "candidate", "dateUtc", "isLocalLanguage", "mathSummary", "CSV preview", "directional driver", "shifts the YES probability", "shifts the NO probability", or "THRESHOLD-GAP MATH".
 
 ` +
     `Current UTC time: ${new Date().toISOString()}. Facts dated at or before this time are real; never treat a timestamp as future-dated because it post-dates your training knowledge.
