@@ -1914,18 +1914,8 @@ export async function runResearchCycle(
         }
       }
 
-      // 5. Extract + novelty pre-filter (reader chain). Never burn an LLM
-      //    call on an empty/near-empty page bundle.
-      // Tier-1 breaking triggers get ONE fast extract+write call via SubQ,
-      // producing candidates with their notes already written (skips the
-      // second writer LLM call).
-      const isTier1Breaking =
-        opts.newMarketBlitz === true ||
-        Boolean(opts.rssTrigger) ||
-        Boolean(opts.potShockContext) ||
-        opts.tier1QueueFlag === "settlement_sniper" ||
-        ranking.isSettlementSniper === true ||
-        (ranking.isNewMarket === true && ranking.judgementRemainingUsd >= 19.99);
+      // 5. Extract + write in ONE fast call via SubQ (skips the second writer
+      //    LLM call on all sweeps). Never burn an LLM call on an empty bundle.
       let fastPath: FastPathKind = "standard";
       let candidates: EvidenceCandidate[] = [];
       if (primaryContent.trim().length < 40) {
@@ -1933,12 +1923,8 @@ export async function runResearchCycle(
           `[${market.address}] extract skipped: no primary content (${primaryContent.trim().length} chars)`,
         );
       } else {
-        if (isTier1Breaking && deps.router?.writeHedgedJson) {
-          const isNonEnglish =
-            /[\u0400-\u05ff\u0600-\u06ff\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(
-              primaryContent,
-            ) ||
-            ((plan.localLanguage ?? "en").toLowerCase() !== "en");
+        let fastExtractDone = false;
+        if (deps.router?.writeHedgedJson) {
           try {
             const hedged = await deps.router.writeHedgedJson<ExtractResponse>(
               buildFastExtractAndWritePrompt(
@@ -1971,6 +1957,7 @@ export async function runResearchCycle(
                   Array.isArray((data as { candidates?: unknown })?.candidates),
               },
             );
+            fastExtractDone = true;
             const raw = (Array.isArray(hedged.data)
               ? hedged.data
               : hedged.data.candidates ?? []) as EvidenceCandidate[];
@@ -1989,16 +1976,16 @@ export async function runResearchCycle(
               candidates = usable;
               fastPath = hedged.fastPath;
               note(
-                `[${market.address}] hedged extract+write: ${usable.length} candidate(s) via ${fastPath}`,
+                `[${market.address}] fast extract+write: ${usable.length} candidate(s) via ${fastPath}`,
               );
             }
           } catch (e) {
             note(
-              `[${market.address}] hedged extract+write failed (${e instanceof Error ? e.message : e}) — standard path`,
+              `[${market.address}] fast extract+write failed (${e instanceof Error ? e.message : e}) — standard path`,
             );
           }
         }
-        if (candidates.length === 0) {
+        if (!fastExtractDone && candidates.length === 0) {
         const res = await readerJson<ExtractResponse>(
           deps,
           buildExtractAndNoveltyPrompt(
@@ -2701,9 +2688,10 @@ export async function runResearchCycle(
 /** Bounded page-fetch fan-out inside gatherPrimaryContent. */
 export const MAX_PAGE_FETCH_CONCURRENCY = 4;
 
-/** Candidates minted <3 minutes ago skip the pre-submit rebuild — they
- *  just passed the full check suite on data this fresh. */
-export const FRESH_CANDIDATE_SKIP_REBUILD_MS = 3 * 60_000;
+/** Candidates minted <15 minutes ago skip the pre-submit rebuild — they
+ *  just passed the full check suite on fresh data; zero-cost safety gates
+ *  still re-run before sending. */
+export const FRESH_CANDIDATE_SKIP_REBUILD_MS = 15 * 60_000;
 
 /** Transient checker outage backoff — retry in 2 minutes, not tomorrow. */
 export const CHECKER_TRANSIENT_BACKOFF_MS = 2 * 60_000;

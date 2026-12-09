@@ -192,8 +192,7 @@ export class SubQClient {
     signal?: AbortSignal;
   }): Promise<{ data: T; latencyMs: number; usage: SubQUsage }> {
     this.preflight();
-    const effort =
-      args.task === "note-writer" || args.task === "rebuild-note" ? "high" : "low";
+    const effort = "low";
     const prompt = args.prompt.slice(0, SUBQ_MAX_INPUT_CHARS);
     const t0 = Date.now();
     await this.acquire();
