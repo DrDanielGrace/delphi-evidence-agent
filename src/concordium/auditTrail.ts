@@ -8,7 +8,9 @@
  */
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
+import type { Config } from "../config/env.js";
 import type { DelphiDb } from "../db/sqlite.js";
+import type { ConcordiumMcpClient } from "./mcpClient.js";
 
 const GENESIS = "GENESIS";
 
@@ -247,6 +249,136 @@ export function verifyAuditChain(db: DelphiDb): {
       ? (rows[rows.length - 1].entry_hash as string)
       : null,
   };
+}
+
+/** Most recent event of a given type, or null. */
+export function getLatestAuditEventByType(
+  db: DelphiDb,
+  eventType: string,
+): AuditEntry | null {
+  const raw = rawDb(db);
+  ensureAuditSchema(raw);
+  const row = raw
+    .prepare(
+      "SELECT * FROM concordium_audit_events WHERE event_type = ? ORDER BY id DESC LIMIT 1",
+    )
+    .get(eventType) as Record<string, unknown> | undefined;
+  return row ? rowToEntry(row) : null;
+}
+
+/** Most recent on-chain receipt events (x402 payments + audit anchors). */
+export function getRecentOnChainAuditEvents(
+  db: DelphiDb,
+  limit = 20,
+): AuditEntry[] {
+  const raw = rawDb(db);
+  ensureAuditSchema(raw);
+  const rows = raw
+    .prepare(
+      "SELECT * FROM concordium_audit_events WHERE event_type IN ('x402_payment_verified','audit_root_anchored') ORDER BY id DESC LIMIT ?",
+    )
+    .all(limit) as Record<string, unknown>[];
+  return rows.map(rowToEntry);
+}
+
+/** True when an entry with this entry_hash exists in the chain. */
+export function hasAuditEntryHash(db: DelphiDb, entryHash: string): boolean {
+  const raw = rawDb(db);
+  ensureAuditSchema(raw);
+  return Boolean(
+    raw
+      .prepare(
+        "SELECT 1 AS x FROM concordium_audit_events WHERE entry_hash = ? LIMIT 1",
+      )
+      .get(entryHash.toLowerCase()),
+  );
+}
+
+export interface AuditAnchorResult {
+  status: number;
+  body: Record<string, unknown>;
+}
+
+/**
+ * Verify + record an on-chain audit-root anchor: the caller posts the
+ * hash-chained root they memo'd into a real CCD transfer; we confirm the tx
+ * finalized on-chain and came from `anchoredBy`, then store it idempotently.
+ */
+export async function verifyAndRecordAuditAnchor(input: {
+  db: DelphiDb;
+  cfg: Config;
+  mcpClient: ConcordiumMcpClient;
+  body: Record<string, unknown>;
+}): Promise<AuditAnchorResult> {
+  const { db, cfg, mcpClient, body } = input;
+  const txHash = typeof body.txHash === "string" ? body.txHash : "";
+  const rootHash = typeof body.rootHash === "string" ? body.rootHash : "";
+  const anchoredBy = typeof body.anchoredBy === "string" ? body.anchoredBy : "";
+  const totalEntries = body.totalEntries;
+
+  if (!/^[0-9a-fA-F]{64}$/.test(txHash)) {
+    return { status: 400, body: { error: "invalid_txHash" } };
+  }
+  if (!/^[0-9a-fA-F]{64}$/.test(rootHash)) {
+    return { status: 400, body: { error: "invalid_rootHash" } };
+  }
+  if (!/^[1-9A-HJ-NP-Za-km-z]{20,80}$/.test(anchoredBy)) {
+    return { status: 400, body: { error: "invalid_anchoredBy" } };
+  }
+
+  const root = rootHash.toLowerCase();
+  if (!hasAuditEntryHash(db, root)) {
+    return { status: 400, body: { error: "unknown_audit_root" } };
+  }
+
+  let txStatus: Record<string, unknown>;
+  try {
+    txStatus = await mcpClient.checkTxStatus(txHash.toLowerCase());
+  } catch (err) {
+    return {
+      status: 402,
+      body: {
+        error: "anchor_verification_failed",
+        message: err instanceof Error ? err.message : String(err),
+      },
+    };
+  }
+  const status = typeof txStatus.status === "string" ? txStatus.status : null;
+  if (status !== "finalized" && status !== "committed") {
+    return {
+      status: 402,
+      body: { error: "anchor_tx_not_finalized", txStatus: status ?? "unknown" },
+    };
+  }
+  if (txStatus.outcome !== "success") {
+    return {
+      status: 402,
+      body: {
+        error: "anchor_tx_failed",
+        outcome: txStatus.outcome ?? "missing",
+      },
+    };
+  }
+  if (typeof txStatus.sender !== "string" || txStatus.sender !== anchoredBy) {
+    return { status: 402, body: { error: "anchor_sender_mismatch" } };
+  }
+
+  const tx = txHash.toLowerCase();
+  const explorerUrl = `https://ccdexplorer.io/${cfg.concordiumNetwork}/transaction/${tx}`;
+  const entry = appendAuditEvent(db, {
+    externalKey: `audit_anchor:${tx}`,
+    eventType: "audit_root_anchored",
+    agentBadge: cfg.concordiumAgentBadge,
+    summary: `EU AI Act audit root anchored on-chain · ${root.slice(0, 12)}…`,
+    payload: {
+      txHash: tx,
+      anchoredRootHash: root,
+      anchoredEntries: Number(totalEntries) || null,
+      anchoredBy,
+      explorerUrl,
+    },
+  });
+  return { status: 200, body: { ok: true, entry, explorerUrl } };
 }
 
 /** Verify the chain and return the most recent `limit` entries (DESC). */

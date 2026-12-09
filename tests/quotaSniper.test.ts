@@ -48,8 +48,6 @@ describe("atomic quota reservation", () => {
     "serper",
     "tavily",
     "gemini_lite",
-    "groq",
-    "openrouter",
   ];
 
   it("50 concurrent calls vs cap 10 -> exactly 10 succeed per provider", async () => {
@@ -87,15 +85,15 @@ describe("atomic quota reservation", () => {
     const db1 = new DelphiDb(path);
     for (let i = 0; i < 10; i++) {
       expect(
-        db1.tryReserveQuota("groq", {
-          specOverride: { maxDailyCap: 10 },
+        db1.tryReserveQuota("serper", {
+          specOverride: { maxDailyCap: 10, lifetimeCap: undefined, reserveFraction: 0 },
         }).allowed,
       ).toBe(true);
     }
     db1.close();
     const db2 = new DelphiDb(path);
-    const res = db2.tryReserveQuota("groq", {
-      specOverride: { maxDailyCap: 10 },
+    const res = db2.tryReserveQuota("serper", {
+      specOverride: { maxDailyCap: 10, lifetimeCap: undefined, reserveFraction: 0 },
     });
     expect(res.allowed).toBe(false);
     expect(res.reason).toBe("daily_cap");
@@ -211,7 +209,7 @@ describe("sniper reserve & lifetime pacing", () => {
     expect(snap.serper.backgroundCap + snap.serper.sniperReserve).toBe(
       snap.serper.effectiveDailyCap,
     );
-    expect(snap.groq.effectiveDailyCap).toBe(980); // no lifetime cap -> max
+    expect(snap.gemini_lite.effectiveDailyCap).toBe(490);
     expect(snap.gemini_lite.resetTz).toBe("America/Los_Angeles");
     db.close();
   });

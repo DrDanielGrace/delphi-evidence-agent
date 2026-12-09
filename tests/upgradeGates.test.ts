@@ -24,7 +24,6 @@ const cfg = {
   delphiWallet: "0x" + "0".repeat(40),
   competitionSiteUrl: "https://competition.delphi.fyi",
   geminiModel: "gemini-3.5-flash-lite",
-  groqModel: "qwen/qwen3.8-27b",
   deepseekModel: "deepseek-flash",
   agentDisplayName: "CG Research",
   agentId: "test",

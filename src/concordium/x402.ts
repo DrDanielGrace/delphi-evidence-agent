@@ -1,10 +1,13 @@
 /**
- * x402 payment protocol over Concordium CCD. Public endpoint issues an HTTP
- * 402 challenge; callers retry with an X-PAYMENT header carrying a base64
- * JSON proof { txHash, payerAccount, payerBadge? } which is verified against
- * the Concordium wallet proxy (finalized tx) and registry (caller badge).
+ * x402 payment protocol over Concordium CCD. Public endpoint issues a
+ * one-time HTTP 402 challenge (server-issued challengeId + expected on-chain
+ * memo); callers retry with an X-PAYMENT header carrying a base64 JSON proof
+ * { txHash, payerAccount, challengeId, payerBadge? } which is verified
+ * against the Concordium wallet proxy (finalized tx, recipient, sender,
+ * amount, on-chain memo binding) and registry (caller badge). Each
+ * transaction hash and each challenge can be redeemed exactly once.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type Database from "better-sqlite3";
 import type { Config } from "../config/env.js";
 import type { DelphiDb } from "../db/sqlite.js";
@@ -12,9 +15,105 @@ import { getServedAgentCard, AGENT_NAME, OPERATOR_ORG } from "./agentCard.js";
 import { appendAuditEvent } from "./auditTrail.js";
 import type { ConcordiumMcpClient } from "./mcpClient.js";
 
+function rawDb(db: DelphiDb): Database.Database {
+  return (db as unknown as { db: Database.Database }).db;
+}
+
+/** Decode an RFC 8949 major-type-3 CBOR text string from a hex memo. */
+export function decodeCborTextMemo(hex: string): string | null {
+  if (typeof hex !== "string" || hex.length === 0 || hex.length % 2 !== 0)
+    return null;
+  if (!/^[0-9a-fA-F]+$/.test(hex)) return null;
+  const buf = Buffer.from(hex, "hex");
+  if (buf.length === 0) return null;
+  const b0 = buf[0];
+  let len: number;
+  let offset: number;
+  if (b0 >= 0x60 && b0 <= 0x77) {
+    len = b0 - 0x60;
+    offset = 1;
+  } else if (b0 === 0x78 && buf.length >= 2) {
+    len = buf[1];
+    offset = 2;
+  } else if (b0 === 0x79 && buf.length >= 3) {
+    len = buf.readUInt16BE(1);
+    offset = 3;
+  } else {
+    return null;
+  }
+  if (buf.length < offset + len) return null;
+  return buf.subarray(offset, offset + len).toString("utf8");
+}
+
+function ensureX402Schema(raw: Database.Database): void {
+  raw.exec(`
+    CREATE TABLE IF NOT EXISTS x402_challenges (
+      challenge_id TEXT PRIMARY KEY,
+      expected_memo TEXT NOT NULL,
+      pay_to TEXT NOT NULL,
+      amount_micro_ccd TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      consumed_tx_hash TEXT UNIQUE,
+      consumed_at TEXT
+    )
+  `);
+}
+
+export interface X402Challenge {
+  challengeId: string;
+  expectedMemo: string;
+  payTo: string;
+  amountMicroCcd: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export function issueX402Challenge(db: DelphiDb, cfg: Config): X402Challenge {
+  const raw = rawDb(db);
+  ensureX402Schema(raw);
+  const challengeId = randomBytes(12).toString("hex");
+  const expectedMemo = `x402:${challengeId}`;
+  const payTo = cfg.concordiumOwnerAccount ?? "UNCONFIGURED_TESTNET_ACCOUNT";
+  const amountMicroCcd = cfg.concordiumX402PriceMicroCcd;
+  const createdAt = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
+  raw
+    .prepare(
+      `INSERT INTO x402_challenges
+       (challenge_id, expected_memo, pay_to, amount_micro_ccd, created_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+    .run(challengeId, expectedMemo, payTo, amountMicroCcd, createdAt, expiresAt);
+  return { challengeId, expectedMemo, payTo, amountMicroCcd, createdAt, expiresAt };
+}
+
+/** A tx hash may be redeemed exactly once, across challenges AND audit events. */
+export function isTxAlreadyRedeemed(db: DelphiDb, txHash: string): boolean {
+  const raw = rawDb(db);
+  ensureX402Schema(raw);
+  const tx = txHash.toLowerCase();
+  const ch = raw
+    .prepare("SELECT 1 AS x FROM x402_challenges WHERE consumed_tx_hash = ?")
+    .get(tx);
+  if (ch) return true;
+  try {
+    const ev = raw
+      .prepare(
+        "SELECT 1 AS x FROM concordium_audit_events WHERE external_key = ?",
+      )
+      .get(`x402_tx:${tx}`);
+    if (ev) return true;
+  } catch {
+    // audit table may not exist yet on a fresh db; not redeemed via audit
+  }
+  return false;
+}
+
 export function buildPaymentRequirements(
   cfg: Config,
   resourceUrl: string,
+  challenge?: X402Challenge,
 ): Record<string, unknown> {
   return {
     x402Version: 1,
@@ -28,19 +127,24 @@ export function buildPaymentRequirements(
       ? `${cfg.concordiumMcpUrl}/v1/check-badge/${cfg.concordiumAgentBadge}`
       : null,
     resource: resourceUrl,
+    challengeId: challenge?.challengeId ?? null,
+    expectedMemo: challenge?.expectedMemo ?? null,
+    expiresAt: challenge?.expiresAt ?? null,
     zkRequirements: {
       accountableHumanOwner: true,
       requireCallerBadge: false,
     },
     instructions:
-      "Send a Concordium testnet CCD transfer to payTo, then retry with " +
-      "header X-PAYMENT set to base64(JSON.stringify({ txHash, payerAccount, payerBadge? })).",
+      "Send a Concordium testnet CCD TransferWithMemo to payTo carrying the " +
+      "CBOR text memo expectedMemo, then retry with header X-PAYMENT set to " +
+      "base64(JSON.stringify({ txHash, payerAccount, challengeId, payerBadge? })).",
   };
 }
 
 export interface X402PaymentPayload {
   txHash: string;
-  payerAccount: string;
+  payerAccount?: string;
+  challengeId: string;
   payerBadge?: string;
 }
 
@@ -63,13 +167,22 @@ export function parseXPaymentHeader(
     return { ok: false, error: "txHash must be a 64-character hex string" };
   }
   if (
-    typeof p.payerAccount !== "string" ||
-    !/^[1-9A-HJ-NP-Za-km-z]{20,80}$/.test(p.payerAccount)
+    p.payerAccount !== undefined &&
+    p.payerAccount !== null &&
+    p.payerAccount !== "" &&
+    (typeof p.payerAccount !== "string" ||
+      !/^[1-9A-HJ-NP-Za-km-z]{20,80}$/.test(p.payerAccount))
   ) {
     return {
       ok: false,
       error: "payerAccount must be a valid Concordium account address",
     };
+  }
+  if (
+    typeof p.challengeId !== "string" ||
+    !/^[0-9a-fA-F]{16,64}$/.test(p.challengeId)
+  ) {
+    return { ok: false, error: "challengeId must be a 16-64 character hex string" };
   }
   if (p.payerBadge !== undefined && typeof p.payerBadge !== "string") {
     return { ok: false, error: "payerBadge must be a string" };
@@ -78,7 +191,11 @@ export function parseXPaymentHeader(
     ok: true,
     payload: {
       txHash: p.txHash.toLowerCase(),
-      payerAccount: p.payerAccount,
+      payerAccount:
+        typeof p.payerAccount === "string" && p.payerAccount !== ""
+          ? p.payerAccount
+          : undefined,
+      challengeId: p.challengeId.toLowerCase(),
       payerBadge: p.payerBadge as string | undefined,
     },
   };
@@ -102,9 +219,16 @@ export async function handleX402EvidenceRequest(
   input: X402HandleInput,
 ): Promise<X402HandleResult> {
   const { reqHeader, cfg, db, mcpClient, resourceUrl } = input;
-  const paymentRequirements = buildPaymentRequirements(cfg, resourceUrl);
+  const raw = rawDb(db);
+  ensureX402Schema(raw);
 
   if (!reqHeader) {
+    const challenge = issueX402Challenge(db, cfg);
+    const paymentRequirements = buildPaymentRequirements(
+      cfg,
+      resourceUrl,
+      challenge,
+    );
     return {
       status: 402,
       headers: {
@@ -126,6 +250,63 @@ export async function handleX402EvidenceRequest(
   }
   const { payload } = parsed;
 
+  // Anti-replay: a tx hash is spendable exactly once, forever.
+  if (isTxAlreadyRedeemed(db, payload.txHash)) {
+    return {
+      status: 402,
+      body: {
+        error: "payment_already_used",
+        txHash: payload.txHash,
+        message:
+          "This transaction has already been redeemed. Send a fresh 0.1 CCD payment with a new challenge to unlock evidence.",
+      },
+    };
+  }
+
+  // Challenge binding: must be a live, unused, unexpired server-issued id.
+  const row = raw
+    .prepare("SELECT * FROM x402_challenges WHERE challenge_id = ?")
+    .get(payload.challengeId) as
+    | {
+        challenge_id: string;
+        expected_memo: string;
+        pay_to: string;
+        amount_micro_ccd: string;
+        expires_at: string;
+        consumed_tx_hash: string | null;
+      }
+    | undefined;
+  if (!row) {
+    return {
+      status: 402,
+      body: {
+        error: "invalid_challenge",
+        message:
+          "Unknown payment challenge. Request a fresh HTTP 402 challenge first.",
+      },
+    };
+  }
+  if (row.consumed_tx_hash != null) {
+    return {
+      status: 402,
+      body: {
+        error: "challenge_already_used",
+        message:
+          "This payment challenge was already redeemed. Request a fresh HTTP 402 challenge.",
+      },
+    };
+  }
+  if (Date.parse(row.expires_at) < Date.now()) {
+    return {
+      status: 402,
+      body: {
+        error: "challenge_expired",
+        message:
+          "Payment challenge expired. Request a fresh HTTP 402 challenge.",
+      },
+    };
+  }
+
   // Verify the CCD transfer reached finality on-chain.
   let txStatus: Record<string, unknown>;
   try {
@@ -146,6 +327,80 @@ export async function handleX402EvidenceRequest(
       body: {
         error: "payment_not_finalized",
         txStatus: status ?? "unknown",
+      },
+    };
+  }
+  // Strict on-chain verification: outcome, recipient, sender, amount, memo.
+  // Fail-closed: a missing field is a failed check, not a skipped one.
+  if (txStatus.outcome !== "success") {
+    return {
+      status: 402,
+      body: { error: "payment_failed", outcome: txStatus.outcome ?? "missing" },
+    };
+  }
+  if (typeof txStatus.to !== "string" || txStatus.to !== row.pay_to) {
+    return {
+      status: 402,
+      body: {
+        error: "payment_wrong_recipient",
+        expected: row.pay_to,
+        actual: txStatus.to ?? null,
+      },
+    };
+  }
+  // Sender always comes from the chain, never from the caller. payerAccount is
+  // optional; when supplied it must match the on-chain sender.
+  if (typeof txStatus.sender !== "string" || txStatus.sender.length < 20) {
+    return {
+      status: 402,
+      body: {
+        error: "payment_sender_mismatch",
+        expected: payload.payerAccount ?? null,
+        actual: txStatus.sender ?? null,
+      },
+    };
+  }
+  if (payload.payerAccount && txStatus.sender !== payload.payerAccount) {
+    return {
+      status: 402,
+      body: {
+        error: "payment_sender_mismatch",
+        expected: payload.payerAccount,
+        actual: txStatus.sender,
+      },
+    };
+  }
+  const verifiedPayer = txStatus.sender;
+  if (
+    (typeof txStatus.amount !== "string" &&
+      typeof txStatus.amount !== "number") ||
+    !/^\d+$/.test(String(txStatus.amount)) ||
+    BigInt(txStatus.amount) < BigInt(row.amount_micro_ccd)
+  ) {
+    return {
+      status: 402,
+      body: {
+        error: "payment_insufficient_amount",
+        requiredMicroCcd: row.amount_micro_ccd,
+        actualMicroCcd:
+          typeof txStatus.amount === "string" ||
+          typeof txStatus.amount === "number"
+            ? String(txStatus.amount)
+            : null,
+      },
+    };
+  }
+  const decodedMemo =
+    typeof txStatus.memo === "string"
+      ? decodeCborTextMemo(txStatus.memo)
+      : null;
+  if (decodedMemo !== row.expected_memo) {
+    return {
+      status: 402,
+      body: {
+        error: "payment_memo_mismatch",
+        expectedMemo: row.expected_memo,
+        actualMemo: decodedMemo,
       },
     };
   }
@@ -177,7 +432,39 @@ export async function handleX402EvidenceRequest(
     callerBadgeVerified = true;
   }
 
+  // Atomic one-time consume: challenge row + UNIQUE(consumed_tx_hash).
+  try {
+    const res = raw
+      .prepare(
+        `UPDATE x402_challenges
+         SET consumed_tx_hash = ?, consumed_at = ?
+         WHERE challenge_id = ? AND consumed_tx_hash IS NULL`,
+      )
+      .run(payload.txHash, new Date().toISOString(), payload.challengeId);
+    if (res.changes !== 1) {
+      return {
+        status: 402,
+        body: {
+          error: "payment_already_used",
+          txHash: payload.txHash,
+          message:
+            "This transaction or challenge has already been redeemed.",
+        },
+      };
+    }
+  } catch {
+    return {
+      status: 402,
+      body: {
+        error: "payment_already_used",
+        txHash: payload.txHash,
+        message: "This transaction or challenge has already been redeemed.",
+      },
+    };
+  }
+
   const verifiedAt = new Date().toISOString();
+  const explorerUrl = `https://ccdexplorer.io/${cfg.concordiumNetwork}/transaction/${payload.txHash}`;
   appendAuditEvent(db, {
     externalKey: `x402_tx:${payload.txHash}`,
     eventType: "x402_payment_verified",
@@ -185,9 +472,11 @@ export async function handleX402EvidenceRequest(
     summary: `x402 CCD payment verified · ${payload.txHash.slice(0, 12)}…`,
     payload: {
       txHash: payload.txHash,
-      payerAccount: payload.payerAccount,
+      payerAccount: verifiedPayer,
       payerBadge: payload.payerBadge ?? null,
-      amountMicroCcd: cfg.concordiumX402PriceMicroCcd,
+      challengeId: payload.challengeId,
+      amountMicroCcd: row.amount_micro_ccd,
+      explorerUrl,
     },
   });
 
@@ -198,9 +487,14 @@ export async function handleX402EvidenceRequest(
       ok: true,
       receipt: {
         txHash: payload.txHash,
+        challengeId: payload.challengeId,
+        amountMicroCcd: row.amount_micro_ccd,
+        payTo: row.pay_to,
+        payerAccount: verifiedPayer,
         network: `concordium:${cfg.concordiumNetwork}`,
         verifiedAt,
         callerBadgeVerified,
+        explorerUrl,
       },
       agent: {
         name: AGENT_NAME,
@@ -209,6 +503,73 @@ export async function handleX402EvidenceRequest(
         cardSha256: card.sha256,
       },
       intelligence: latestPublicVerdicts(db, 10),
+    },
+  };
+}
+
+/**
+ * Read-only on-chain proof for a previously redeemed receipt. Returns public
+ * chain facts only; it can NEVER unlock evidence (canUnlock is always false).
+ */
+export async function verifyX402ReceiptProof(input: {
+  txHash: string;
+  cfg: Config;
+  db: DelphiDb;
+  mcpClient: ConcordiumMcpClient;
+}): Promise<X402HandleResult> {
+  const { txHash, cfg, db, mcpClient } = input;
+  if (typeof txHash !== "string" || !/^[0-9a-fA-F]{64}$/.test(txHash)) {
+    return { status: 400, body: { error: "invalid_txHash" } };
+  }
+  const tx = txHash.toLowerCase();
+  let txStatus: Record<string, unknown>;
+  try {
+    txStatus = await mcpClient.checkTxStatus(tx);
+  } catch (err) {
+    return {
+      status: 502,
+      body: {
+        error: "chain_lookup_failed",
+        message: err instanceof Error ? err.message : String(err),
+      },
+    };
+  }
+  const memoText =
+    typeof txStatus.memo === "string"
+      ? decodeCborTextMemo(txStatus.memo)
+      : null;
+  const redeemed = isTxAlreadyRedeemed(db, tx);
+  const recipientMatchesOwner = Boolean(
+    typeof txStatus.to === "string" &&
+      cfg.concordiumOwnerAccount &&
+      txStatus.to === cfg.concordiumOwnerAccount,
+  );
+  const amountSufficient = Boolean(
+    (typeof txStatus.amount === "string" ||
+      typeof txStatus.amount === "number") &&
+      /^\d+$/.test(String(txStatus.amount)) &&
+      BigInt(txStatus.amount) >= BigInt(cfg.concordiumX402PriceMicroCcd),
+  );
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      canUnlock: false,
+      txHash: tx,
+      redeemed,
+      memoText,
+      recipientMatchesOwner,
+      amountSufficient,
+      txStatus: {
+        status: txStatus.status ?? null,
+        outcome: txStatus.outcome ?? null,
+        to: txStatus.to ?? null,
+        sender: txStatus.sender ?? null,
+        amountMicroCcd: txStatus.amount ?? null,
+      },
+      network: `concordium:${cfg.concordiumNetwork}`,
+      verifiedAt: new Date().toISOString(),
+      explorerUrl: `https://ccdexplorer.io/${cfg.concordiumNetwork}/transaction/${tx}`,
     },
   };
 }

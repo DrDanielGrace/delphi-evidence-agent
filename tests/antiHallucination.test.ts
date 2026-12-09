@@ -3,7 +3,6 @@ import {
   failsNoteIntegrityCheck,
   failsUngroundedNumberCheck,
 } from "../src/utils/sanitize.js";
-import { HEDGE_DELAY_MS } from "../src/llm/providerRouter.js";
 
 describe("anti-hallucination number lock & prompt-leak guard (Strike #51)", () => {
   it("blocks Strike #51 fabricated 200 seats when Korean source says 180", () => {
@@ -58,9 +57,5 @@ describe("anti-hallucination number lock & prompt-leak guard (Strike #51)", () =
     const refusal =
       "No qualifying evidence note can be written from the supplied material: the Game 12 result is reported by The Guardian.";
     expect(failsNoteIntegrityCheck(refusal)).toBe("writer_refusal");
-  });
-
-  it("raises default SubQ→Groq hedge delay to 10s", () => {
-    expect(HEDGE_DELAY_MS).toBe(10_000);
   });
 });

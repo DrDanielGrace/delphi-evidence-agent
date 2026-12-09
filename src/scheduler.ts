@@ -797,8 +797,7 @@ export async function processNewlySettledMarkets(
 }
 
 // ---------------------------------------------------------------------------
-// Per-provider usage line (Gemini Lite/Hard/Grounding, Groq, OpenRouter,
-// Serper, Tavily, DeepSeek $).
+// Per-provider usage line (Gemini Lite/Grounding, Serper, Tavily, DeepSeek $).
 // ---------------------------------------------------------------------------
 
 export function providerUsageLine(db: DelphiDb): string {
@@ -806,8 +805,6 @@ export function providerUsageLine(db: DelphiDb): string {
   const order = [
     "gemini_lite",
     "gemini_grounding",
-    "groq",
-    "openrouter",
     "serper",
     "tavily",
   ] as const;

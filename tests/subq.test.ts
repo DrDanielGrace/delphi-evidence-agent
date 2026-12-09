@@ -16,9 +16,6 @@ function testCfg(overrides: Partial<Config> = {}): Config {
     competitionSiteUrl: "https://c.test",
     geminiApiKey: "gk",
     geminiModel: "g",
-    groqApiKey: "k",
-    groqModel: "g",
-    openrouterApiKey: "k",
     deepseekApiKey: "dk",
     deepseekModel: "d",
     subqApiKey: "sk",
@@ -135,7 +132,7 @@ describe("subq", () => {
       label: "extract",
       task: "extract",
     });
-    expect(r.provider).toBe("groq");
+    expect(r.provider).toBe("deepseek");
     expect(r.data.candidates).toHaveLength(1);
     expect(subqCalls(calls)).toHaveLength(0);
   });
@@ -157,7 +154,7 @@ describe("subq", () => {
     });
     // SubQ still in-flight (unreleased) — primary result must come back fast.
     expect(Date.now() - t0).toBeLessThan(2000);
-    expect(r.provider).toBe("groq");
+    expect(r.provider).toBe("deepseek");
     expect(subqCalls(calls)).toHaveLength(1); // fired, not awaited
     releaseSubq(chatOk(EXTRACT_JSON));
     await vi.waitFor(() => {
@@ -317,7 +314,7 @@ describe("subq", () => {
       mode = m;
       const before = subqCalls(calls).length;
       const r = await read();
-      expect(r.provider).toBe("groq"); // instant fallback
+      expect(r.provider).toBe("deepseek"); // instant fallback
       expect(r.data.candidates).toHaveLength(1);
       expect(subqCalls(calls).length).toBe(before + 1); // SubQ was tried first
     }
@@ -333,12 +330,12 @@ describe("subq", () => {
       router.writeJson<typeof EXTRACT_JSON>("p", { label: "extract", task: "extract" });
     for (let i = 0; i < 3; i++) {
       const r = await read();
-      expect(r.provider).toBe("groq");
+      expect(r.provider).toBe("deepseek");
     }
     expect(subqCalls(calls)).toHaveLength(3);
     expect(db.getState("subq_paused_since")).toBeTruthy();
     const r4 = await read();
-    expect(r4.provider).toBe("groq");
+    expect(r4.provider).toBe("deepseek");
     expect(subqCalls(calls)).toHaveLength(3); // skipped SubQ entirely
   });
 
@@ -380,11 +377,11 @@ describe("subq", () => {
     const read = () =>
       router.writeJson<typeof EXTRACT_JSON>("p", { label: "extract", task: "extract" });
     const r1 = await read();
-    expect(r1.provider).toBe("groq");
+    expect(r1.provider).toBe("deepseek");
     expect(db.getState("subq_billing_disabled")).toBe("1");
     expect(alerts.filter((a) => a.includes("billing guard"))).toHaveLength(1);
     const r2 = await read();
-    expect(r2.provider).toBe("groq");
+    expect(r2.provider).toBe("deepseek");
     expect(subqCalls(calls)).toHaveLength(1); // no second SubQ attempt
     expect(alerts).toHaveLength(1);
   });
@@ -422,14 +419,14 @@ describe("subq", () => {
       task: "extract",
       fullPrompt: full,
     });
-    expect(r.provider).toBe("groq");
+    expect(r.provider).toBe("deepseek");
     const subqBody = subqCalls(calls)[0].body;
     const subqPrompt = (subqBody.messages as { content: string }[])[0].content;
     expect(subqPrompt.length).toBeGreaterThan(8_000); // big-context fullPrompt
-    const groqBody = calls.find((c) => c.url.includes("api.groq.com"))!.body;
-    const groqPrompt = (
-      groqBody.messages as { content: string }[]
+    const fallbackBody = calls.find((c) => c.url.includes("api.deepseek.com"))!.body;
+    const fallbackPrompt = (
+      fallbackBody.messages as { content: string }[]
     )[0].content;
-    expect(groqPrompt.length).toBeLessThanOrEqual(MAX_PROMPT_CHARS);
+    expect(fallbackPrompt.length).toBeLessThanOrEqual(MAX_PROMPT_CHARS);
   });
 });

@@ -45,7 +45,6 @@ function testCfg(dataDir: string): Config {
     delphiWallet: "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
     competitionSiteUrl: "https://competition.delphi.test",
     geminiModel: "g",
-    groqModel: "g",
     deepseekModel: "d",
     subqMode: "off",
     subqModel: "subq-savant-latest",
@@ -471,8 +470,6 @@ describe("private dashboard — subq telemetry & ai roles", () => {
     ).providers;
     const roleOf = (k: string) => providers.find((p) => p.key === k)?.role;
     expect(roleOf("gemini_lite")).toBe("Checking (1/note)");
-    expect(roleOf("groq")).toBe("Writing fallback");
-    expect(roleOf("openrouter")).toBe("Writing fallback");
     expect(roleOf("gemini_grounding")).toBe("Search fallback");
     expect(roleOf("serper")).toBe("Paid search (burst)");
     expect(roleOf("tavily")).toBe("Paid search (burst)");

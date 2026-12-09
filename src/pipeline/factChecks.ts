@@ -130,7 +130,7 @@ export interface FactCheckDeps {
   dataSourcesSnippets?: string;
   /**
    * Injectable exact-subject LLM gate (production: router.checkGateJson
-   * — the strict gemini_lite > deepseek chain, NEVER SubQ/Groq/OpenRouter).
+   * — the strict gemini_lite > deepseek chain, NEVER SubQ).
    */
   checkExactSubject?: (input: {
     market: CompetitionMarket;
@@ -1377,7 +1377,7 @@ export function failsMinimumValueDeterministic(
 // ---------------------------------------------------------------------------
 // Shared LLM-gate plumbing — all gates share ONE consolidated
 // router.checkGateJson call (gemini_lite > deepseek — NEVER
-// SubQ/Groq/OpenRouter), cache their pass/fail verdict in
+// SubQ), cache their pass/fail verdict in
 // fact_check_cache, and fail closed on any error.
 // ---------------------------------------------------------------------------
 
@@ -2206,7 +2206,7 @@ export async function runFactChecks(
   }
 
   // ---- Phase 2: the four gates — injected test hooks or ONE consolidated
-  // checker call (gemini_lite > deepseek — NEVER SubQ/Groq/OpenRouter).
+  // checker call (gemini_lite > deepseek — NEVER SubQ).
   if (
     !failed.includes("matchesExactSubject") &&
     !(await matchesExactSubject(deps, market, candidate))

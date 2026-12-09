@@ -23,12 +23,12 @@
     "name": "Zama S5",
     "status": "Planned",
     "tag": "FHE · Confidential Compute",
-    "description": "Fully Homomorphic Encryption builder season — queued."
+    "description": "Fully Homomorphic Encryption builder season: queued."
   },
   {
     "name": "Gnome Tavern",
     "status": "Planned",
-    "tag": "Agent Ecosystem",
-    "description": "Upcoming autonomous agent sprint — queued."
+    "tag": "AI Agents",
+    "description": "Upcoming autonomous agent sprint: queued."
   }
 ]

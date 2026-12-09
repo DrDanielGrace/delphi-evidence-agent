@@ -15,9 +15,6 @@ export interface Config {
   competitionSiteUrl: string;
   geminiApiKey?: string;
   geminiModel: string;
-  groqApiKey?: string;
-  groqModel: string;
-  openrouterApiKey?: string;
   serperApiKey?: string;
   searxngUrl?: string;
   deepseekApiKey?: string;
@@ -95,8 +92,6 @@ const RTF_LABELS: Record<string, string> = {
   "Discord Webhook": "DISCORD_WEBHOOK_URL",
   "Telegram bot token": "TELEGRAM_BOT_TOKEN",
   "Serper Search Key": "SERPER_API_KEY",
-  "Groq Api": "GROQ_API_KEY",
-  OpenRouter: "OPENROUTER_API_KEY",
   GITHUB_TOKEN: "GITHUB_TOKEN",
 };
 
@@ -180,9 +175,6 @@ export function getConfig(): Config {
       merged.COMPETITION_SITE_URL ?? "https://competition.delphi.fyi",
     geminiApiKey: merged.GEMINI_API_KEY,
     geminiModel: merged.GEMINI_MODEL ?? "gemini-3.5-flash-lite",
-    groqApiKey: merged.GROQ_API_KEY,
-    groqModel: merged.GROQ_MODEL ?? "qwen/qwen3.8-27b",
-    openrouterApiKey: merged.OPENROUTER_API_KEY,
     serperApiKey: merged.SERPER_API_KEY,
     searxngUrl: merged.SEARXNG_URL,
     deepseekApiKey: merged.DEEPSEEK_API_KEY,

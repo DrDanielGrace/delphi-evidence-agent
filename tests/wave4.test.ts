@@ -35,7 +35,6 @@ function testCfg(dataDir: string): Config {
     delphiWallet: "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
     competitionSiteUrl: "https://competition.delphi.test",
     geminiModel: "g",
-    groqModel: "g",
     deepseekModel: "d",
     subqMode: "off",
     subqModel: "subq-savant-latest",

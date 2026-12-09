@@ -147,7 +147,7 @@ describe("M1 dashboard data", () => {
     const keys = d.usage.providers.map((p) => p.key);
     expect(keys).not.toContain("searxng");
     expect(keys).toEqual(
-      expect.arrayContaining(["gemini_lite", "groq", "openrouter", "serper", "tavily"]),
+      expect.arrayContaining(["gemini_lite", "gemini_grounding", "serper", "tavily"]),
     );
     for (const p of d.usage.providers) {
       expect(typeof p.bgCap).toBe("number");

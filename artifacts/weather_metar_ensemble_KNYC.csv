@@ -1,6 +1,0 @@
-model,target_date_utc,daily_min_temperature_2m_f,empirical_bias,bias_corrected
-ecmwf_ifs025,2026-12-10,31.1,,31.1
-gfs_seamless,2026-12-10,41.7,,41.7
-icon_seamless,2026-12-10,38.3,,38.3
-gem_seamless,2026-12-10,21.4,,21.4
-ensemble_summary,daily min on 2026-12-10,33.13,,33.13

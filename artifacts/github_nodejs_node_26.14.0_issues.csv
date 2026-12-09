@@ -1,3 +1,0 @@
-number,state,title
-66806,open,v26: top-level `await import()` of an evaluating-async module resolves before the module runs (TDZ ReferenceError)
-68019,open,Deprecations listed in `First commit message adheres to guidelines` logs

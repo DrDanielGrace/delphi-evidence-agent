@@ -135,32 +135,28 @@ describe("codebase scan: old routes + model names are gone", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 2. WRITING chain: subq > groq > openrouter > deepseek; Gemini never writes.
+// 2. WRITING chain: subq > deepseek (emergency fallback); Gemini never writes.
 // ---------------------------------------------------------------------------
 describe("writeJson writing chain", () => {
-  it("SubQ first in primary mode; DeepSeek only when all 3 free writers fail", async () => {
+  it("SubQ first in primary mode; DeepSeek only when SubQ fails", async () => {
     const fail = new Set<string>();
     const { router, calls, db } = routerWith(fail);
     const w = () => router.writeJson("p", { label: "extract", task: "extract" });
 
     expect((await w()).provider).toBe("subq");
     fail.add("api.subq.ai");
-    expect((await w()).provider).toBe("groq");
-    fail.add("api.groq.com");
-    expect((await w()).provider).toBe("openrouter");
-    fail.add("openrouter.ai");
     expect((await w()).provider).toBe("deepseek");
-    // DeepSeek tried only after subq+groq+openrouter each failed once.
+    // DeepSeek tried only after subq failed.
     expect(calls.filter((u) => u.includes("api.deepseek.com"))).toHaveLength(1);
     // Gemini NEVER writes.
     expect(calls.filter((u) => u.includes("generativelanguage"))).toHaveLength(0);
     db.close();
   });
 
-  it("SUBQ_MODE=off starts at groq (subq skipped entirely)", async () => {
+  it("SUBQ_MODE=off falls back directly to deepseek (subq skipped entirely)", async () => {
     const { router, calls, db } = routerWith(new Set(), { subqMode: "off" });
     const r = await router.writeJson("p", { label: "extract", task: "extract" });
-    expect(r.provider).toBe("groq");
+    expect(r.provider).toBe("deepseek");
     expect(calls.filter((u) => u.includes("api.subq.ai"))).toHaveLength(0);
     db.close();
   });

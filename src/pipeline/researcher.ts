@@ -128,7 +128,7 @@ const STALE_REALTIME_MS = 4 * 60 * 60 * 1000;
 
 /**
  * Reader/writer model call — BOTH route through router.writeJson
- * (subq > groq > openrouter > deepseek). Returns the data plus which
+ * (subq > deepseek). Returns the data plus which
  * provider produced it (writerProvider for the checker self-check rule).
  * No router and no direct DeepSeek client -> null (fail closed).
  */
@@ -741,7 +741,7 @@ interface LlmQueryPlan {
 
 /**
  * Market query plan resolution — 6h SQLite cache first, then the FREE-only
- * LLM writer chain (writeFreeJson: subq/groq/openrouter, NEVER DeepSeek),
+ * LLM writer chain (writeFreeJson: subq only, NEVER DeepSeek),
  * every returned query hard-validated through validateSearchQuery, and any
  * missing/invalid slot filled by the clean keyword-only fallback plan.
  */
@@ -1343,7 +1343,6 @@ const escapeHtml = (s: string) =>
 export type FastPathKind =
   | "structured"
   | "hedged_subq"
-  | "hedged_groq"
   | "standard";
 
 /**
@@ -1917,9 +1916,9 @@ export async function runResearchCycle(
 
       // 5. Extract + novelty pre-filter (reader chain). Never burn an LLM
       //    call on an empty/near-empty page bundle.
-      // Tier-1 breaking triggers get ONE hedged extract+write call — SubQ
-      // immediately, Groq racing in after 4s — producing candidates with
-      // their notes already written (skips the second writer LLM call).
+      // Tier-1 breaking triggers get ONE fast extract+write call via SubQ,
+      // producing candidates with their notes already written (skips the
+      // second writer LLM call).
       const isTier1Breaking =
         opts.newMarketBlitz === true ||
         Boolean(opts.rssTrigger) ||
@@ -1955,7 +1954,6 @@ export async function runResearchCycle(
                 mode: quotaMode,
                 task: "extract",
                 marketAddress: market.address,
-                allowGroqHedge: !isNonEnglish,
                 fullPrompt:
                   deps.router.effectiveSubqMode?.() === "primary" ||
                   deps.router.effectiveSubqMode?.() === "shadow"
@@ -2331,9 +2329,9 @@ export async function runResearchCycle(
           continue;
         }
 
-        // 6. Note writer — hedged fast-path candidates already carry the
-        //    note from the SAME extract call; everyone else takes the
-        //    dedicated writer (subq > groq > openrouter > deepseek).
+        // 6. Note writer — fast-path candidates already carry the note from
+        //    the SAME extract call; everyone else takes the dedicated writer
+        //    (subq > deepseek).
         const preNote =
           typeof candidate.note === "string" ? candidate.note.trim() : "";
         const noteRes = preNote

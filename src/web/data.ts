@@ -342,8 +342,6 @@ export function getDelphiPrivateDashboard(db: DelphiDb) {
   };
   const PROVIDER_ROLES: Record<string, string> = {
     gemini_lite: "Checking (1/note)",
-    groq: "Writing fallback",
-    openrouter: "Writing fallback",
     gemini_grounding: "Search fallback",
     serper: "Paid search (burst)",
     tavily: "Paid search (burst)",
@@ -476,8 +474,6 @@ export function getDelphiPrivateDashboard(db: DelphiDb) {
       providers: [
         { key: "gemini_lite", label: "Gemini Lite", role: PROVIDER_ROLES.gemini_lite, used: quota.gemini_lite.usedToday, cap: quota.gemini_lite.effectiveDailyCap, bgCap: quota.gemini_lite.backgroundCap, sniperReserve: quota.gemini_lite.sniperReserve },
         { key: "gemini_grounding", label: "G. Grounding", role: PROVIDER_ROLES.gemini_grounding, used: quota.gemini_grounding.usedToday, cap: quota.gemini_grounding.effectiveDailyCap, bgCap: quota.gemini_grounding.backgroundCap, sniperReserve: quota.gemini_grounding.sniperReserve },
-        { key: "groq", label: "Groq", role: PROVIDER_ROLES.groq, used: quota.groq.usedToday, cap: quota.groq.effectiveDailyCap, bgCap: quota.groq.backgroundCap, sniperReserve: quota.groq.sniperReserve },
-        { key: "openrouter", label: "OpenRouter", role: PROVIDER_ROLES.openrouter, used: quota.openrouter.usedToday, cap: quota.openrouter.effectiveDailyCap, bgCap: quota.openrouter.backgroundCap, sniperReserve: quota.openrouter.sniperReserve },
         { key: "serper", label: "Serper", role: PROVIDER_ROLES.serper, used: quota.serper.usedToday, cap: quota.serper.effectiveDailyCap, bgCap: quota.serper.backgroundCap, sniperReserve: quota.serper.sniperReserve },
         { key: "tavily", label: "Tavily", role: PROVIDER_ROLES.tavily, used: quota.tavily.usedToday, cap: quota.tavily.effectiveDailyCap, bgCap: quota.tavily.backgroundCap, sniperReserve: quota.tavily.sniperReserve },
       ],
@@ -485,7 +481,7 @@ export function getDelphiPrivateDashboard(db: DelphiDb) {
       searxng,
     },
     aiRoles: {
-      writing: "SubQ → Groq → OpenRouter → DeepSeek Flash",
+      writing: "SubQ → DeepSeek Flash (fallback)",
       checking: "Gemini 3.5 Flash-Lite → DeepSeek Flash",
     },
     qualify,

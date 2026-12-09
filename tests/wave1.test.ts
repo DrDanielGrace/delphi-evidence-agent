@@ -237,10 +237,11 @@ describe("C2 DeepSeek protection", () => {
       dsClient.generateJson({ prompt: "x", thinking: "disabled" }),
     ).rejects.toBeInstanceOf(DeepSeekBudgetError);
     expect(fetchFn).not.toHaveBeenCalled();
-    // Note writing still works — free chain picks it up.
-    const router = new ProviderRouter(cfg, db, { fetchFn, sleep: async () => {} });
+    // Note writing still works — free SubQ primary picks it up even at DeepSeek cap.
+    const subqCfg = { ...cfg, subqApiKey: "sk", subqMode: "primary" as const, subqModel: "subq-savant-latest" };
+    const router = new ProviderRouter(subqCfg, db, { fetchFn, sleep: async () => {} });
     const w = await router.writeJson<{ note: string }>("prompt", { label: "t" });
-    expect(w.provider).toBe("groq");
+    expect(w.provider).toBe("subq");
     expect(w.data.note).toBe("fallback note");
     db.close();
   });

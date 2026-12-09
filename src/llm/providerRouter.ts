@@ -21,8 +21,6 @@ const UA = "cg-research-miner/1.0";
 export type ProviderName =
   | "gemini_lite"
   | "gemini_grounding"
-  | "groq"
-  | "openrouter"
   | "deepseek"
   | "serper"
   | "tavily"
@@ -126,12 +124,6 @@ const SPECS: ProviderSpec[] = (
     // gemini-3.5-flash-lite: free 15 RPM / 500 RPD Pacific -> throttle 12 RPM, 490 RPD.
     { name: "gemini_lite", spacingMs: 5100 },
     { name: "gemini_grounding", spacingMs: 5100 },
-    // Groq: 1,000 RPD + 8,000 TPM verified -> 980 RPD cap; the 6,400 TPM is a
-    // PER-MINUTE window paced by x-ratelimit-remaining/reset-tokens headers
-    // (header-driven cooldown in openAiCompatCall), never a daily cap.
-    { name: "groq", spacingMs: 1100 },
-    // OpenRouter :free tier is 50 RPD -> 48 RPD cap.
-    { name: "openrouter", spacingMs: 2000 },
     // Serper: lifetime free credits (2,020 all-time ceiling, paced to Dec 11).
     { name: "serper", spacingMs: 0 },
     // Tavily: 750 all-time ceiling in api_usage, paced to Dec 11 — never bills.
@@ -148,38 +140,11 @@ export const DAILY_CAPS: Record<ProviderName, number> = Object.fromEntries(
   SPECS.map((s) => [s.name, s.dailyCap]),
 ) as Record<ProviderName, number>;
 
-const OPENROUTER_FREE_MODELS = [
-  "nvidia/nemotron-3.5-lightning:free",
-  "baidu/ernie-5.5-flash-preview:free",
-  "google/gemma-4-26b-a4b-it:free",
-  "google/gemma-4-31b-it:free",
-];
-
-const GROQ_FALLBACK_MODEL = "openai/gpt-oss-20b";
 const MAX_PROVIDER_ATTEMPTS = 2;
 
 /** Single-attempt checker timeout — a hung/failed Gemini falls through to
  *  DeepSeek in the SAME request instead of burning a retry sleep. */
 export const CHECKER_GEMINI_TIMEOUT_MS = 8_000;
-/** SubQ→Groq hedge delay on breaking Tier-1 writes. */
-export const HEDGE_DELAY_MS = 10_000;
-/** Groq hedge is skipped entirely once today's Groq usage reaches 900. */
-export const GROQ_HEDGE_MAX_USED_TODAY = 900;
-
-/** Parses Groq-style reset durations: "900ms", "7.5s", "1m30s", "2h". */
-function parseResetDuration(s: string): number | null {
-  let total = 0;
-  const re = /(\d+(?:\.\d+)?)\s*(h|ms|m|s)/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(s)) !== null) {
-    const n = Number(m[1]);
-    if (m[2] === "h") total += n * 3600e3;
-    else if (m[2] === "m") total += n * 60e3;
-    else if (m[2] === "s") total += n * 1e3;
-    else total += n;
-  }
-  return total > 0 ? total : null;
-}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
@@ -349,16 +314,6 @@ export class ProviderRouter {
       const at = Date.parse(ra);
       if (Number.isFinite(at)) return Math.max(0, at - Date.now());
     }
-    const resetTok = res.headers.get("x-ratelimit-reset-tokens");
-    if (resetTok) {
-      const ms = parseResetDuration(resetTok);
-      if (ms !== null) return ms;
-    }
-    const resetReq = res.headers.get("x-ratelimit-reset-requests");
-    if (resetReq) {
-      const ms = parseResetDuration(resetReq);
-      if (ms !== null) return ms;
-    }
     // Gemini 429 far below the daily cap is a transient rate blip — back
     // off 2 minutes, not until tomorrow's 08:00Z reset. Near/at the cap,
     // cool down 30 minutes.
@@ -497,83 +452,6 @@ export class ProviderRouter {
         meta,
       };
     }, 0, mode, timeoutMs, maxAttempts);
-  }
-
-  private async openAiCompatCall<T>(
-    name: "groq" | "openrouter",
-    url: string,
-    apiKey: string | undefined,
-    model: string,
-    prompt: string,
-    meta?: string,
-    extraHeaders: Record<string, string> = {},
-    mode: QuotaMode = "background",
-    signal?: AbortSignal,
-  ): Promise<T> {
-    if (!apiKey) throw new ProviderError(name, `${name.toUpperCase()}_API_KEY not configured`);
-    // COST GUARD: OpenRouter models MUST be :free — anything else bills.
-    if (name === "openrouter" && !model.endsWith(":free")) {
-      throw new ProviderError(name, `COST GUARD: OpenRouter model '${model}' is not :free — refused`);
-    }
-    const cappedPrompt = prompt.slice(0, 8000); // snippets only, ~2k tokens
-    return this.callProvider<T>(
-      name,
-      async () => {
-        const res = await this.fetchFn(url, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${apiKey}`,
-            ...extraHeaders,
-          },
-          body: JSON.stringify({
-            model,
-            messages: [{ role: "user", content: cappedPrompt }],
-            temperature: 0.2,
-            response_format: { type: "json_object" },
-          }),
-          signal: signal
-            ? AbortSignal.any([AbortSignal.timeout(90_000), signal])
-            : AbortSignal.timeout(90_000),
-        });
-        if (res.status === 429) {
-          const spec = this.spec(name);
-          throw new RateLimitSignal(this.retryAfterMs(res, spec));
-        }
-        if (!res.ok) {
-          throw new ProviderError(name, `HTTP ${res.status}: ${(await res.text()).slice(0, 160)}`, res.status);
-        }
-        // Groq dynamic token pacing: respect remaining-tokens headers.
-        const remaining = res.headers.get("x-ratelimit-remaining-tokens");
-        const resetIn = res.headers.get("x-ratelimit-reset-tokens");
-        if (name === "groq" && remaining !== null && Number(remaining) < 1500 && resetIn) {
-          const ms = parseResetDuration(resetIn);
-          if (ms !== null) this.setCooldown("groq", Date.now() + ms);
-        }
-        const json = (await res.json()) as {
-          choices?: { message?: { content?: string } }[];
-          usage?: { prompt_tokens?: number; completion_tokens?: number };
-        };
-        const text = json.choices?.[0]?.message?.content ?? "";
-        let data: T;
-        try {
-          data = JSON.parse(stripToJson(text)) as T;
-        } catch (err) {
-          throw new ProviderError(
-            name,
-            `JSON parse failed: ${err instanceof Error ? err.message : err}`,
-          );
-        }
-        return {
-          data,
-          tokensIn: json.usage?.prompt_tokens ?? 0,
-          tokensOut: json.usage?.completion_tokens ?? 0,
-          meta: `${meta ?? name}:${model}`,
-        };
-      },
-      estTokensFor(prompt),
-      mode,
-    );
   }
 
   // -------------------------------------------------------------------
@@ -715,42 +593,10 @@ export class ProviderRouter {
     throw lastErr instanceof Error ? lastErr : new Error("all providers failed");
   }
 
-  /** Groq with model fallback qwen3.8-27b -> gpt-oss-20b on rate limit. */
-  private async groqJson<T>(prompt: string, label?: string, mode: QuotaMode = "background", signal?: AbortSignal): Promise<T> {
-    try {
-      return await this.openAiCompatCall<T>(
-        "groq",
-        "https://api.groq.com/openai/v1/chat/completions",
-        this.cfg.groqApiKey,
-        this.cfg.groqModel,
-        prompt,
-        label,
-        {},
-        mode,
-        signal,
-      );
-    } catch (e) {
-      if (!signal?.aborted && (e instanceof ProviderCooldownError || e instanceof ProviderError)) {
-        return await this.openAiCompatCall<T>(
-          "groq",
-          "https://api.groq.com/openai/v1/chat/completions",
-          this.cfg.groqApiKey,
-          GROQ_FALLBACK_MODEL,
-          prompt,
-          label,
-          {},
-          mode,
-          signal,
-        );
-      }
-      throw e;
-    }
-  }
-
   /**
    * WRITING chain — used for query-plan / extract / note-writer /
    * rebuild-note. Exact order:
-   *   subq (primary mode only) > groq > openrouter > deepseek (deepseek-flash).
+   *   subq (primary mode only) > deepseek (deepseek-flash emergency fallback).
    * Gemini is NEVER a writer — 100% of its free quota is reserved for
    * checking. Shadow mode still fires a detached SubQ comparison.
    */
@@ -758,7 +604,6 @@ export class ProviderRouter {
     prompt: string,
     opts: { label?: string; mode?: QuotaMode } & SubQCallOpts = {},
   ): Promise<{ data: T; provider: ProviderName; model?: string }> {
-    const mode = opts.mode ?? "background";
     const subqMode = this.effectiveSubqMode();
     const steps: { provider: ProviderName; model?: string; fn: () => Promise<T> }[] = [];
     if (subqMode === "primary" && this.subq) {
@@ -775,261 +620,100 @@ export class ProviderRouter {
             .then((r) => r.data),
       });
     }
-    steps.push(
-      {
-        provider: "groq",
-        model: this.cfg.groqModel,
-        fn: () => this.groqJson<T>(prompt, opts.label, mode),
-      },
-      {
-        provider: "openrouter",
-        model: OPENROUTER_FREE_MODELS[0],
-        fn: () =>
-          this.openAiCompatCall<T>(
-            "openrouter",
-            "https://openrouter.ai/api/v1/chat/completions",
-            this.cfg.openrouterApiKey,
-            OPENROUTER_FREE_MODELS[0],
-            prompt,
-            opts.label,
-            {},
-            mode,
-          ),
-      },
-      {
-        // Paid last resort — reached ONLY when subq/groq/openrouter all fail.
-        provider: "deepseek",
-        model: this.cfg.deepseekModel,
-        fn: () =>
-          this.deepseek
-            .generateJson<T>({ prompt, thinking: "disabled", label: opts.label })
-            .then((r) => r.data),
-      },
-    );
+    steps.push({
+      // Paid last resort — reached ONLY when subq is off/paused/failed.
+      provider: "deepseek",
+      model: this.cfg.deepseekModel,
+      fn: () =>
+        this.deepseek
+          .generateJson<T>({ prompt, thinking: "disabled", label: opts.label })
+          .then((r) => r.data),
+    });
     const result = await this.through(steps);
     if (subqMode === "shadow") this.shadowCall(prompt, opts, result.data);
     return result;
   }
 
-  /** Groq calls used today (DB api_usage, or memQuota when DB-less). */
-  groqUsedToday(): number {
-    if (this.db) return DAILY_CAPS.groq - this.callsLeftToday("groq");
-    const start = providerDayStartMs(this.spec("groq").resetTz);
-    const st = this.memQuota.get("groq");
-    return st && st.dayStartMs === start ? st.usedToday : 0;
-  }
-
   /**
-   * HEDGED writing chain — SubQ fires immediately; Groq launches in
-   * parallel after `hedgeDelayMs` (or instantly when SubQ rejects early)
-   * while today's Groq usage stays under GROQ_HEDGE_MAX_USED_TODAY.
-   * First valid JSON wins; the loser's AbortController fires immediately.
-   * Both failing falls back to openrouter > deepseek (standard chain).
+   * FAST-PATH writing chain — SubQ fires directly in primary mode for
+   * 1-call extract+write. If SubQ fails or returns invalid data, falls back
+   * to the standard writer chain (DeepSeek emergency fallback).
    */
   async writeHedgedJson<T>(
     prompt: string,
     opts: {
       label?: string;
       mode?: QuotaMode;
-      hedgeDelayMs?: number;
-      allowGroqHedge?: boolean;
       validate?: (data: T) => boolean;
     } & SubQCallOpts = {},
   ): Promise<{
     data: T;
     provider: ProviderName;
     model?: string;
-    fastPath: "hedged_subq" | "hedged_groq" | "standard";
+    fastPath: "hedged_subq" | "standard";
   }> {
-    const mode = opts.mode ?? "background";
     if (this.effectiveSubqMode() !== "primary" || !this.subq) {
       const r = await this.writeJson<T>(prompt, opts);
       return { ...r, fastPath: "standard" };
     }
-    const subqAc = new AbortController();
-    const groqAc = new AbortController();
     const validate = opts.validate ?? (() => true);
-    const groqEligible = () =>
-      this.groqUsedToday() < GROQ_HEDGE_MAX_USED_TODAY;
-
-    type RacerResult = { data: T; provider: ProviderName; model?: string };
-    let settled = false;
-    let pending = 0;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let groqStarted = false;
-    const winner = new Promise<RacerResult>((resolve, reject) => {
-      const onSuccess = (r: RacerResult) => {
-        if (settled) return;
-        if (!validate(r.data)) return void onFail(r.provider);
-        settled = true;
-        if (timer) clearTimeout(timer);
-        if (r.provider === "subq") groqAc.abort();
-        else subqAc.abort();
-        resolve(r);
-      };
-      const onFail = (provider: ProviderName) => {
-        pending--;
-        // SubQ died before the hedge fired — launch Groq immediately
-        // instead of waiting out the remaining delay.
-        if (
-          provider === "subq" &&
-          !groqStarted &&
-          !settled &&
-          groqEligible()
-        ) {
-          if (timer) clearTimeout(timer);
-          startGroq();
-        }
-        if (pending <= 0 && !settled) {
-          settled = true;
-          if (timer) clearTimeout(timer);
-          reject(new ProviderError("subq", "hedged writers failed"));
-        }
-      };
-      const startGroq = () => {
-        if (groqStarted || settled || !groqEligible()) return;
-        groqStarted = true;
-        pending++;
-        this.groqJson<T>(prompt, opts.label, mode, groqAc.signal)
-          .then((data) =>
-            onSuccess({
-              data,
-              provider: "groq",
-              model: this.cfg.groqModel,
-            }),
-          )
-          .catch(() => onFail("groq"));
-      };
-      this.subq!.generateJson<T>({
+    try {
+      const r = await this.subq.generateJson<T>({
         prompt: opts.fullPrompt ?? prompt,
         task: opts.task ?? "extract",
         label: opts.label,
-        signal: subqAc.signal,
-      })
-        .then((r) =>
-          onSuccess({
-            data: r.data,
-            provider: "subq",
-            model: this.cfg.subqModel,
-          }),
-        )
-        .catch(() => onFail("subq"));
-      pending++;
-      if (opts.allowGroqHedge !== false) {
-        timer = setTimeout(startGroq, opts.hedgeDelayMs ?? HEDGE_DELAY_MS);
-        timer.unref?.();
+      });
+      if (validate(r.data)) {
+        return {
+          data: r.data,
+          provider: "subq",
+          model: this.cfg.subqModel,
+          fastPath: "hedged_subq",
+        };
       }
-    });
-    try {
-      const r = await winner;
-      return {
-        ...r,
-        fastPath: r.provider === "subq" ? "hedged_subq" : "hedged_groq",
-      };
     } catch {
-      // Both hedged writers failed — straight to the tail of the standard
-      // chain (subq + groq already spent their attempts above).
-      const steps: {
-        provider: ProviderName;
-        model?: string;
-        fn: () => Promise<T>;
-      }[] = [
-        {
-          provider: "openrouter",
-          model: OPENROUTER_FREE_MODELS[0],
-          fn: () =>
-            this.openAiCompatCall<T>(
-              "openrouter",
-              "https://openrouter.ai/api/v1/chat/completions",
-              this.cfg.openrouterApiKey,
-              OPENROUTER_FREE_MODELS[0],
-              prompt,
-              opts.label,
-              {},
-              mode,
-            ),
-        },
-        {
-          provider: "deepseek",
-          model: this.cfg.deepseekModel,
-          fn: () =>
-            this.deepseek
-              .generateJson<T>({
-                prompt,
-                thinking: "disabled",
-                label: opts.label,
-              })
-              .then((r) => r.data),
-        },
-      ];
-      const r = await this.through(steps);
-      return { ...r, fastPath: "standard" };
+      // Fall through to DeepSeek emergency last resort.
     }
+    const data = await this.deepseek
+      .generateJson<T>({ prompt, thinking: "disabled", label: opts.label })
+      .then((r) => r.data);
+    return {
+      data,
+      provider: "deepseek",
+      model: this.cfg.deepseekModel,
+      fastPath: "standard",
+    };
   }
 
   /**
    * FREE-ONLY writing chain — used for search-query planning, which must
    * never spend paid DeepSeek quota. Exact order:
-   *   subq (primary mode only) > groq > openrouter > THROW.
-   * When every free provider is unavailable this throws the last provider
-   * error so the caller falls back to the deterministic keyword plan.
+   *   subq (primary mode only) > THROW.
+   * When SubQ is unavailable this throws so the caller falls back to the
+   * deterministic keyword plan.
    */
   async writeFreeJson<T>(
     prompt: string,
     opts: { label?: string; mode?: QuotaMode } & SubQCallOpts = {},
   ): Promise<{ data: T; provider: ProviderName; model?: string }> {
-    const mode = opts.mode ?? "background";
     const subqMode = this.effectiveSubqMode();
-    const steps: { provider: ProviderName; model?: string; fn: () => Promise<T> }[] = [];
-    if (subqMode === "primary" && this.subq) {
-      steps.push({
-        provider: "subq",
-        model: this.cfg.subqModel,
-        fn: () =>
-          this.subq!
-            .generateJson<T>({
-              prompt: opts.fullPrompt ?? prompt,
-              task: opts.task ?? "query-plan",
-              label: opts.label,
-            })
-            .then((r) => r.data),
-      });
+    if (subqMode !== "primary" || !this.subq) {
+      throw new ProviderError("subq", "subq not available for free query planning");
     }
-    steps.push(
-      {
-        provider: "groq",
-        model: this.cfg.groqModel,
-        fn: () => this.groqJson<T>(prompt, opts.label, mode),
-      },
-      {
-        provider: "openrouter",
-        model: OPENROUTER_FREE_MODELS[0],
-        fn: () =>
-          this.openAiCompatCall<T>(
-            "openrouter",
-            "https://openrouter.ai/api/v1/chat/completions",
-            this.cfg.openrouterApiKey,
-            OPENROUTER_FREE_MODELS[0],
-            prompt,
-            opts.label,
-            {},
-            mode,
-          ),
-      },
-      // NO deepseek step — query planning is free-only by contract.
-    );
-    const result = await this.through(steps);
-    if (subqMode === "shadow") this.shadowCall(prompt, opts, result.data);
-    return result;
+    const r = await this.subq.generateJson<T>({
+      prompt: opts.fullPrompt ?? prompt,
+      task: opts.task ?? "query-plan",
+      label: opts.label,
+    });
+    return { data: r.data, provider: "subq", model: this.cfg.subqModel };
   }
 
   /**
    * CHECKING chain — every gate/approval routes through here as ONE
    * consolidated call per note (built in factChecks.ts).
    * Exact order: gemini_lite (gemini-3.5-flash-lite) > deepseek
-   * (deepseek-flash). NEVER groq / openrouter / subq. When both are
-   * unavailable this throws CheckerUnavailableError so callers can defer
-   * to the next Gemini daily reset (00:00 America/Los_Angeles).
+   * (deepseek-flash). NEVER subq. When both are unavailable this throws
+   * CheckerUnavailableError so callers can defer to the next Gemini reset.
    */
   async checkGateJson<T>(
     prompt: string,

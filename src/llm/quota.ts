@@ -37,8 +37,6 @@ export const QUOTA_SPECS: Record<QuotaProvider, QuotaSpec> = {
     resetTz: "America/Los_Angeles",
     reserveFraction: 0.5,
   },
-  groq: { maxDailyCap: 980, resetTz: "UTC", reserveFraction: 0 },
-  openrouter: { maxDailyCap: 48, resetTz: "UTC", reserveFraction: 0 },
   // Serper: 2,500 free credits ever (~65 sign-up + 1,885 activation),
   // 450/day API limit -> pace 477 already spent through Dec 11.
   serper: {

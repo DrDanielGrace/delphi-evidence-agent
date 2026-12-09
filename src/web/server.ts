@@ -4,8 +4,8 @@
  * Public routes leak ZERO secrets; /api/delphi/* requires Telegram auth.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getConfig, type Config } from "../config/env.js";
 import { getDb, type DelphiDb } from "../db/sqlite.js";
@@ -13,12 +13,23 @@ import {
   CONCORDIUM_CONTRACTS,
   ConcordiumMcpClient,
 } from "../concordium/mcpClient.js";
-import { getServedAgentCard } from "../concordium/agentCard.js";
+import {
+  getServedAgentCard,
+  AGENT_NAME,
+  OPERATOR_ORG,
+} from "../concordium/agentCard.js";
 import {
   getAuditTrail,
+  getLatestAuditEventByType,
+  getRecentOnChainAuditEvents,
   syncDelphiJudgedToAudit,
+  verifyAndRecordAuditAnchor,
 } from "../concordium/auditTrail.js";
-import { handleX402EvidenceRequest } from "../concordium/x402.js";
+import { evaluateCounterpartyPolicy } from "../concordium/policy.js";
+import {
+  handleX402EvidenceRequest,
+  verifyX402ReceiptProof,
+} from "../concordium/x402.js";
 import { DelphiEvidenceClient } from "../delphi/client.js";
 import { TelegramNotifier } from "../notify/telegram.js";
 import { handleApprovalCallback } from "../pipeline/approval.js";
@@ -50,6 +61,11 @@ const VIEWS = [
     return false;
   }
 })!;
+const ASSETS = [
+  join(DIR, "assets"),
+  join(DIR, "..", "..", "..", "src", "web", "assets"),
+].find((p) => existsSync(join(p, "cg-shell.css")))!;
+
 const REPO = [
   join(DIR, "..", ".."),
   join(DIR, "..", "..", ".."),
@@ -67,7 +83,7 @@ const SEC_HEADERS: Record<string, string> = {
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
   "Content-Security-Policy":
-    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:",
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:",
 };
 
 interface Ctx {
@@ -81,7 +97,10 @@ function send(res: ServerResponse, code: number, body: string | Buffer, type = "
   res.end(body);
 }
 const sendJson = (res: ServerResponse, code: number, obj: unknown, extra?: Record<string, string>) =>
-  send(res, code, JSON.stringify(obj), "application/json; charset=utf-8", extra);
+  send(res, code, JSON.stringify(obj), "application/json; charset=utf-8", {
+    "Cache-Control": "no-store",
+    ...extra,
+  });
 
 function authUser(req: IncomingMessage, ctx: Ctx): { userId: string } | null {
   return verifySession(
@@ -91,12 +110,12 @@ function authUser(req: IncomingMessage, ctx: Ctx): { userId: string } | null {
   );
 }
 
-function readBody(req: IncomingMessage): Promise<string> {
+function readBody(req: IncomingMessage, limit = 64_000): Promise<string> {
   return new Promise((resolve, reject) => {
     let b = "";
     req.on("data", (c) => {
       b += c;
-      if (b.length > 64_000) req.destroy();
+      if (b.length > limit) req.destroy();
     });
     req.on("end", () => resolve(b));
     req.on("error", reject);
@@ -110,6 +129,28 @@ async function route(req: IncomingMessage, res: ServerResponse, ctx: Ctx): Promi
   // ---- public ----
   if (req.method === "GET" && (path === "/" || path === "/index.html")) {
     return send(res, 200, readFileSync(join(VIEWS, "hub.html")));
+  }
+  if (req.method === "GET" && path === "/favicon.svg") {
+    const fp = join(ASSETS, "favicon.svg");
+    if (!existsSync(fp)) return send(res, 404, "Not found", "text/plain");
+    return send(res, 200, readFileSync(fp), "image/svg+xml", {
+      "Cache-Control": "public, max-age=86400, stale-while-revalidate=604800",
+    });
+  }
+  const assetMatch = path.match(/^\/assets\/([a-zA-Z0-9._-]+\.(css|js|png|svg))$/);
+  if (req.method === "GET" && assetMatch) {
+    const file = assetMatch[1];
+    if (basename(file) !== file) return send(res, 404, "Not found", "text/plain");
+    const fp = join(ASSETS, file);
+    if (!existsSync(fp)) return send(res, 404, "Not found", "text/plain");
+    const mime =
+      file.endsWith(".css") ? "text/css; charset=utf-8"
+      : file.endsWith(".js") ? "application/javascript; charset=utf-8"
+      : file.endsWith(".png") ? "image/png"
+      : "image/svg+xml";
+    return send(res, 200, readFileSync(fp), mime, {
+      "Cache-Control": "public, max-age=86400, stale-while-revalidate=604800",
+    });
   }
   if (
     req.method === "GET" &&
@@ -185,12 +226,8 @@ async function route(req: IncomingMessage, res: ServerResponse, ctx: Ctx): Promi
       { "Set-Cookie": clearSessionCookieHeader() },
     );
   }
-  if (req.method === "GET" && path === "/delphi/logout") {
-    return send(res, 302, "", "text/plain", {
-      Location: "/delphi",
-      "Set-Cookie": clearSessionCookieHeader(),
-    });
-  }
+  // NOTE: no GET logout - that was a CSRF vector (any <img> could log the
+  // operator out). Logout is POST /api/delphi/logout only.
   if (
     req.method === "GET" &&
     (path === "/delphi/admin" || path === "/delphi/private")
@@ -215,7 +252,47 @@ async function route(req: IncomingMessage, res: ServerResponse, ctx: Ctx): Promi
     });
   }
   if (req.method === "GET" && path === "/concordium") {
-    return send(res, 200, readFileSync(join(VIEWS, "concordium.html")));
+    // Loosened CSP scoped to this page only: allows the dynamic ES-module
+    // import of Concordium's Web SDK from esm.sh for wallet connect.
+    return send(res, 200, readFileSync(join(VIEWS, "concordium.html")), "text/html; charset=utf-8", {
+      "Content-Security-Policy":
+        "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://esm.sh chrome-extension:; connect-src 'self' https://esm.sh; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:",
+    });
+  }
+  if (req.method === "GET" && path === "/api/concordium/pin-payload") {
+    if (!ctx.cfg.concordiumAgentBadge || !ctx.cfg.concordiumOwnerAccount) {
+      return sendJson(res, 400, { error: "badge_not_configured" });
+    }
+    try {
+      const card = getServedAgentCard(ctx.cfg);
+      const payload = await ctx.mcpClient.buildSetAgentUriRest(
+        ctx.cfg.concordiumAgentBadge,
+        {
+          metadataHashHex: card.sha256,
+          sender: ctx.cfg.concordiumOwnerAccount,
+          network: ctx.cfg.concordiumNetwork,
+        },
+      );
+      const schemaBase64 = readFileSync(
+        join(REPO, "src", "concordium", "cis8004-schema.b64"),
+        "utf8",
+      ).trim();
+      return sendJson(res, 200, {
+        ok: true,
+        network: ctx.cfg.concordiumNetwork,
+        badge: ctx.cfg.concordiumAgentBadge,
+        ownerAccount: ctx.cfg.concordiumOwnerAccount,
+        cardSha256: card.sha256,
+        agentUri: ctx.cfg.concordiumAgentUri,
+        payload,
+        schemaBase64,
+      });
+    } catch (err) {
+      return sendJson(res, 502, {
+        error: "registry_unreachable",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
   if (req.method === "GET" && path === "/api/concordium/status") {
     const card = getServedAgentCard(ctx.cfg);
@@ -234,6 +311,109 @@ async function route(req: IncomingMessage, res: ServerResponse, ctx: Ctx): Promi
         liveCheckError = err instanceof Error ? err.message : String(err);
       }
     }
+    const latestX402 = getLatestAuditEventByType(
+      ctx.db,
+      "x402_payment_verified",
+    );
+    const latestAnchor = getLatestAuditEventByType(
+      ctx.db,
+      "audit_root_anchored",
+    );
+    const ccdExplorerTx = (hash: unknown) =>
+      `https://ccdexplorer.io/${ctx.cfg.concordiumNetwork}/transaction/${hash}`;
+    const onChainProofs =
+      ctx.cfg.concordiumAgentBadge === "JyP9V11Lg7nmAr7pd1FjR" &&
+      ctx.cfg.concordiumNetwork === "testnet"
+        ? {
+            registerTxHash:
+              "57414fc6cb24428a8f74704489b7be4f3ad0fc9f9a6b6a40969a4988fc3cbd78",
+            setAgentUriTxHash:
+              "d5def80fc7bda21d242e30d88e0d18f76fc0aa8f85558999e4fcbb190fc7f23a",
+          }
+        : null;
+    // Newest first: live audit events, then the two static identity proofs.
+    const onChainReceipts: {
+      id: number | null;
+      kind: "register" | "setAgentURI" | "x402_payment" | "audit_anchor";
+      label: string;
+      txHash: unknown;
+      explorerUrl: string;
+      createdAt: string | null;
+      amountMicroCcd: string | null;
+      payerAccount: string | null;
+      challengeId: string | null;
+      anchoredRootHash: string | null;
+    }[] = [];
+    for (const ev of getRecentOnChainAuditEvents(ctx.db, 25)) {
+      const tx = ev.payload.txHash;
+      onChainReceipts.push({
+        id: ev.id,
+        kind:
+          ev.eventType === "x402_payment_verified"
+            ? "x402_payment"
+            : "audit_anchor",
+        label:
+          ev.eventType === "x402_payment_verified"
+            ? "Live x402 Payment"
+            : "EU AI Act Audit Anchor",
+        txHash: tx ?? null,
+        explorerUrl:
+          (ev.payload.explorerUrl as string | undefined) ??
+          (tx ? ccdExplorerTx(tx) : ""),
+        createdAt: ev.createdAt ?? null,
+        amountMicroCcd: (ev.payload.amountMicroCcd as string | null) ?? null,
+        payerAccount:
+          (ev.payload.payerAccount as string | null) ??
+          (ev.payload.anchoredBy as string | null) ??
+          null,
+        challengeId: (ev.payload.challengeId as string | null) ?? null,
+        anchoredRootHash:
+          (ev.payload.anchoredRootHash as string | null) ?? null,
+      });
+    }
+    if (onChainProofs) {
+      onChainReceipts.push(
+        {
+          id: null,
+          kind: "setAgentURI",
+          label: "SetAgentURI Hash Pin",
+          txHash: onChainProofs.setAgentUriTxHash,
+          explorerUrl: ccdExplorerTx(onChainProofs.setAgentUriTxHash),
+          createdAt: new Date(1796604589033).toISOString(),
+          amountMicroCcd: null,
+          payerAccount: null,
+          challengeId: null,
+          anchoredRootHash: null,
+        },
+        {
+          id: null,
+          kind: "register",
+          label: "CIS-8004 Register",
+          txHash: onChainProofs.registerTxHash,
+          explorerUrl: ccdExplorerTx(onChainProofs.registerTxHash),
+          createdAt: new Date(1796601773033).toISOString(),
+          amountMicroCcd: null,
+          payerAccount: null,
+          challengeId: null,
+          anchoredRootHash: null,
+        },
+      );
+    }
+    const statusEtag =
+      `W/"status-${card.sha256.slice(0, 16)}-` +
+      `${String(badgeCheck?.badge_valid ?? "null")}-` +
+      `${String(latestX402?.payload?.txHash ?? "none").slice(0, 12)}-` +
+      `${String(latestAnchor?.payload?.txHash ?? "none").slice(0, 12)}-` +
+      `${onChainReceipts.length}"`;
+    if (req.headers["if-none-match"] === statusEtag) {
+      res.writeHead(304, {
+        ...SEC_HEADERS,
+        ETag: statusEtag,
+        "Cache-Control": "no-store",
+      });
+      res.end();
+      return;
+    }
     return sendJson(res, 200, {
       ok: true,
       network: ctx.cfg.concordiumNetwork,
@@ -244,13 +424,45 @@ async function route(req: IncomingMessage, res: ServerResponse, ctx: Ctx): Promi
       ownerAccount: ctx.cfg.concordiumOwnerAccount ?? null,
       badge: ctx.cfg.concordiumAgentBadge ?? null,
       tokenId: ctx.cfg.concordiumAgentTokenId ?? null,
-      explorerUrl: contracts.explorerBase,
+      explorerUrl: ctx.cfg.concordiumOwnerAccount
+        ? `${contracts.explorerBase}/account/${ctx.cfg.concordiumOwnerAccount}`
+        : contracts.explorerBase,
       verifyUrl: ctx.cfg.concordiumAgentBadge
         ? `${ctx.cfg.concordiumMcpUrl}/v1/check-badge/${ctx.cfg.concordiumAgentBadge}`
         : `${ctx.cfg.concordiumMcpUrl}/v1/check-badge`,
       badgeCheck,
       liveCheckError,
-    });
+      x402PriceMicroCcd: ctx.cfg.concordiumX402PriceMicroCcd,
+      policy: badgeCheck ? evaluateCounterpartyPolicy(badgeCheck) : null,
+      onChainProofs,
+      onChainReceipts,
+      onChainReceiptsCount: onChainReceipts.length,
+      latestX402Receipt: latestX402
+        ? {
+            txHash: latestX402.payload.txHash ?? null,
+            payerAccount: latestX402.payload.payerAccount ?? null,
+            payerBadge: latestX402.payload.payerBadge ?? null,
+            amountMicroCcd: latestX402.payload.amountMicroCcd ?? null,
+            createdAt: latestX402.createdAt,
+            explorerUrl:
+              latestX402.payload.explorerUrl ??
+              ccdExplorerTx(latestX402.payload.txHash),
+          }
+        : null,
+      latestAuditAnchor: latestAnchor
+        ? {
+            txHash: latestAnchor.payload.txHash ?? null,
+            anchoredRootHash: latestAnchor.payload.anchoredRootHash ?? null,
+            anchoredEntries: latestAnchor.payload.anchoredEntries ?? null,
+            anchoredBy: latestAnchor.payload.anchoredBy ?? null,
+            createdAt: latestAnchor.createdAt,
+            explorerUrl:
+              latestAnchor.payload.explorerUrl ??
+              ccdExplorerTx(latestAnchor.payload.txHash),
+          }
+        : null,
+    },
+    { ETag: statusEtag });
   }
   if (req.method === "GET" && path === "/api/concordium/verify-badge") {
     const id = url.searchParams.get("id") ?? "";
@@ -269,7 +481,10 @@ async function route(req: IncomingMessage, res: ServerResponse, ctx: Ctx): Promi
     }
     try {
       const result = await ctx.mcpClient.checkBadge(id, network);
-      return sendJson(res, 200, result);
+      return sendJson(res, 200, {
+        ...result,
+        policy: evaluateCounterpartyPolicy(result),
+      });
     } catch (err) {
       return sendJson(res, 502, {
         error: "registry_unreachable",
@@ -279,7 +494,88 @@ async function route(req: IncomingMessage, res: ServerResponse, ctx: Ctx): Promi
   }
   if (req.method === "GET" && path === "/api/concordium/audit") {
     syncDelphiJudgedToAudit(ctx.db, ctx.cfg.concordiumAgentBadge);
-    return sendJson(res, 200, getAuditTrail(ctx.db, 50));
+    const trail = getAuditTrail(ctx.db, 50);
+    const latestAnchor = getLatestAuditEventByType(
+      ctx.db,
+      "audit_root_anchored",
+    );
+    const auditEtag =
+      `W/"audit-${trail.totalEntries}-${trail.latestHash ?? "empty"}-` +
+      `${String(latestAnchor?.payload?.txHash ?? "none")}"`;
+    if (req.headers["if-none-match"] === auditEtag) {
+      res.writeHead(304, {
+        ...SEC_HEADERS,
+        ETag: auditEtag,
+        "Cache-Control": "no-store",
+      });
+      res.end();
+      return;
+    }
+    return sendJson(res, 200, { ...trail, latestAnchor }, { ETag: auditEtag });
+  }
+  if (req.method === "GET" && path === "/api/concordium/audit/export") {
+    syncDelphiJudgedToAudit(ctx.db, ctx.cfg.concordiumAgentBadge);
+    const trail = getAuditTrail(ctx.db, 200);
+    const latestAnchor = getLatestAuditEventByType(
+      ctx.db,
+      "audit_root_anchored",
+    );
+    const card = getServedAgentCard(ctx.cfg);
+    const contracts =
+      CONCORDIUM_CONTRACTS[ctx.cfg.concordiumNetwork] ??
+      CONCORDIUM_CONTRACTS.testnet;
+    return sendJson(
+      res,
+      200,
+      {
+        standard: "EU AI Act Article 12 · Hash-Chained Audit Proof Bundle",
+        exportedAt: new Date().toISOString(),
+        agent: {
+          name: AGENT_NAME,
+          operator: OPERATOR_ORG,
+          badge: ctx.cfg.concordiumAgentBadge ?? null,
+          tokenId: ctx.cfg.concordiumAgentTokenId ?? null,
+          network: ctx.cfg.concordiumNetwork,
+          agentCardUri: ctx.cfg.concordiumAgentUri,
+          agentCardSha256: card.sha256,
+          ownerAccount: ctx.cfg.concordiumOwnerAccount ?? null,
+          contracts,
+        },
+        chain: {
+          valid: trail.chainValid,
+          brokenAtId: trail.brokenAtId,
+          totalEntries: trail.totalEntries,
+          latestHash: trail.latestHash,
+          latestAnchor,
+        },
+        verificationFormula:
+          "SHA-256(prevHash + '|' + createdAt + '|' + eventType + '|' + JSON.stringify(payload)) from GENESIS in ascending id order",
+        entries: trail.entries,
+      },
+      {
+        "Content-Disposition":
+          'attachment; filename="cg-eu-ai-act-audit-proof.json"',
+        "Cache-Control": "no-store",
+      },
+    );
+  }
+  if (req.method === "POST" && path === "/api/concordium/audit/anchor") {
+    let body: Record<string, unknown>;
+    try {
+      body = JSON.parse((await readBody(req, 16_000)) || "{}") as Record<
+        string,
+        unknown
+      >;
+    } catch {
+      return sendJson(res, 400, { error: "invalid_json" });
+    }
+    const result = await verifyAndRecordAuditAnchor({
+      db: ctx.db,
+      cfg: ctx.cfg,
+      mcpClient: ctx.mcpClient,
+      body,
+    });
+    return sendJson(res, result.status, result.body);
   }
   if (req.method === "GET" && path === "/api/concordium/x402/evidence") {
     const xPayment = req.headers["x-payment"];
@@ -291,6 +587,16 @@ async function route(req: IncomingMessage, res: ServerResponse, ctx: Ctx): Promi
       resourceUrl: "https://hackathon.creativegrace.tech/api/concordium/x402/evidence",
     });
     return sendJson(res, result.status, result.body, result.headers);
+  }
+  if (req.method === "GET" && path === "/api/concordium/x402/verify-receipt") {
+    const url = new URL(req.url ?? "", "http://localhost");
+    const result = await verifyX402ReceiptProof({
+      txHash: url.searchParams.get("txHash") ?? "",
+      cfg: ctx.cfg,
+      db: ctx.db,
+      mcpClient: ctx.mcpClient,
+    });
+    return sendJson(res, result.status, result.body);
   }
 
   // ---- authenticated API ----

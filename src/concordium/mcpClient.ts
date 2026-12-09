@@ -9,17 +9,17 @@ export const CONCORDIUM_CONTRACTS = {
   testnet: {
     cis8004: { index: 12802, subindex: 0 },
     cis8: { index: 12801, subindex: 0 },
-    explorerBase: "https://testnet.ccdscan.io",
+    explorerBase: "https://ccdexplorer.io/testnet",
   },
   mainnet: {
     cis8004: { index: 10082, subindex: 0 },
     cis8: { index: 10081, subindex: 0 },
-    explorerBase: "https://ccdscan.io",
+    explorerBase: "https://ccdexplorer.io/mainnet",
   },
   devnet: {
     cis8004: { index: 12802, subindex: 0 },
     cis8: { index: 12801, subindex: 0 },
-    explorerBase: "https://testnet.ccdscan.io",
+    explorerBase: "https://ccdexplorer.io/testnet",
   },
 } as const;
 
@@ -187,6 +187,25 @@ export class ConcordiumMcpClient {
   ): Promise<Record<string, unknown>> {
     return this.getJson(
       `${this.mcpUrl}/v1/verify-agent-card/${encodeURIComponent(badge)}${network ? `?network=${encodeURIComponent(network)}` : ""}`,
+    );
+  }
+
+  /** REST variant of build_set_agent_uri — returns the sign-ready tx payload. */
+  buildSetAgentUriRest(
+    badge: string,
+    opts: {
+      metadataHashHex: string;
+      agentUri?: string;
+      sender?: string;
+      network?: string;
+    },
+  ): Promise<Record<string, unknown>> {
+    const qs = new URLSearchParams({ metadata_hash_hex: opts.metadataHashHex });
+    if (opts.agentUri) qs.set("agent_uri", opts.agentUri);
+    if (opts.sender) qs.set("sender", opts.sender);
+    if (opts.network) qs.set("network", opts.network);
+    return this.getJson(
+      `${this.mcpUrl}/v1/build-set-agent-uri/${encodeURIComponent(badge)}?${qs.toString()}`,
     );
   }
 

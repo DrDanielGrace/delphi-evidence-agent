@@ -184,7 +184,7 @@ export interface DailyReportInput {
   deepseekSpendUsd: number;
   deepseekCapUsd: number;
   calibration?: { avgScore: number; paidRate: number };
-  /** Per-provider call counts line (gemini/groq/openrouter/serper/tavily/decisions). */
+  /** Per-provider call counts line (gemini/serper/tavily/decisions). */
   providerUsage?: string;
 }
 

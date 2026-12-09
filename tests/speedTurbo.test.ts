@@ -170,16 +170,13 @@ describe("buildStructuredFastNote", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 2. writeHedgedJson — 4s SubQ->Groq hedge
+// 2. writeHedgedJson — SubQ direct fast-path -> DeepSeek fallback
 // ---------------------------------------------------------------------------
 describe("writeHedgedJson", () => {
   const hedgeCfg = {
     ...cfg,
     geminiApiKey: "gk",
     geminiModel: "g",
-    groqApiKey: "k",
-    groqModel: "g",
-    openrouterApiKey: "k",
     deepseekApiKey: "dk",
     deepseekModel: "d",
     subqApiKey: "sk",
@@ -187,7 +184,7 @@ describe("writeHedgedJson", () => {
     subqModel: "s",
   } as Config;
 
-  const groqOk = {
+  const deepseekOk = {
     ok: true,
     status: 200,
     headers: { get: () => null },
@@ -211,18 +208,15 @@ describe("writeHedgedJson", () => {
   } as unknown as Response;
 
   const mkRouter = (
-    subqImpl: (a: { signal?: AbortSignal }) => Promise<{ data: { v: number } }>,
-    specOverrides?: Partial<
-      Record<string, Partial<{ dailyCap: number }>>
-    >,
+    subqImpl: () => Promise<{ data: { v: number } }>,
   ) => {
     const db = new DelphiDb(":memory:");
-    const groqUrls: string[] = [];
+    const dsUrls: string[] = [];
     const fetchFn = (async (input: unknown) => {
       const url = String(input);
-      if (url.includes("api.groq.com")) {
-        groqUrls.push(url);
-        return groqOk;
+      if (url.includes("api.deepseek.com")) {
+        dsUrls.push(url);
+        return deepseekOk;
       }
       throw new Error("unexpected url " + url);
     }) as typeof fetch;
@@ -235,97 +229,53 @@ describe("writeHedgedJson", () => {
       subq: subq as never,
       deepseek: new DeepSeekClient(hedgeCfg, db, { fetchFn }),
       sleep: async () => {},
-      specOverrides,
     });
-    return { router, subq, groqUrls, db };
+    return { router, subq, dsUrls, db };
   };
 
-  it("fast SubQ wins before the hedge delay — Groq never fires", async () => {
-    const { router, subq, groqUrls, db } = mkRouter(async () => ({
+  it("SubQ primary succeeds directly with fastPath hedged_subq", async () => {
+    const { router, subq, dsUrls, db } = mkRouter(async () => ({
       data: { v: 1 },
     }));
     const r = await router.writeHedgedJson<{ v: number }>("p", {
       label: "t",
-      hedgeDelayMs: 50,
     });
     expect(r.fastPath).toBe("hedged_subq");
     expect(r.provider).toBe("subq");
     expect(r.data.v).toBe(1);
-    await new Promise((r2) => setTimeout(r2, 80));
-    expect(groqUrls).toHaveLength(0);
+    expect(dsUrls).toHaveLength(0);
     expect(subq.generateJson).toHaveBeenCalledTimes(1);
     db.close();
   });
 
-  it("slow SubQ triggers Groq after hedgeDelayMs; Groq win aborts SubQ", async () => {
-    let subqSignal: AbortSignal | undefined;
-    const { router, groqUrls, db } = mkRouter(
-      (a) =>
-        new Promise<{ data: { v: number } }>((_, rej) => {
-          subqSignal = a.signal;
-          a.signal?.addEventListener("abort", () =>
-            rej(new Error("aborted")),
-          );
-        }),
-    );
-    const r = await router.writeHedgedJson<{ v: number }>("p", {
-      label: "t",
-      hedgeDelayMs: 10,
-    });
-    expect(r.fastPath).toBe("hedged_groq");
-    expect(r.provider).toBe("groq");
-    expect(groqUrls).toHaveLength(1);
-    expect(subqSignal?.aborted).toBe(true);
-    db.close();
-  });
-
-  it("SubQ failing early launches Groq immediately (no waiting the delay)", async () => {
-    const { router, groqUrls, db } = mkRouter(async () => {
+  it("SubQ failing falls back immediately to DeepSeek (standard)", async () => {
+    const { router, dsUrls, db } = mkRouter(async () => {
       throw new Error("subq down");
     });
-    const t0 = Date.now();
     const r = await router.writeHedgedJson<{ v: number }>("p", {
       label: "t",
-      hedgeDelayMs: 60_000, // would hang if the early-fail path didn't fire
     });
-    expect(Date.now() - t0).toBeLessThan(5_000);
-    expect(r.fastPath).toBe("hedged_groq");
-    expect(groqUrls).toHaveLength(1);
+    expect(r.fastPath).toBe("standard");
+    expect(r.provider).toBe("deepseek");
+    expect(dsUrls).toHaveLength(1);
     db.close();
   });
 
-  it("Groq hedge is NOT launched when groqUsedToday >= 900 (falls to openrouter/deepseek)", async () => {
-    const { router, groqUrls, db } = mkRouter(async () => {
-      throw new Error("subq down");
-    }, { groq: { dailyCap: 80 } }); // usedToday = 980-80 = 900 -> ineligible
-    const fetchFail = (async () => {
-      throw new Error("net down");
-    }) as typeof fetch;
-    // openrouter/deepseek share the router fetchFn which throws — expect
-    // the standard-chain fallback to fail rather than call groq.
-    (router as unknown as { fetchFn: typeof fetch }).fetchFn = fetchFail;
-    await expect(
-      router.writeHedgedJson<{ v: number }>("p", { label: "t" }),
-    ).rejects.toThrow();
-    expect(groqUrls).toHaveLength(0);
-    db.close();
-  });
-
-  it("subqMode != primary delegates to writeJson with fastPath standard", async () => {
+  it("subqMode != primary delegates to writeJson (DeepSeek fallback) with fastPath standard", async () => {
     const db = new DelphiDb(":memory:");
     const fetchFn = (async (input: unknown) => {
       const url = String(input);
-      if (url.includes("api.groq.com")) return groqOk;
+      if (url.includes("api.deepseek.com")) return deepseekOk;
       throw new Error("unexpected " + url);
     }) as typeof fetch;
     const router = new ProviderRouter(
       { ...hedgeCfg, subqMode: "off" },
       db,
-      { fetchFn, sleep: async () => {} },
+      { fetchFn, deepseek: new DeepSeekClient({ ...hedgeCfg, subqMode: "off" }, db, { fetchFn }), sleep: async () => {} },
     );
     const r = await router.writeHedgedJson<{ v: number }>("p", { label: "t" });
     expect(r.fastPath).toBe("standard");
-    expect(r.provider).toBe("groq");
+    expect(r.provider).toBe("deepseek");
     db.close();
   });
 });
