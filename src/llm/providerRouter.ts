@@ -351,8 +351,14 @@ export class ProviderRouter {
       const ms = parseResetDuration(resetReq);
       if (ms !== null) return ms;
     }
-    // Gemini daily quota exhaustion cools down longer than a rate blip.
-    if (spec.name.startsWith("gemini")) return 30 * 60 * 1000;
+    // Gemini 429 far below the daily cap is a transient rate blip — back
+    // off 2 minutes, not until tomorrow's 08:00Z reset. Near/at the cap,
+    // cool down 30 minutes.
+    if (spec.name.startsWith("gemini")) {
+      return this.callsLeftToday(spec.name) > Math.floor(spec.dailyCap * 0.1)
+        ? 2 * 60 * 1000
+        : 30 * 60 * 1000;
+    }
     return 60_000;
   }
 

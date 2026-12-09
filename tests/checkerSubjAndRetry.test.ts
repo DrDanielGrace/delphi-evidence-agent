@@ -16,6 +16,11 @@ import {
   type ConsolidatedCheckResult,
   type FactCheckCandidate,
 } from "../src/pipeline/factChecks.js";
+import {
+  awaitingCheckerRetryMs,
+  CHECKER_TRANSIENT_BACKOFF_MS,
+} from "../src/pipeline/researcher.js";
+import { nextGeminiResetMs } from "../src/llm/providerRouter.js";
 import { makeMarket } from "./helpers.js";
 
 const m = () =>
@@ -227,5 +232,82 @@ describe("malformed_or_empty_json retry", () => {
       );
     }
     db.close();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// coerceUnitScore / normalizeCheckerResult — boolean crit + 0–100 conf
+// ---------------------------------------------------------------------------
+describe("checker score coercion — boolean crit / 0-100 conf", () => {
+  it("boolean matches_resolution_criteria:true + conf 0.99 + omitted subj PASSES", async () => {
+    const db = new DelphiDb(":memory:");
+    const { d } = deps(db, () => ({
+      data: {
+        ...verdict({ confidence: 0.99 }),
+        exact_entity_match: undefined,
+        matches_exact_subject: undefined,
+        matches_resolution_criteria: true,
+      } as never,
+      provider: "gemini_lite",
+    }));
+    const res = await runFactChecks(d, m(), cand());
+    expect(res.pass).toBe(true);
+    db.close();
+  });
+
+  it("0-100 confidence:99 coerces to 0.99 and PASSES", async () => {
+    const db = new DelphiDb(":memory:");
+    const { d } = deps(db, () => ({
+      data: {
+        ...verdict({ confidence: 99 as never }),
+      } as never,
+      provider: "gemini_lite",
+    }));
+    const res = await runFactChecks(d, m(), cand());
+    expect(res.pass).toBe(true);
+    db.close();
+  });
+
+  it("boolean matches_resolution_criteria:false coerces to 0.0 and REJECTS", async () => {
+    const db = new DelphiDb(":memory:");
+    const { d } = deps(db, () => ({
+      data: {
+        ...verdict({ matches_resolution_criteria: false as never }),
+      } as never,
+      provider: "gemini_lite",
+    }));
+    const res = await runFactChecks(d, m(), cand());
+    expect(res.pass).toBe(false);
+    expect(res.failed).toContain("hitsResolutionCriteria");
+    db.close();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// awaitingCheckerRetryMs — 2-min transient backoff vs Gemini reset parking
+// ---------------------------------------------------------------------------
+describe("awaitingCheckerRetryMs", () => {
+  const stubDb = (used: number) =>
+    ({ serviceCountSince: () => used }) as never;
+
+  it("returns nowMs + 2min when gemini_lite is far below the 490 daily cap", () => {
+    const nowMs = Date.now();
+    expect(awaitingCheckerRetryMs(stubDb(30), nowMs)).toBe(
+      nowMs + CHECKER_TRANSIENT_BACKOFF_MS,
+    );
+    expect(CHECKER_TRANSIENT_BACKOFF_MS).toBe(2 * 60_000);
+  });
+
+  it("returns nextGeminiResetMs(nowMs) when usage is near/at the cap", () => {
+    const nowMs = Date.now();
+    expect(awaitingCheckerRetryMs(stubDb(490), nowMs)).toBe(
+      nextGeminiResetMs(nowMs),
+    );
+    expect(awaitingCheckerRetryMs(stubDb(441), nowMs)).toBe(
+      nextGeminiResetMs(nowMs),
+    );
+    expect(awaitingCheckerRetryMs(stubDb(440), nowMs)).toBe(
+      nowMs + CHECKER_TRANSIENT_BACKOFF_MS,
+    );
   });
 });

@@ -18,7 +18,11 @@ import {
 import type { DelphiEvidenceClient } from "../delphi/client.js";
 import type { DeepSeekClient } from "../llm/deepseek.js";
 import type { ProviderRouter, QuotaMode } from "../llm/providerRouter.js";
-import { nextGeminiResetMs } from "../llm/providerRouter.js";
+import {
+  nextGeminiResetMs,
+  providerDayStartMs,
+} from "../llm/providerRouter.js";
+import { QUOTA_SPECS } from "../llm/quota.js";
 import { parseMarketRules } from "./rulesParser.js";
 import {
   checkNeutralWording,
@@ -2259,16 +2263,22 @@ export async function runResearchCycle(
         );
 
         if (factRes.checkerUnavailable) {
-          // Both checkers (Gemini + DeepSeek) down — NEVER submit. Defer to
-          // the next Gemini daily reset (00:00 Pacific) when the cutoff
-          // still allows it with a 15-min margin; otherwise skip.
-          const resetMs = nextGeminiResetMs();
+          // Both checkers (Gemini + DeepSeek) down — NEVER submit. Back off
+          // 2 minutes on a transient blip (far below the daily cap), or to
+          // the next Gemini reset near/at cap — either way, only when the
+          // cutoff still allows it with a margin; otherwise skip.
+          const nowMs = Date.now();
+          const retryAtMs = awaitingCheckerRetryMs(deps.db, nowMs);
           const cutoffMs = Date.parse(market.evidenceCutoffAt);
-          if (resetMs + 15 * 60_000 < cutoffMs) {
+          const marginMs =
+            retryAtMs - nowMs <= CHECKER_TRANSIENT_BACKOFF_MS
+              ? 2 * 60_000
+              : 15 * 60_000;
+          if (retryAtMs + marginMs < cutoffMs) {
             deps.db.updateCandidateStatus(
               candidateId,
               "awaiting_checker",
-              `awaiting_checker:${new Date(resetMs).toISOString()}`,
+              `awaiting_checker:${new Date(retryAtMs).toISOString()}`,
             );
             deps.db.setCandidateRationale(
               candidateId,
@@ -2280,7 +2290,7 @@ export async function runResearchCycle(
               }),
             );
             note(
-              `[${market.address}] awaiting checker until ${new Date(resetMs).toISOString()}`,
+              `[${market.address}] awaiting checker until ${new Date(retryAtMs).toISOString()}`,
             );
           } else {
             deps.db.updateCandidateStatus(
@@ -2393,6 +2403,30 @@ export async function runResearchCycle(
  * runFactChecks on `awaiting_checker` candidates. Passers promote to
  * queued_ready and dispatch immediately; failures reject normally.
  */
+/** Transient checker outage backoff — retry in 2 minutes, not tomorrow. */
+export const CHECKER_TRANSIENT_BACKOFF_MS = 2 * 60_000;
+
+/**
+ * When the consolidated checker is unavailable, how long to park an
+ * `awaiting_checker` candidate: a short 2-minute retry while gemini_lite
+ * is far below its daily cap (a 429 there is a rate blip), or the next
+ * Gemini daily reset once usage is genuinely near/at the cap.
+ */
+export function awaitingCheckerRetryMs(
+  db: Pick<DelphiDb, "serviceCountSince">,
+  nowMs = Date.now(),
+): number {
+  const dayStartIso = new Date(
+    providerDayStartMs("America/Los_Angeles", new Date(nowMs)),
+  ).toISOString();
+  const usedToday = db.serviceCountSince("gemini_lite", dayStartIso);
+  const dailyCap = QUOTA_SPECS.gemini_lite.maxDailyCap;
+  if (usedToday < Math.floor(dailyCap * 0.9)) {
+    return nowMs + CHECKER_TRANSIENT_BACKOFF_MS;
+  }
+  return nextGeminiResetMs(nowMs);
+}
+
 export async function drainAwaitingChecker(deps: ResearchDeps): Promise<number> {
   if (!deps.router) return 0;
   const nowMs = Date.now();
@@ -2445,7 +2479,15 @@ export async function drainAwaitingChecker(deps: ResearchDeps): Promise<number> 
         sourceExcerpt: meta.sourceExcerpt ?? null,
       },
     );
-    if (fc.checkerUnavailable) continue; // still down — retry next cycle
+    if (fc.checkerUnavailable) {
+      // Still down — park for another short backoff instead of tight-looping.
+      deps.db.updateCandidateStatus(
+        c.id,
+        "awaiting_checker",
+        `awaiting_checker:${new Date(awaitingCheckerRetryMs(deps.db, nowMs)).toISOString()}`,
+      );
+      continue;
+    }
     if (!fc.pass) {
       deps.db.updateCandidateStatus(
         c.id,
@@ -2941,13 +2983,18 @@ export async function handleReleaseRaceTrigger(
     candidateIdempotencyKey(candidateId, market.address, note),
   );
   if (factRes.checkerUnavailable) {
-    const resetMs = nextGeminiResetMs();
+    const nowMs = Date.now();
+    const retryAtMs = awaitingCheckerRetryMs(deps.db, nowMs);
     const cutoffMs = Date.parse(market.evidenceCutoffAt);
-    if (resetMs + 15 * 60_000 < cutoffMs) {
+    const marginMs =
+      retryAtMs - nowMs <= CHECKER_TRANSIENT_BACKOFF_MS
+        ? 2 * 60_000
+        : 15 * 60_000;
+    if (retryAtMs + marginMs < cutoffMs) {
       deps.db.updateCandidateStatus(
         candidateId,
         "awaiting_checker",
-        `awaiting_checker:${new Date(resetMs).toISOString()}`,
+        `awaiting_checker:${new Date(retryAtMs).toISOString()}`,
       );
     } else {
       deps.db.updateCandidateStatus(

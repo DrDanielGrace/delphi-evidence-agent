@@ -1538,6 +1538,39 @@ function fcKeyU0(
  */
 /** A checker response carrying ZERO usable verdict fields — either an
  *  empty object or garbage that survived JSON.parse. */
+/**
+ * Coerce a checker score to the 0–1 unit range: booleans -> 1.0 / 0.0,
+ * 0–100 integer percentages -> /100, anything else -> undefined.
+ */
+export function coerceUnitScore(raw: unknown): number | undefined {
+  if (raw === true) return 1.0;
+  if (raw === false) return 0.0;
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    if (raw >= 0 && raw <= 1) return raw;
+    if (raw > 1 && raw <= 100) return raw / 100;
+  }
+  return undefined;
+}
+
+/**
+ * Normalize a raw checker payload: coerce boolean / 0–100 `crit` & `conf`
+ * fields into unit scores. `source_supports_fact` is NEVER coerced — it
+ * stays strictly `=== true` (fail-closed on false or missing).
+ */
+export function normalizeCheckerResult(
+  v: ConsolidatedCheckResult | null | undefined,
+): ConsolidatedCheckResult | null {
+  if (!v || typeof v !== "object") return null;
+  const raw = v as Record<string, unknown>;
+  return {
+    ...v,
+    matches_resolution_criteria: coerceUnitScore(
+      raw.matches_resolution_criteria,
+    ),
+    confidence: coerceUnitScore(raw.confidence),
+  };
+}
+
 function isMalformedCheckerResult(
   v: ConsolidatedCheckResult | null | undefined,
 ): boolean {
@@ -1579,7 +1612,7 @@ async function getCheckerOutcome(
       "consolidated_check",
       deps.onlyCheckerProvider,
     );
-    outcome.result = res.data ?? null;
+    outcome.result = normalizeCheckerResult(res.data);
     outcome.provider = res.provider ?? null;
     const firstProvider = outcome.provider;
     if (isMalformedCheckerResult(outcome.result)) {
@@ -1592,7 +1625,7 @@ async function getCheckerOutcome(
           deps.onlyCheckerProvider ??
             (firstProvider === "gemini_lite" ? "gemini_lite" : undefined),
         );
-        outcome.result = r2.data ?? null;
+        outcome.result = normalizeCheckerResult(r2.data);
         outcome.provider = r2.provider ?? null;
       } catch (e) {
         if (!(e instanceof CheckerUnavailableError)) throw e;
@@ -1607,7 +1640,7 @@ async function getCheckerOutcome(
             "consolidated_check_fallback",
             "deepseek",
           );
-          outcome.result = r3.data ?? null;
+          outcome.result = normalizeCheckerResult(r3.data);
           outcome.provider = r3.provider ?? null;
         } catch (e) {
           if (!(e instanceof CheckerUnavailableError)) throw e;
