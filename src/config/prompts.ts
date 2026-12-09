@@ -233,7 +233,7 @@ export function buildFastExtractAndWritePrompt(
 ` +
     `- Then: exact verbatim official line in quotes + UTC timestamp, publisher + direct source URL, and how the fact ties to the named resolution-criteria clause.
 ` +
-    `- DIRECTIONAL SIGNAL REQUIRED: the note MUST report a concrete dated development affecting the outcome — never schedule-only, qualification-only, or inconclusive.
+    `- DIRECTIONAL SIGNAL REQUIRED: the note MUST report a direct, high-impact dated development that genuinely shifts the outcome (>0.02 nats) — never schedule-only, qualification-only, weak annual-vs-weekly proxies, or self-undercutting filler like "was neutral" or "small driver".
 ` +
     `- NEVER address the judge, ask for a verdict, include opinions/odds, or leak internal prompt/pipeline words like "candidate", "dateUtc", "isLocalLanguage", "mathSummary", "CSV preview", "directional driver", "shifts the YES probability", "shifts the NO probability", or "THRESHOLD-GAP MATH".
 

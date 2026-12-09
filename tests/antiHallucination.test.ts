@@ -42,6 +42,12 @@ describe("anti-hallucination number lock & prompt-leak guard (Strike #51)", () =
     expect(failsNoteIntegrityCheck(leaked)).toBe("internal_prompt_leak");
   });
 
+  it("blocks self-undercutting weak notes like #52 ('was neutral for' / 'small YES-side demand driver')", () => {
+    const weakNote =
+      'The DOE outlook "was neutral for nat-gas prices." This dated sub-component revision is a small YES-side demand driver.';
+    expect(failsNoteIntegrityCheck(weakNote)).toBe("self_undercutting_weak_note");
+  });
+
   it("raises default SubQ→Groq hedge delay to 10s", () => {
     expect(HEDGE_DELAY_MS).toBe(10_000);
   });

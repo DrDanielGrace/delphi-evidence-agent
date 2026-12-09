@@ -1754,7 +1754,7 @@ function buildConsolidatedCheckPrompt(
     `2) exact_entity_match (boolean — MUST BE true): Is this about the right entity/country/bill/match/project named in the market (NOT a completely unrelated bill, scrutin, or version)?`,
     `3) matches_resolution_criteria (0.0-1.0 — pass >= ${untouched ? 0.45 : 0.55}): how directly does this dated fact bear on the exact resolution criteria? A dated development/measurement/procedural step that shifts the outcome probability qualifies even pre-resolution.`,
     `4) adds_new_fact / likely_duplicate: likely_duplicate is true ONLY if the exact same fact/date is already in KNOWN NOTES. A new procedural step, new date, or new figure is false.`,
-    `5) adds_material_value: does the note supply a NEW, specific, cited fact that materially changes or confirms the outcome beyond the listed sources?`,
+    `5) adds_material_value: will THIS specific note genuinely move a sharp forecaster's probability by AT LEAST 2-3 percentage points (>0.02 nats) beyond what is already known? Return false if it is a weak indirect proxy (e.g. an annual average for a single-week target), neutral, or background noise.`,
     `6) confidence (0.0-1.0 — pass >= ${untouched ? 0.55 : 0.65}): your confidence that this is real, verified, probability-relevant evidence worth submitting.`,
     `Reply JSON {"source_supports_fact":<bool>,"exact_entity_match":<bool>,"matches_resolution_criteria":<0.0-1.0>,"adds_new_fact":<bool>,"likely_duplicate":<bool>,"adds_material_value":<bool>,"confidence":<0.0-1.0>,"reason":"<short>"} only.`,
   ]
