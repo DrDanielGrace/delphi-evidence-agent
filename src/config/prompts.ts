@@ -163,13 +163,13 @@ export function buildNoteWriterPrompt(
     (opts.potDropping ? `\n${POT_DROPPING_NOTE}\n` : "") +
     (opts.secondShot ? `\n${SECOND_SHOT_NOTE}\n` : "") +
     `\nThe note must follow this exact structure (max 1,500 chars — one note = one dated development, plain factual prose):\n` +
-    `THRESHOLD-GAP MATH (MANDATORY): For EVERY numerical, vote, count, pace, or percentage market, the FIRST 2 SENTENCES of the note MUST lead with explicit threshold-gap math — cite the exact verified reading/tally, the exact market threshold from the question/criteria, AND the computed gap/margin/pace (e.g. live Wikipedia article count + 24h net rate vs gap to target; verified whip/seat count vs majority threshold; upstream crop/CPI estimate vs target threshold). NEVER open with a bare single number and NO gap math.\n` +
-    `1. Dated fact: pack 2-3 concrete dated facts, exact numbers, or verbatim quotes from the source (e.g. the exact committee vote count and date, the exact MW reading vs the market threshold, the exact match score and points needed to clinch, the exact % vs target).\n` +
+    `THRESHOLD-GAP MATH (ONLY WHEN SOURCE HAS VERIFIED NUMBERS): If the source contains a real verified number/tally, lead the FIRST 2 SENTENCES with explicit threshold-gap math (exact verified number vs market threshold and computed gap; never a bare single number). NEVER invent numbers, vote counts, or assumed probabilities (like "P(Yes)=0.70") when the source is qualitative — just state the exact dated official action verbatim from the source.\n` +
+    `1. Dated fact: pack 2-3 concrete dated facts, exact numbers, or verbatim quotes strictly from the source.\n` +
     `2. Primary source: publisher, exact publication/update date, direct official URL. For non-English sources, quote the EXACT original-language line first, then its English translation.\n` +
-    `3. Relevance to resolution criteria: tie the fact directly to the named clause in the resolution criteria.\n` +
-    `4. Working / probability math: show explicitly HOW this dated fact shifts the outcome probability vs the market criteria — crisp threshold math (e.g. "needs X more votes of Y remaining", "peak must exceed Z MW; latest observed reading W MW at HH:MM UTC"), exact inputs, formula, and result. If numerical or a CSV is attached, give exact inputs and result.\n\n` +
+    `3. Relevance to resolution criteria: tie the dated fact cleanly to the named clause in the resolution criteria.\n` +
+    `4. Verified arithmetic ONLY (optional): ONLY include arithmetic if every input number appears verbatim in the source or market criteria — NEVER invent assumed probabilities (e.g. "P(Yes)", "0.70 to 0.75", "assumed 0.60").\n\n` +
     `Strict prohibitions:\n` +
-    `- DIRECTIONAL SIGNAL REQUIRED: the note MUST assert a directional driver that shifts the YES vs NO probability. NEVER write a schedule-only, qualification-only, or format-only note, a raw weather/grid reading taken more than 18h before the target settlement, or an inconclusive disclaimer ("does not evidence", "does not exclude", "absence of a tally", "supports scheduling only").\n` +
+    `- DIRECTIONAL SIGNAL REQUIRED: report a concrete, high-impact dated development — never schedule-only, qualification-only, weak neutral filler, or inconclusive disclaimers.\n` +
     `- NEVER address the judge.\n` +
     `- NEVER ask for a verdict or a probability shift.\n` +
     `- NEVER include opinions, speculation, or prediction-market/bookmaker odds.\n` +

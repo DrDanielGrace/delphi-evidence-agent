@@ -48,6 +48,12 @@ describe("anti-hallucination number lock & prompt-leak guard (Strike #51)", () =
     expect(failsNoteIntegrityCheck(weakNote)).toBe("self_undercutting_weak_note");
   });
 
+  it("blocks invented P(Yes) / assumed 0.60 probability formulas like #53", () => {
+    const fakeProb =
+      "Working: P(Yes)=P(tabled)xP(15-0|tabled). P(15-0|tabled) is unchanged at an assumed 0.60.";
+    expect(failsNoteIntegrityCheck(fakeProb)).toBe("invented_probability_math");
+  });
+
   it("raises default SubQ→Groq hedge delay to 10s", () => {
     expect(HEDGE_DELAY_MS).toBe(10_000);
   });
