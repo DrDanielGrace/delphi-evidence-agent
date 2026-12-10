@@ -323,6 +323,17 @@ export function isLargeRawJsonApiUrl(
   } catch {
     return false;
   }
+  // Small official JMA forecast JSON (~6.25 KB) — Delphi's basic HTTP
+  // fetcher reads it directly, unlike the JS SPA forecast page. Only a
+  // genuinely oversized body (>8 KB) is stripped.
+  if (
+    /^https:\/\/www\.jma\.go\.jp\/bosai\/forecast\/data\/forecast\/\d+\.json$/i.test(
+      url,
+    ) &&
+    (opts?.bodyBytes ?? 0) <= MAX_JSON_LINK_BYTES
+  ) {
+    return false;
+  }
   const pathQuery = `${p.pathname}${p.search}`;
   if (/[?&]format=json(?:&|$)/i.test(p.search)) return true;
   if (/\/api\/v\d+\//i.test(p.pathname)) return true;

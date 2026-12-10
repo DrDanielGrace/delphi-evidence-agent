@@ -700,7 +700,7 @@ async function fetchJmaForecast(
         ? ` (market threshold ${wantsUnder ? "<=" : ">="} ${threshold}°${unit} — ${metPhrase}, margin ${margin! >= 0 ? "+" : ""}${margin}°${unit})`
         : "") +
       `; reported ${reportIso}.`,
-    sourceUrl: `https://www.jma.go.jp/bosai/forecast/#area_type=offices&area_code=${st.office}`,
+    sourceUrl: `https://www.jma.go.jp/bosai/forecast/data/forecast/${st.office}.json`,
     publisher: "Japan Meteorological Agency (JMA)",
     retrievedAtUtc: new Date().toISOString(),
     sourceUpdatedAtUtc: reportIso,

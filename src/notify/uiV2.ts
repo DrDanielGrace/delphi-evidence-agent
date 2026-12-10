@@ -313,7 +313,10 @@ export function formatVerdictV2(e: {
         ? ` · settle up to $${e.settleUpToUsd.toFixed(2)}`
         : "");
   } else {
-    head = `⚪ <b>$0</b> (<code>${escHtml(e.zeroPayReason ?? "below_minimum")}</code>)`;
+    const label =
+      e.zeroPayReason ??
+      (e.verdict && e.verdict !== "accepted" ? e.verdict : "below_minimum");
+    head = `⚪ <b>$0</b> (<code>${escHtml(label)}</code>)`;
     silent = true; // $0 verdicts never buzz the phone
   }
   const reason = e.judgeReason ? `\n<i>${escHtml(e.judgeReason.slice(0, 220))}</i>` : "";
@@ -390,6 +393,7 @@ export function buildDiscordVerdictEmbed(e: {
   bountyUsd: number;
   zeroPayReason?: string | null;
   judgeReason?: string | null;
+  verdict?: string;
   strike?: boolean;
 }): { title: string; color: number; description: string } {
   if (e.strike) {
@@ -406,11 +410,18 @@ export function buildDiscordVerdictEmbed(e: {
       description: `**${e.direction.toUpperCase()}** · ${e.question.slice(0, 120)}`,
     };
   }
+  const label =
+    e.zeroPayReason ??
+    (e.verdict && e.verdict !== "accepted" ? e.verdict : "below_minimum");
+  const title =
+    e.verdict && e.verdict !== "accepted"
+      ? `⚪ $0 — ${e.verdict}`
+      : "⚪ $0 — accepted";
   return {
-    title: "⚪ $0 — accepted",
+    title,
     color: 0x8b93a7,
     description:
       `**${e.direction.toUpperCase()}** · ${e.question.slice(0, 120)}\n` +
-      `\`${e.zeroPayReason ?? "below_minimum"}\``,
+      `\`${label}\``,
   };
 }

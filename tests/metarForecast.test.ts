@@ -29,6 +29,8 @@ import {
 } from "../src/pipeline/factChecks.js";
 import { failsNoteIntegrityCheck } from "../src/utils/sanitize.js";
 import { isAllowedEvidenceDomain } from "../src/sources/search.js";
+import { isLargeRawJsonApiUrl } from "../src/sources/judgeReadability.js";
+import { formatVerdictV2 } from "../src/notify/uiV2.js";
 import { makeMarket } from "./helpers.js";
 import type { Config } from "../src/config/env.js";
 import type { RecipeDeps } from "../src/sources/recipes/votesGovLocal.js";
@@ -344,7 +346,7 @@ describe("RJTT JMA target-date forecast", () => {
     const r = out[0]!;
     // aviationweather.gov was never needed — JMA ran first.
     expect(r.sourceUrl).toBe(
-      "https://www.jma.go.jp/bosai/forecast/#area_type=offices&area_code=130000",
+      "https://www.jma.go.jp/bosai/forecast/data/forecast/130000.json",
     );
     expect(r.publisher).toBe("Japan Meteorological Agency (JMA)");
     expect(r.directionHint).toBe("yes");
@@ -477,5 +479,52 @@ describe("event-delta re-poll", () => {
     expect(third.materialDelta).toBe(true);
     expect(third.directionHint).toBe("no");
     db.close();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 6. JMA link readability + $0 verdict labels
+// ---------------------------------------------------------------------------
+describe("JMA link readability + verdict labels", () => {
+  it("small JMA forecast JSON survives isLargeRawJsonApiUrl; >8KB stripped", () => {
+    const jma =
+      "https://www.jma.go.jp/bosai/forecast/data/forecast/130000.json";
+    expect(isLargeRawJsonApiUrl(jma)).toBe(false);
+    expect(isLargeRawJsonApiUrl(jma, { bodyBytes: 12000 })).toBe(true);
+    // Huge raw JSON APIs stay stripped.
+    expect(
+      isLargeRawJsonApiUrl(
+        "https://data.elexon.co.uk/bmrs/api/v1/balancing?format=json",
+      ),
+    ).toBe(true);
+    expect(isLargeRawJsonApiUrl("https://nodejs.org/dist/index.json")).toBe(
+      true,
+    );
+  });
+
+  it("$0 verdict label shows verdict, not a below_minimum mis-label", () => {
+    const base = {
+      question: "Will the RJTT METAR report 11°C?",
+      direction: "yes" as const,
+      bountyUsd: 0,
+    };
+    const unverifiable = formatVerdictV2({
+      ...base,
+      verdict: "unverifiable",
+      judgeReason: "We could not verify the source page.",
+    });
+    expect(unverifiable.html).toContain("unverifiable");
+    expect(unverifiable.html).not.toContain("below_minimum");
+    // accepted + explicit zeroPayReason still reads below_minimum.
+    const belowMin = formatVerdictV2({
+      ...base,
+      verdict: "accepted",
+      zeroPayReason: "below_minimum",
+    });
+    expect(belowMin.html).toContain("below_minimum");
+    // Non-accepted verdicts never fall back to below_minimum.
+    const dup = formatVerdictV2({ ...base, verdict: "duplicate" });
+    expect(dup.html).toContain("duplicate");
+    expect(dup.html).not.toContain("below_minimum");
   });
 });
