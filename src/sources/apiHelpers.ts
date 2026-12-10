@@ -67,15 +67,21 @@ export const MONTH_RE =
 function parseHumanDates(question: string): Date[] {
   const out = new Map<number, Date>();
   const timeRe = /(\d{1,2}):(\d{2})\s*(?:UTC|GMT|Z)?/i;
+  // Long-front sentences like "Will the 12:00 UTC METAR for Chicago O'Hare
+  // (KORD) on Dec 13, 2026 ..." put the clock ~50 chars before the date —
+  // look back 80, then fall back to the question's first explicit UTC time.
+  const firstUtc = /(\d{1,2}):(\d{2})\s*UTC/i.exec(question);
   const nearTime = (idx: number): number => {
-    const window = question.slice(Math.max(0, idx - 30), idx + 60);
+    const window = question.slice(Math.max(0, idx - 80), idx + 60);
     const t = timeRe.exec(window);
-    return t ? Number(t[1]) : 12; // date-only -> midday UTC
+    if (t) return Number(t[1]);
+    return firstUtc ? Number(firstUtc[1]) : 12; // date-only -> midday UTC
   };
   const nearMinute = (idx: number): number => {
-    const window = question.slice(Math.max(0, idx - 30), idx + 60);
+    const window = question.slice(Math.max(0, idx - 80), idx + 60);
     const t = timeRe.exec(window);
-    return t ? Number(t[2]) : 0;
+    if (t) return Number(t[2]);
+    return firstUtc ? Number(firstUtc[2]) : 0;
   };
 
   const reA = new RegExp(
@@ -132,12 +138,19 @@ export function extractTargetInstants(m: CompetitionMarket): Date[] {
 /** First plausible numeric threshold in the criteria/question. */
 export function extractThreshold(m: CompetitionMarket): number | null {
   const text = `${m.question} ${m.resolutionCriteria}`;
+  const norm = (v: string) => Number(v.replace(/,/g, "").replace("−", "-"));
   const re =
-    /(?:under|over|above|below|at least|at most|exceed|reach|threshold of|of)\s+(?:a\s+)?(?:about\s+)?(\d[\d,]*(?:\.\d+)?)/i;
+    /(?:under|over|above|below|at least|at most|exceed|reach|threshold of|of)\s+(?:a\s+)?(?:about\s+)?([-−]?\d[\d,]*(?:\.\d+)?)/i;
   const m1 = re.exec(text);
-  if (m1) return Number(m1[1].replace(/,/g, ""));
-  const m2 = /(\d[\d,]*(?:\.\d+)?)\s*(?:°?[CFcf]|feet|ft|cm|GW|MW|Kp|articles|pages|%)/.exec(text);
-  if (m2) return Number(m2[1].replace(/,/g, ""));
+  if (m1) return norm(m1[1]);
+  // Optional leading sign — but only at a token boundary (no digit,
+  //  dot, comma, percent, colon or dash before) so "2026-12-13" never
+  //  yields a bogus "-12"/"-13" match while "≥0.1%" still parses.
+  const m2 =
+    /(?:^|[^\d.,%:-])([-−]?\d[\d,]*(?:\.\d+)?)\s*(?:°?[CFcf]|feet|ft|cm|GW|MW|Kp|articles|pages|%)/.exec(
+      text,
+    );
+  if (m2) return norm(m2[1]);
   return null;
 }
 

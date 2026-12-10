@@ -272,7 +272,7 @@ interface MetarParams {
   icao: string;
 }
 
-function matchMetar(m: CompetitionMarket): MetarParams | null {
+export function matchMetar(m: CompetitionMarket): MetarParams | null {
   const text = `${m.question}\n${m.resolutionCriteria ?? ""}\n${(m.dataSources ?? []).join("\n")}`;
   if (!/\bmetar\b|aviationweather\.gov/i.test(text)) return null;
   // Explicit ids= param in a data-source URL wins.
@@ -286,16 +286,462 @@ function matchMetar(m: CompetitionMarket): MetarParams | null {
   return null;
 }
 
-async function fetchMetar(
+/** First target instant in the question — prefer the first instant after
+ *  listing, else the first instant at all. */
+function metarTargetMs(m: CompetitionMarket): number | undefined {
+  const instants = extractTargetInstants(m);
+  if (!instants.length) return undefined;
+  const listedMs = Date.parse(m.listedAt);
+  const after = instants
+    .map((d) => d.getTime())
+    .filter((t) => Number.isFinite(t) && t > listedMs);
+  return (after.length ? after : instants.map((d) => d.getTime()))[0];
+}
+
+const METAR_WANTS_UNDER_RE =
+  /\b(?:under|below|less than|at most|drop|or lower|or less|at or below)\b/i;
+
+const METAR_USE_F = (m: CompetitionMarket): boolean =>
+  /°\s*F\b|fahrenheit|\b\d+(?:\.\d+)?\s*F\b/i.test(
+    `${m.question} ${m.resolutionCriteria ?? ""}`,
+  );
+
+const round1 = (n: number): number => Number(n.toFixed(1));
+
+/** Keep a writeCsv row set strictly under `maxBytes` — row order is already
+ *  priority-sorted (target row first), so trim from the tail. */
+function capCsvRows(
+  headers: string[],
+  rows: (string | number | null | undefined)[][],
+  maxBytes = 2048,
+): (string | number | null | undefined)[][] {
+  const size = (rs: (string | number | null | undefined)[][]): number =>
+    Buffer.byteLength(
+      [headers.join(","), ...rs.map((r) => r.join(","))].join("\n"),
+      "utf8",
+    );
+  while (rows.length > 1 && size(rows) >= maxBytes) rows.pop();
+  return rows;
+}
+
+// ---------------------------------------------------------------------------
+// 8a-i. NOAA/NWS hourly forecast — target-date forecast for US METAR
+//       markets while the settlement instant is still >2h out. Lat/lon come
+//       from the station's own aviationweather.gov METAR record.
+// ---------------------------------------------------------------------------
+
+const NWS_UA = "cg-research-miner/1.0 (contact@creativegrace.tech)";
+const NWS_HEADERS = {
+  "User-Agent": NWS_UA,
+  Accept: "application/geo+json, application/json",
+};
+
+interface NwsPeriod {
+  startTime: string;
+  endTime: string;
+  temperature: number;
+  temperatureUnit: string;
+  shortForecast?: string;
+}
+
+async function fetchNwsForecast(
+  m: CompetitionMarket,
+  p: MetarParams,
+  dir: string,
+  deps: RecipeDeps | undefined,
+  targetMs: number,
+  lat: number,
+  lon: number,
+): Promise<OfficialApiResult | null> {
+  const points = await getJson<{
+    properties?: { forecastHourly?: string };
+  }>(`https://api.weather.gov/points/${lat},${lon}`, { headers: NWS_HEADERS });
+  const hourlyUrl = points?.properties?.forecastHourly;
+  if (!hourlyUrl) return null;
+  const hourly = await getJson<{
+    properties?: {
+      generatedAt?: string;
+      updateTime?: string;
+      periods?: NwsPeriod[];
+    };
+  }>(hourlyUrl, { headers: NWS_HEADERS });
+  const props = hourly?.properties;
+  const periods = (props?.periods ?? []).filter(
+    (x) => Number.isFinite(Date.parse(x.startTime)) && Number.isFinite(x.temperature),
+  );
+  if (!periods.length) return null;
+
+  // The hourly period covering targetMs, else the closest within 2 hours —
+  // anything beyond the ~156h NWS horizon simply misses and falls back.
+  let target = periods.find(
+    (x) => Date.parse(x.startTime) <= targetMs && targetMs < Date.parse(x.endTime),
+  );
+  if (!target) {
+    target = periods
+      .filter(
+        (x) => Math.abs(Date.parse(x.startTime) - targetMs) <= 2 * 3600e3,
+      )
+      .sort(
+        (a, b) =>
+          Math.abs(Date.parse(a.startTime) - targetMs) -
+          Math.abs(Date.parse(b.startTime) - targetMs),
+      )[0];
+  }
+  if (!target) return null;
+
+  const f2c = (f: number): number => round1(((f - 32) * 5) / 9);
+  const c2f = (c: number): number => round1((c * 9) / 5 + 32);
+  const temps = (x: NwsPeriod): { f: number; c: number } =>
+    x.temperatureUnit === "C"
+      ? { f: c2f(x.temperature), c: x.temperature }
+      : { f: x.temperature, c: f2c(x.temperature) };
+
+  const useF = METAR_USE_F(m);
+  const unit = useF ? "F" : "C";
+  const threshold = extractThreshold(m);
+  const wantsUnder = METAR_WANTS_UNDER_RE.test(m.question);
+  const tt = temps(target);
+  const val = useF ? tt.f : tt.c;
+  const crossed =
+    threshold !== null
+      ? wantsUnder
+        ? val <= threshold
+        : val >= threshold
+      : false;
+  const margin = threshold !== null ? round2(val - threshold) : null;
+
+  // 6-hour window around the target instant, target period FIRST so it is
+  // always CSV row 1.
+  const window = periods
+    .filter((x) => Math.abs(Date.parse(x.startTime) - targetMs) <= 3 * 3600e3)
+    .sort(
+      (a, b) =>
+        Math.abs(Date.parse(a.startTime) - targetMs) -
+        Math.abs(Date.parse(b.startTime) - targetMs),
+    );
+  const genRaw = props?.generatedAt ?? props?.updateTime;
+  const genMs = genRaw ? Date.parse(genRaw) : NaN;
+  const genIso = Number.isFinite(genMs)
+    ? new Date(genMs).toISOString()
+    : new Date().toISOString();
+  const headers = [
+    "source",
+    "generated_at_utc",
+    "local_time",
+    "utc_time",
+    "temp_f",
+    "temp_c",
+    "short_forecast",
+  ];
+  const rows = capCsvRows(
+    headers,
+    window.map((x) => {
+      const t = temps(x);
+      return [
+        "NWS forecastHourly",
+        genIso,
+        x.startTime,
+        new Date(Date.parse(x.startTime)).toISOString(),
+        t.f,
+        t.c,
+        x.shortForecast ?? "",
+      ];
+    }),
+  );
+  const csvPath = writeCsv(dir, `nws_${p.icao.toLowerCase()}_forecast`, headers, rows);
+
+  // Event-delta — first forecast poll fires the blitz; later polls need a
+  // threshold flip or a >=2°C (4°F) forecast swing.
+  const deltaKey = `feed_delta_${m.address}_metar_forecast`;
+  const prev = (() => {
+    try {
+      return JSON.parse(deps?.db?.getState(deltaKey) ?? "null") as {
+        temp?: number;
+        crossed?: boolean;
+      } | null;
+    } catch {
+      return null;
+    }
+  })();
+  const materialDelta =
+    prev === null ||
+    crossed !== (prev.crossed ?? false) ||
+    (prev.temp !== undefined &&
+      Math.abs(val - prev.temp) >= (useF ? 4 : 2));
+  deps?.db?.setState(deltaKey, JSON.stringify({ temp: val, crossed }));
+
+  const targetIso = new Date(targetMs).toISOString();
+  const metPhrase = `forecast ${crossed ? "MET" : "not met"}`;
+  return {
+    fetcher: "metar",
+    sourceType: "official_api",
+    title: `NWS hourly forecast ${p.icao} ${targetIso}`,
+    summary:
+      `NWS hourly forecast for ${p.icao}: ${tt.f}°F (${tt.c}°C)` +
+      ` at ${targetIso}` +
+      (threshold !== null
+        ? ` (market threshold ${wantsUnder ? "<=" : ">="} ${threshold}°${unit} — ${metPhrase}, margin ${margin! >= 0 ? "+" : ""}${margin}°${unit})`
+        : "") +
+      (target.shortForecast ? `; "${target.shortForecast}"` : "") +
+      `; generated ${genIso}.`,
+    sourceUrl: `https://forecast.weather.gov/MapClick.php?lat=${lat}&lon=${lon}`,
+    publisher: "NOAA National Weather Service",
+    retrievedAtUtc: new Date().toISOString(),
+    sourceUpdatedAtUtc: genIso,
+    csvPath,
+    mathSummary:
+      threshold !== null
+        ? `forecast=${tt.c}°C (${tt.f}°F) vs threshold ${wantsUnder ? "<=" : ">="} ${threshold}°${unit}; margin=${margin! >= 0 ? "+" : ""}${margin}°${unit}`
+        : undefined,
+    directionHint: threshold !== null ? (crossed ? "yes" : "no") : undefined,
+    contextOnly: materialDelta ? undefined : true,
+    materialDelta: materialDelta ? true : undefined,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 8a-ii. JMA 7-day forecast — target-date forecast for Japanese METAR
+//        markets (RJTT/RJAA Tokyo, RJBB/RJOO Osaka, RJCC Sapporo, RJFF
+//        Fukuoka) while the settlement instant is still >2h out.
+// ---------------------------------------------------------------------------
+
+const JMA_STATIONS: Record<
+  string,
+  { office: string; station: string; city: string }
+> = {
+  RJTT: { office: "130000", station: "44132", city: "Tokyo" },
+  RJAA: { office: "130000", station: "44132", city: "Tokyo" },
+  RJBB: { office: "270000", station: "62078", city: "Osaka" },
+  RJOO: { office: "270000", station: "62078", city: "Osaka" },
+  RJCC: { office: "016000", station: "14163", city: "Sapporo" },
+  RJFF: { office: "400000", station: "82182", city: "Fukuoka" },
+};
+
+interface JmaSeries {
+  timeDefines?: string[];
+  areas?: {
+    area?: { name?: string; code?: string };
+    temps?: (number | string)[];
+    tempsMin?: (number | string)[];
+    tempsMax?: (number | string)[];
+    tempsMaxLower?: (number | string)[];
+    tempsMaxUpper?: (number | string)[];
+  }[];
+}
+
+async function fetchJmaForecast(
+  m: CompetitionMarket,
+  p: MetarParams,
+  dir: string,
+  deps: RecipeDeps | undefined,
+  targetMs: number,
+  st: { office: string; station: string; city: string },
+): Promise<OfficialApiResult | null> {
+  const data = await getJson<
+    { reportDatetime?: string; timeSeries?: JmaSeries[] }[]
+  >(`https://www.jma.go.jp/bosai/forecast/data/forecast/${st.office}.json`);
+  if (!Array.isArray(data) || !data.length) return null;
+
+  // JST calendar date + hour for the target instant (JST = UTC+9).
+  const jst = new Date(targetMs + 9 * 3600e3);
+  const targetDateJst = jst.toISOString().slice(0, 10);
+  const jstHour = jst.getUTCHours();
+
+  const pick = (
+    series: JmaSeries[] | undefined,
+    field: "tempsMin" | "tempsMax" | "tempsMaxLower" | "tempsMaxUpper",
+  ): number | null => {
+    for (const ts of series ?? []) {
+      const idx = (ts.timeDefines ?? []).findIndex((t) =>
+        t.startsWith(targetDateJst),
+      );
+      if (idx < 0) continue;
+      const areas = (ts.areas ?? []).filter((a) =>
+        Array.isArray(a[field]),
+      );
+      const area =
+        areas.find((a) => a.area?.code === st.station) ?? areas[0];
+      const v = area?.[field]?.[idx];
+      const n = typeof v === "string" && v !== "" ? Number(v) : typeof v === "number" ? v : NaN;
+      if (Number.isFinite(n)) return n;
+    }
+    return null;
+  };
+
+  let tMin = pick(data[1]?.timeSeries, "tempsMin");
+  let tMax = pick(data[1]?.timeSeries, "tempsMax");
+  const tMaxLo = pick(data[1]?.timeSeries, "tempsMaxLower");
+  const tMaxHi = pick(data[1]?.timeSeries, "tempsMaxUpper");
+
+  // Today/tomorrow carry "" in the 7-day block — fall back to the
+  // short-range temps[] series, index closest to the target JST hour.
+  if (tMax === null || tMin === null) {
+    for (const ts of data[0]?.timeSeries ?? []) {
+      const defs = ts.timeDefines ?? [];
+      const dayIdx = defs
+        .map((t, i) => ({ t, i }))
+        .filter((x) => x.t.startsWith(targetDateJst));
+      if (!dayIdx.length) continue;
+      const areas = (ts.areas ?? []).filter((a) => Array.isArray(a.temps));
+      const area =
+        areas.find((a) => a.area?.code === st.station) ?? areas[0];
+      if (!area) continue;
+      const best = dayIdx.sort(
+        (a, b) =>
+          Math.abs(
+            new Date(Date.parse(a.t) + 9 * 3600e3).getUTCHours() - jstHour,
+          ) -
+          Math.abs(
+            new Date(Date.parse(b.t) + 9 * 3600e3).getUTCHours() - jstHour,
+          ),
+      )[0]!;
+      const v = area.temps?.[best.i];
+      const n = typeof v === "string" && v !== "" ? Number(v) : typeof v === "number" ? v : NaN;
+      if (Number.isFinite(n)) {
+        // Short-range temps[] is the single forecast temp — treat as the
+        // daytime max by JST convention (used only when max/min missing).
+        if (tMax === null && jstHour >= 9 && jstHour <= 18) tMax = n;
+        if (tMin === null && !(jstHour >= 9 && jstHour <= 18)) tMin = n;
+        if (tMax === null && tMin === null) tMax = n;
+      }
+    }
+  }
+
+  // Daytime JST (09–18) compares tempsMax; overnight compares tempsMin
+  // (tempsMax fallback when min is unavailable).
+  const daytime = jstHour >= 9 && jstHour <= 18;
+  const tC = daytime ? tMax : (tMin ?? tMax);
+  if (tC === null) return null;
+
+  const useF = METAR_USE_F(m);
+  const unit = useF ? "F" : "C";
+  const tF = round1((tC * 9) / 5 + 32);
+  const val = useF ? tF : tC;
+  const threshold = extractThreshold(m);
+  const wantsUnder = METAR_WANTS_UNDER_RE.test(m.question);
+  const crossed =
+    threshold !== null
+      ? wantsUnder
+        ? val <= threshold
+        : val >= threshold
+      : false;
+  const margin = threshold !== null ? round2(val - threshold) : null;
+
+  const reportDt = data[1]?.reportDatetime ?? data[0]?.reportDatetime;
+  const reportMs = reportDt ? Date.parse(reportDt) : NaN;
+  const reportIso = Number.isFinite(reportMs)
+    ? new Date(reportMs).toISOString()
+    : new Date().toISOString();
+  const targetIso = new Date(targetMs).toISOString();
+
+  const headers = [
+    "source",
+    "report_datetime_utc",
+    "station",
+    "target_date_jst",
+    "target_utc",
+    "temp_min_c",
+    "temp_max_c",
+    "temp_max_lower_c",
+    "temp_max_upper_c",
+    "threshold_c",
+    "margin_c",
+  ];
+  const marginC = threshold !== null ? round2(tC - threshold) : "";
+  const rows = capCsvRows(headers, [
+    [
+      "JMA forecast",
+      reportIso,
+      st.city,
+      targetDateJst,
+      targetIso,
+      tMin ?? "",
+      tMax ?? "",
+      tMaxLo ?? "",
+      tMaxHi ?? "",
+      threshold ?? "",
+      marginC,
+    ],
+  ]);
+  const csvPath = writeCsv(dir, `jma_${p.icao.toLowerCase()}_forecast`, headers, rows);
+
+  const deltaKey = `feed_delta_${m.address}_metar_forecast`;
+  const prev = (() => {
+    try {
+      return JSON.parse(deps?.db?.getState(deltaKey) ?? "null") as {
+        temp?: number;
+        crossed?: boolean;
+      } | null;
+    } catch {
+      return null;
+    }
+  })();
+  const materialDelta =
+    prev === null ||
+    crossed !== (prev.crossed ?? false) ||
+    (prev.temp !== undefined &&
+      Math.abs(val - prev.temp) >= (useF ? 4 : 2));
+  deps?.db?.setState(deltaKey, JSON.stringify({ temp: val, crossed }));
+
+  const metPhrase = `forecast ${crossed ? "MET" : "not met"}`;
+  return {
+    fetcher: "metar",
+    sourceType: "official_api",
+    title: `JMA forecast ${st.city} ${targetDateJst}`,
+    summary:
+      `JMA forecast for ${st.city} (${p.icao}) on ${targetDateJst} JST` +
+      ` (target ${targetIso}):` +
+      ` tempMin ${tMin ?? "n/a"}°C, tempMax ${tMax ?? "n/a"}°C` +
+      (tMaxLo !== null && tMaxHi !== null
+        ? ` (range ${tMaxLo}–${tMaxHi}°C)`
+        : "") +
+      `; comparison temp ${tC}°C (${tF}°F)` +
+      (threshold !== null
+        ? ` (market threshold ${wantsUnder ? "<=" : ">="} ${threshold}°${unit} — ${metPhrase}, margin ${margin! >= 0 ? "+" : ""}${margin}°${unit})`
+        : "") +
+      `; reported ${reportIso}.`,
+    sourceUrl: `https://www.jma.go.jp/bosai/forecast/#area_type=offices&area_code=${st.office}`,
+    publisher: "Japan Meteorological Agency (JMA)",
+    retrievedAtUtc: new Date().toISOString(),
+    sourceUpdatedAtUtc: reportIso,
+    csvPath,
+    mathSummary:
+      threshold !== null
+        ? `forecast=${tC}°C (${tF}°F) vs threshold ${wantsUnder ? "<=" : ">="} ${threshold}°${unit}; margin=${margin! >= 0 ? "+" : ""}${margin}°${unit}`
+        : undefined,
+    directionHint: threshold !== null ? (crossed ? "yes" : "no") : undefined,
+    contextOnly: materialDelta ? undefined : true,
+    materialDelta: materialDelta ? true : undefined,
+  };
+}
+
+export async function fetchMetar(
   m: CompetitionMarket,
   p: MetarParams,
   dir: string,
   deps?: RecipeDeps,
 ): Promise<OfficialApiResult[]> {
+  const nowMs = Date.now();
+  const targetMs = metarTargetMs(m);
+  const futureTarget =
+    targetMs !== undefined && targetMs - nowMs > 2 * 3600e3;
+
+  // Japan: the JMA target-date forecast runs BEFORE the raw-observation
+  // path — a >2h-out settlement never needs aviationweather.gov to succeed.
+  const jma = JMA_STATIONS[p.icao];
+  if (futureTarget && jma) {
+    const r = await fetchJmaForecast(m, p, dir, deps, targetMs, jma).catch(
+      () => null,
+    );
+    if (r) return [r];
+  }
+
   const url = `https://aviationweather.gov/api/data/metar?ids=${p.icao}&format=json`;
   const obs = await getJson<
     {
       icaoId?: string;
+      lat?: number;
+      lon?: number;
       temp?: number | null;
       reportTime?: string;
       // Live API returns a Unix epoch (seconds) NUMBER here.
@@ -330,6 +776,27 @@ async function fetchMetar(
     }
   }
   if (!latest) return [];
+
+  // US/Alaska/Hawaii station with a >2h-out target — official NWS hourly
+  // forecast for the target instant (station lat/lon from the METAR record).
+  if (
+    futureTarget &&
+    /^K[A-Z]{3}$|^P[AH][A-Z]{2}$/.test(p.icao) &&
+    Number.isFinite(Number(latest.lat)) &&
+    Number.isFinite(Number(latest.lon))
+  ) {
+    const r = await fetchNwsForecast(
+      m,
+      p,
+      dir,
+      deps,
+      targetMs,
+      Number(latest.lat),
+      Number(latest.lon),
+    ).catch(() => null);
+    if (r) return [r];
+  }
+
   const tempC = Number(latest.temp);
   if (!Number.isFinite(tempC)) return [];
   const useF = /°\s*F\b|fahrenheit|\b\d+(?:\.\d+)?\s*F\b/i.test(
@@ -340,9 +807,10 @@ async function fetchMetar(
   const obsIso = new Date(latestMs).toISOString();
 
   const threshold = extractThreshold(m);
-  const wantsUnder = /\b(?:under|below|less than|at most|drop)\b/i.test(
-    m.question,
-  );
+  const wantsUnder =
+    /\b(?:under|below|less than|at most|drop|or lower|or less|at or below)\b/i.test(
+      m.question,
+    );
   const crossed =
     threshold !== null
       ? wantsUnder

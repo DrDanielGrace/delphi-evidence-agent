@@ -268,6 +268,29 @@ export function isOfficialGridOperatorSource(
   return OFFICIAL_GRID_OPERATOR_RE.test(host.replace(/^www\./, "").toLowerCase());
 }
 
+/** Official target-date weather-forecast domains — NOAA/NWS
+ *  (forecast.weather.gov, api.weather.gov) and JMA (jma.go.jp) publish the
+ *  settlement source's OWN forecast for the target instant: primary
+ *  evidence, not a public-forecast restatement. Deliberately NOT
+ *  water.noaa.gov / nwps / swpc.noaa.gov / open-meteo.com. */
+const OFFICIAL_WEATHER_FORECAST_RE =
+  /(?:^|\.)(?:forecast\.weather\.gov|api\.weather\.gov|weather\.gov|jma\.go\.jp)$/i;
+
+export function isOfficialWeatherForecastSource(
+  url: string | null | undefined,
+): boolean {
+  if (!url) return false;
+  let host: string;
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    host = url;
+  }
+  return OFFICIAL_WEATHER_FORECAST_RE.test(
+    host.replace(/^www\./, "").toLowerCase(),
+  );
+}
+
 /**
  * Check 6 — reject public forecast restatements, river/gauge submissions,
  * and our own projection/extrapolation math built on old public data.
@@ -288,6 +311,18 @@ export function failsProjectionCheck(
   }
   // Official grid/system-operator data is primary evidence — allowed.
   if (isOfficialGridOperatorSource(candidate.sourceUrl)) return false;
+  // Official NWS/JMA target-date weather forecasts are the settlement
+  // source's own forecast — allowed (open-meteo/swpc/river-gauge sources
+  // already returned true above and can never reach this line, and a
+  // banned forecast engine mentioned in the note text can never bypass).
+  if (
+    isOfficialWeatherForecastSource(candidate.sourceUrl) &&
+    !/open-?meteo|swpc\.noaa\.gov|3-day-geomag-forecast/i.test(
+      `${candidate.note ?? ""}\n${candidate.claim ?? ""}`,
+    )
+  ) {
+    return false;
+  }
   const blob = [
     candidate.claim ?? "",
     candidate.note ?? "",
@@ -705,7 +740,12 @@ export function directionalSignalFailureReason(
     DIR_WEATHER_RE.test(blob) ||
     /aviationweather\.gov/i.test(candidate.sourceUrl ?? "") ||
     /\bmetar\b/i.test(candidate.sourceType ?? "");
-  if (isWeather && !DIR_FORECAST_RE.test(blob)) {
+  // Official NWS/JMA target-date forecast — directional evidence for the
+  // exact settlement instant, never a stale >18h-early raw reading.
+  const officialTargetForecast =
+    isOfficialWeatherForecastSource(candidate.sourceUrl) &&
+    DIR_FORECAST_RE.test(blob);
+  if (isWeather && !DIR_FORECAST_RE.test(blob) && !officialTargetForecast) {
     const early = /~?\s*(\d{2,3})\s*hours?\s+before\s+(?:the\s+)?target/i.exec(
       blob,
     );

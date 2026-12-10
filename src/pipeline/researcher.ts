@@ -1398,8 +1398,18 @@ export function buildStructuredFastNote(
     case "usdm":
     case "metar": {
       if (official.materialDelta !== true) return null;
-      if (/currently\s+MET\b/i.test(summary)) direction = "yes";
-      else if (/currently\s+not\s+met\b/i.test(summary)) direction = "no";
+      // Fetcher-supplied directionHint wins (NWS/JMA target-date forecasts);
+      // summary phrasing covers live-obs "currently MET" AND target-date
+      // "forecast MET" forms.
+      direction =
+        official.directionHint ??
+        (/currently\s+MET\b|forecast\s+MET\b/i.test(summary)
+          ? "yes"
+          : /currently\s+not\s+met\b|forecast\s+not\s+met\b/i.test(
+                summary,
+              )
+            ? "no"
+            : null);
       break;
     }
     default:
@@ -1427,7 +1437,7 @@ export function buildStructuredFastNote(
     direction,
     dateUtc: stamp,
     sourceUrl: official.sourceUrl,
-    sourceType: official.fetcher,
+    sourceType: official.sourceType ?? official.fetcher,
     summaryOneLine: claim,
   };
 }

@@ -194,6 +194,8 @@ export interface OfficialApiResult {
   /** A NEW material event (threshold crossing, >=5% shift, new official
    *  alert) — emitted non-contextOnly so it clears the cooldown gates. */
   materialDelta?: boolean;
+  /** Evidence taxonomy hint (e.g. "official_api") — defaults to fetcher. */
+  sourceType?: string;
 }
 
 /**
