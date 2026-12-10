@@ -498,10 +498,25 @@ describe("A2: drainSubmitQueue — 5/hr with 1-slot reserve until :48 UTC", () =
     expect(candStatus(db, id)).toBe("submitted");
   });
 
-  it("releases the reserve to the best queued candidate at :48+", async () => {
-    const db = new DelphiDb(":memory:");
-    const id = seedQueued(db);
-    const d = delphi(1);
+  it("slots 3-5 stay Tier-1-reserved even past :48 — sniper only", async () => {
+    // A NORMAL candidate can never take the last slot, not even at :50.
+    let db = new DelphiDb(":memory:");
+    let id = seedQueued(db);
+    let d = delphi(1);
+    expect(
+      await drainSubmitQueue(
+        { db, cfg: liveCfg, delphi: d },
+        { utcMinute: 50 },
+      ),
+    ).toBe(0);
+    expect(d.submitEvidence).not.toHaveBeenCalled();
+    expect(candStatus(db, id)).toBe("queued_ready");
+    db.close();
+
+    // A SNIPER-flagged (Tier-1) candidate takes it instantly at :50.
+    db = new DelphiDb(":memory:");
+    id = seedQueued(db, "sniper");
+    d = delphi(1);
     const sent = await drainSubmitQueue(
       { db, cfg: liveCfg, delphi: d },
       { utcMinute: 50 },
@@ -510,6 +525,7 @@ describe("A2: drainSubmitQueue — 5/hr with 1-slot reserve until :48 UTC", () =
     expect(candStatus(db, id)).toBe("submitted");
     // submission row recorded with the locked direction
     expect(db.getChosenDirection("0x" + "a".repeat(40))).toBe("yes");
+    db.close();
   });
 
   it("does not drain while auto_submit_paused or approval_mode is on", async () => {

@@ -302,22 +302,25 @@ describe("canUseHourlySlot (4 normal + 1 reserve, released at :48)", () => {
     ).toBe(true);
   });
 
-  it("protects the 1 reserve slot before :48", () => {
+  it("protects the 3-slot Tier-1 reserve at every minute", () => {
+    // Slots 3-5 (left<=3) never burn on old markets — at ANY minute.
+    for (const left of [1, 2, 3]) {
+      expect(
+        canUseHourlySlot({
+          submitsLeftThisHour: left,
+          submitsPerHour: perHour,
+          usedNormalThisHour: 5 - left,
+          isNewOrUrgent: false,
+          utcMinute: 20,
+        }),
+      ).toBe(false);
+    }
+    // Slots 1-2 (left 4,5) still pass for old markets.
     expect(
       canUseHourlySlot({
-        submitsLeftThisHour: 1,
+        submitsLeftThisHour: 4,
         submitsPerHour: perHour,
-        usedNormalThisHour: 4,
-        isNewOrUrgent: false,
-        utcMinute: 20,
-      }),
-    ).toBe(false);
-    // Two slots left still passes — the reserve is only the LAST one.
-    expect(
-      canUseHourlySlot({
-        submitsLeftThisHour: 2,
-        submitsPerHour: perHour,
-        usedNormalThisHour: 3,
+        usedNormalThisHour: 1,
         isNewOrUrgent: false,
         utcMinute: 20,
       }),
@@ -336,16 +339,28 @@ describe("canUseHourlySlot (4 normal + 1 reserve, released at :48)", () => {
     ).toBe(true);
   });
 
-  it("releases the unused reserve at :48 UTC", () => {
-    expect(
-      canUseHourlySlot({
-        submitsLeftThisHour: 2,
-        submitsPerHour: perHour,
-        usedNormalThisHour: 3,
-        isNewOrUrgent: false,
-        utcMinute: RESERVE_RELEASE_MINUTE_UTC,
-      }),
-    ).toBe(true);
+  it("NEVER releases the reserve to old markets — strict 3-slot Tier-1 hold", () => {
+    for (const utcMinute of [10, RESERVE_RELEASE_MINUTE_UTC, 54, 59]) {
+      expect(
+        canUseHourlySlot({
+          submitsLeftThisHour: 2,
+          submitsPerHour: perHour,
+          usedNormalThisHour: 3,
+          isNewOrUrgent: false,
+          utcMinute,
+        }),
+      ).toBe(false);
+      // Slots 1-2 still fire for old markets at any minute.
+      expect(
+        canUseHourlySlot({
+          submitsLeftThisHour: 4,
+          submitsPerHour: perHour,
+          usedNormalThisHour: 1,
+          isNewOrUrgent: false,
+          utcMinute,
+        }),
+      ).toBe(true);
+    }
   });
 
   it("denies when the hour is exhausted", () => {

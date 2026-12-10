@@ -128,7 +128,10 @@ const SOURCE_WATCH_INTERVAL_MS = 5 * 1000; // 5s watcher tick — release-race 5
 export const RSS_WATCH_INTERVAL_MS = 15 * 1000; // 15s official RSS/Atom watcher (ETag 304s keep it free)
 export const SEARCH_SWEEP_INTERVAL_MS = 2 * 60 * 1000; // 2m periodic refresh
 const MASTER_TICK_MS = 5 * 1000; // ONE master tick for every scheduled task
-export const MAX_WORKER_CONCURRENCY = 4; // 4 normal + 1 dedicated Blitz worker
+export const MAX_WORKER_CONCURRENCY = 4; // normal sweeps
+/** A priority-200 new-market blitz launches its ENTIRE wave in parallel —
+ *  never queued behind the 4 normal workers. */
+export const BLITZ_MAX_CONCURRENCY = 8;
 const BLOCKED_HOST_ALERT_MS = 6 * 3600e3; // max 1 alert per blocked host per 6h
 const HOST_RECOVERY_ALERT_COOLDOWN_MS = 6 * 3600e3; // max 1 recovery ping per host per 6h
 const HOST_SUMMARY_INTERVAL_MS = 3 * 3600e3; // one host status summary per 3h
@@ -642,6 +645,7 @@ export function isBrandNewFullPotMarket(m: CompetitionMarket): boolean {
 export type WorkTriggerKind =
   | "periodic"
   | "new_market_blitz"
+  | "new_market_2h"
   | "pot_shock"
   | "rss_trigger"
   | "source_change"
@@ -1066,7 +1070,7 @@ export function startScheduler(deps: SchedulerDeps): () => void {
       // IMMEDIATELY even when all normal sweep workers are occupied.
       const limit =
         head.priority >= 200
-          ? MAX_WORKER_CONCURRENCY + 1
+          ? BLITZ_MAX_CONCURRENCY
           : MAX_WORKER_CONCURRENCY;
       if (inFlightMarkets.size >= limit) break;
       const item = workQueue.shift()!;
@@ -1104,13 +1108,16 @@ export function startScheduler(deps: SchedulerDeps): () => void {
                 limits: latestLimits ?? undefined,
                 newMarketBlitz: item.triggerKind === "new_market_blitz",
                 useSerperNews:
+                  item.triggerKind === "new_market_blitz" ||
+                  item.triggerKind === "new_market_2h" ||
                   item.triggerKind === "settlement_sniper" ||
                   item.triggerKind === "rss_trigger" ||
                   item.triggerKind === "pot_shock",
                 potShockContext: item.potShockContext,
                 rssTrigger: item.rssItem,
                 tier1QueueFlag:
-                  item.triggerKind === "new_market_blitz"
+                  item.triggerKind === "new_market_blitz" ||
+                  item.triggerKind === "new_market_2h"
                     ? "sniper"
                     : item.triggerKind === "rss_trigger"
                       ? "rss"
@@ -1237,18 +1244,27 @@ export function startScheduler(deps: SchedulerDeps): () => void {
       }
     }
     if (deps.cfg.aggressiveSniperEnabled !== false) {
-      // Brand-new-market sniper: ANY open market listed within the last
-      // 30 min with zero of our submissions gets a priority-100 research
-      // pass — across all categories, on EVERY poll (not only when
-      // res.newMarkets is non-empty).
+      // Fresh-market catch-up: ANY open market listed within the last
+      // 2 hours with zero of our submissions gets a sniper-flagged
+      // research pass — a <15m drop jumps at priority 200 as a full
+      // new_market_blitz, 15m–2h runs at priority 100 with the same
+      // Serper-news + sniper fast lane.
       for (const r of res.rankedOpenMarkets) {
         const listedMs = Date.parse(r.market.listedAt ?? "");
         if (
           Number.isFinite(listedMs) &&
-          Date.now() - listedMs <= 30 * 60_000 &&
+          Date.now() - listedMs <= 120 * 60_000 &&
           deps.db.totalSubmissionsOnMarket(r.market.address) === 0
         ) {
-          enqueue(r, 100, "new_market_30m");
+          if (Date.now() - listedMs <= 15 * 60_000) {
+            enqueue(r, 200, "new_market_blitz", {
+              triggerKind: "new_market_blitz",
+            });
+          } else {
+            enqueue(r, 100, "new_market_2h", {
+              triggerKind: "new_market_2h",
+            });
+          }
         }
       }
       // Live pot-drop / odds-shock radar — a competitor's submission or a

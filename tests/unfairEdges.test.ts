@@ -698,7 +698,7 @@ describe("Edge 6: final-3h settlement-pot sniper", () => {
 // ---------------------------------------------------------------------------
 // Edge 7 — smart 4+1 hourly slot allocation
 // ---------------------------------------------------------------------------
-describe("Edge 7: 4+1 hourly slot allocation", () => {
+describe("Edge 7: 2+3 hourly slot allocation (strict Tier-1 reserve)", () => {
   const liveCfg = { ...cfg, dryRun: false } as Config;
   const delphi = (left: number) =>
     ({
@@ -751,34 +751,42 @@ describe("Edge 7: 4+1 hourly slot allocation", () => {
     return m;
   };
 
-  it("slots 1-4 fire at :10 for a normal note; slot 5 holds until :48", async () => {
-    // Slot 4 of 5 (left=2 > reserve 1) fires immediately for a NORMAL note.
-    let db = new DelphiDb(":memory:");
-    seedQueued(db);
-    let d = delphi(2);
-    expect(
-      await drainSubmitQueue({ db, cfg: liveCfg, delphi: d }, { utcMinute: 10 }),
-    ).toBe(1);
-    db.close();
+  it("slots 1-2 fire for a normal note; slots 3-5 NEVER release to it", async () => {
+    // Slots 1-2 (left=4,5 > reserve 3) fire immediately for a NORMAL note.
+    for (const left of [5, 4]) {
+      const db = new DelphiDb(":memory:");
+      seedQueued(db);
+      const d = delphi(left);
+      expect(
+        await drainSubmitQueue(
+          { db, cfg: liveCfg, delphi: d },
+          { utcMinute: 10 },
+        ),
+      ).toBe(1);
+      db.close();
+    }
 
-    // Slot 5 (left=1): normal note held at :47 — even on an EMPTY market.
-    db = new DelphiDb(":memory:");
-    seedQueued(db);
-    d = delphi(1);
-    expect(
-      await drainSubmitQueue({ db, cfg: liveCfg, delphi: d }, { utcMinute: 47 }),
-    ).toBe(0);
-    expect(d.submitEvidence).not.toHaveBeenCalled();
-
-    // And released to the queued note at :48 — zero slots wasted.
-    expect(
-      await drainSubmitQueue(
-        { db, cfg: liveCfg, delphi: d },
-        { utcMinute: RESERVE_RELEASE_MINUTE_UTC },
-      ),
-    ).toBe(1);
-    expect(d.submitEvidence).toHaveBeenCalledTimes(1);
-    db.close();
+    // Slots 3-5 (left<=3): normal note held — at :47 AND late-release
+    // minutes :48/:54/:59 the reserve stays locked for Tier-1 Alpha.
+    for (const [left, minute] of [
+      [3, 10],
+      [2, 47],
+      [1, RESERVE_RELEASE_MINUTE_UTC],
+      [1, 54],
+      [1, 59],
+    ] as const) {
+      const db = new DelphiDb(":memory:");
+      seedQueued(db);
+      const d = delphi(left);
+      expect(
+        await drainSubmitQueue(
+          { db, cfg: liveCfg, delphi: d },
+          { utcMinute: minute },
+        ),
+      ).toBe(0);
+      expect(d.submitEvidence).not.toHaveBeenCalled();
+      db.close();
+    }
   });
 
   it("RESERVE_RELEASE_MINUTE_UTC is :48", () => {
@@ -786,11 +794,12 @@ describe("Edge 7: 4+1 hourly slot allocation", () => {
   });
 
   it("all four Tier-1 Alpha lanes may take slot 5 at :10", async () => {
-    // Lane 1: brand-new <15m $20 full-pot market, NORMAL candidate.
+    // Lane 1: fresh <2h market with pot left — even a partially-spent pot.
     let db = new DelphiDb(":memory:");
     seedQueued(db, {
       market: {
-        listedAt: new Date(Date.now() - 5 * 60e3).toISOString(),
+        listedAt: new Date(Date.now() - 90 * 60e3).toISOString(),
+        potsRemaining: { judgement: "5000000", settlement: "30000000" },
       },
     });
     let d = delphi(1);
@@ -850,14 +859,38 @@ describe("Edge 7: 4+1 hourly slot allocation", () => {
         marketSubmissionsCount: 1,
       }),
     ).toBe(false);
-    // Lane 1: fresh $20 market.
+    // Lane 1: any fresh <2h market with judgement pot remaining — a
+    // partially-spent pot still counts (another bot took $1–$5 already).
     expect(
       isTier1AlphaCandidate(
         { queueFlag: null, sourceUrl: null },
-        makeMarket({ listedAt: new Date(Date.now() - 5 * 60e3).toISOString() }),
+        makeMarket({
+          listedAt: new Date(Date.now() - 90 * 60e3).toISOString(),
+          potsRemaining: { judgement: "5000000", settlement: "30000000" },
+        }),
         {},
       ),
     ).toBe(true);
+    // ... but a >2h-old market or a fully-drained pot is NOT Tier-1.
+    expect(
+      isTier1AlphaCandidate(
+        { queueFlag: null, sourceUrl: null },
+        makeMarket({
+          listedAt: new Date(Date.now() - 150 * 60e3).toISOString(),
+        }),
+        {},
+      ),
+    ).toBe(false);
+    expect(
+      isTier1AlphaCandidate(
+        { queueFlag: null, sourceUrl: null },
+        makeMarket({
+          listedAt: new Date(Date.now() - 30 * 60e3).toISOString(),
+          potsRemaining: { judgement: "0", settlement: "30000000" },
+        }),
+        {},
+      ),
+    ).toBe(false);
     // Lane 2: trigger flags.
     for (const f of ["sniper", "rss", "pot_shock"]) {
       expect(

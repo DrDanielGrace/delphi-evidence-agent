@@ -29,8 +29,12 @@ export const DEFAULT_QUALITY_GATE: QualityGateState = {
   minRelevance: 7,
   minSourceStrength: 7,
 };
-export const NORMAL_SUBMITS_PER_HOUR = 4;
-export const RESERVE_SUBMITS_PER_HOUR = 1;
+export const NORMAL_SUBMITS_PER_HOUR = 2;
+export const RESERVE_SUBMITS_PER_HOUR = 3;
+/** Slots 3–5 of the hourly 5 are STRICTLY reserved for Tier-1 Alpha
+ *  (fresh <2h markets / trigger-lane candidates) — old markets may only
+ *  ever burn slots 1–2, at every minute of the hour. */
+export const NEW_WAVE_RESERVE_SLOTS = 3;
 export const RESERVE_RELEASE_MINUTE_UTC = 48;
 export const QUALIFY_MIN_JUDGED = 10;
 export const QUALIFY_MIN_MARKETS = 3;
@@ -491,7 +495,7 @@ export function canUseHourlySlot(args: {
   isNewOrUrgent: boolean;
   utcMinute: number;
 }): boolean {
-  const { submitsLeftThisHour, submitsPerHour, isNewOrUrgent, utcMinute } = args;
+  const { submitsLeftThisHour, submitsPerHour, isNewOrUrgent } = args;
   if (submitsLeftThisHour <= 0) return false;
 
   const reserveCount = Math.min(
@@ -499,11 +503,10 @@ export function canUseHourlySlot(args: {
     Math.max(0, submitsPerHour - NORMAL_SUBMITS_PER_HOUR),
   );
 
-  // New markets and urgent cutoffs may dip into the reserve.
+  // New markets and urgent cutoffs may use every hourly slot.
   if (isNewOrUrgent) return true;
-  // Unused reserve slots are released at :48 past the hour.
-  if (utcMinute >= RESERVE_RELEASE_MINUTE_UTC) return true;
-  // Otherwise protect the reserve: only spend above it.
+  // Slots 3–5 are strictly reserved for Tier-1 Alpha at EVERY minute of
+  // the hour — old markets never dip into the reserve, not even late.
   return submitsLeftThisHour > reserveCount;
 }
 

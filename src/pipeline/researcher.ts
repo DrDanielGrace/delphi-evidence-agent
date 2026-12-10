@@ -13,7 +13,7 @@ import {
   expectedMoveNats,
   isFinal3hSettlementSniper,
   isRhinePegelonlineMarket,
-  RESERVE_RELEASE_MINUTE_UTC,
+  NEW_WAVE_RESERVE_SLOTS,
   scoreOddsOpportunity,
 } from "../config/scoring.js";
 import type { DelphiEvidenceClient } from "../delphi/client.js";
@@ -256,8 +256,8 @@ export function deadMarketBlockReason(
 
 /**
  * Tier-1 Alpha candidate — the 4 fast-lane conditions that may spend the
- * held-back final hourly slot before RESERVE_RELEASE_MINUTE_UTC:
- *   1. brand-new $20 market (<15m old, untouched pot)
+ * strictly reserved slots 3–5 of the hourly 5 (NEW_WAVE_RESERVE_SLOTS):
+ *   1. fresh market (<2h old, ANY judgement pot remaining)
  *   2. 60s RSS / pot-shock / sniper trigger flag
  *   3. official-PDF finding (queueFlag "pdf" or a .pdf sourceUrl)
  *   4. Final-3h settlement-pot sniper
@@ -271,9 +271,8 @@ export function isTier1AlphaCandidate(
   if (
     market &&
     market.listedAt &&
-    nowMs - Date.parse(market.listedAt) <= 15 * 60_000 &&
-    Number(market.pots.judgement) >= 20_000_000 &&
-    Number(market.potsRemaining.judgement) >= Number(market.pots.judgement)
+    nowMs - Date.parse(market.listedAt) <= 120 * 60_000 &&
+    Number(market.potsRemaining.judgement) > 0
   ) {
     return true;
   }
@@ -2687,7 +2686,7 @@ export async function runResearchCycle(
  * `queued_reserve`) candidates into live submissions. Uses ALL hourly
  * slots: normal candidates may submit while `submitsLeftThisHour > 1`
  * before :35 UTC — ONE slot stays reserved for new-listing/release
- * snipers until `RESERVE_RELEASE_MINUTE_UTC`, then it's released to the
+ * snipers at every minute of the hour — it is never released to the
  * best queued candidate so no hourly slot is ever wasted.
  */
 /**
@@ -2921,7 +2920,8 @@ async function drainSubmitQueueInner(
   opts: { utcMinute?: number } = {},
 ): Promise<number> {
   const delphi = deps.delphi!;
-  const minute = opts.utcMinute ?? new Date().getUTCMinutes();
+  void opts.utcMinute; // kept for signature compatibility — the strict
+  // Tier-1 reserve applies at every minute of the hour now.
 
   let sent = 0;
   for (const c of deps.db.getQueuedReserveCandidates(8)) {
@@ -2932,18 +2932,17 @@ async function drainSubmitQueueInner(
     if (left <= 0) break;
 
     const market = deps.db.getMarket(c.marketAddress);
-    // 4+1 slot allocation: Slots 1–4 fire immediately for any passing
-    // candidate; Slot 5 holds for Tier-1 Alpha fast lanes until
-    // RESERVE_RELEASE_MINUTE_UTC (:48), then releases to the highest-
-    // priority queued candidate so zero slots are wasted.
+    // 2+3 slot allocation: slots 1–2 may fire for any passing candidate;
+    // slots 3–5 are STRICTLY reserved for Tier-1 Alpha fast lanes at every
+    // minute of the hour — a new-wave market drop can never find the
+    // reserve already burned on a dead old market.
     const tier1Alpha = isTier1AlphaCandidate(c, market, {
       nowMs: Date.now(),
       marketSubmissionsCount: deps.db.totalSubmissionsOnMarket(
         c.marketAddress,
       ),
     });
-    const reserveHold =
-      !tier1Alpha && minute < RESERVE_RELEASE_MINUTE_UTC ? 1 : 0;
+    const reserveHold = tier1Alpha ? 0 : NEW_WAVE_RESERVE_SLOTS;
     if (left <= reserveHold) continue;
     if (!market || !market.evidenceOpen || !c.note || !c.direction) {
       deps.db.updateCandidateStatus(c.id, "stale");
