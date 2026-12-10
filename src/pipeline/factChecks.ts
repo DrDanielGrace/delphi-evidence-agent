@@ -326,21 +326,32 @@ export function parseDateUtcEndOfDayMs(
 }
 
 /**
- * Check 1 — candidate dateUtc is a valid date strictly after market open
- * AND at or before the evidence cutoff (post-cutoff "facts" can't exist
- * inside the evidence window).
+ * Check 1 — candidate dateUtc is a valid date after market open AND at or
+ * before the evidence cutoff. On brand-new markets (<12h since listing),
+ * allow a 48h pre-listing grace window so today's/yesterday's official race
+ * entries, team sheets, and local-language reports aren't killed before
+ * Gemini sees them.
  */
+export const NEW_MARKET_LISTING_AGE_MS = 12 * 3600_000;
+export const NEW_MARKET_PRELIST_GRACE_MS = 48 * 3600_000;
+
 export function publishedAfterMarketOpened(
   market: CompetitionMarket,
   candidate: FactCheckCandidate,
+  nowMs = Date.now(),
 ): boolean {
   const listedMs = Date.parse(market.listedAt);
   const cutoffMs = Date.parse(market.evidenceCutoffAt);
   if (!Number.isFinite(listedMs)) return false;
+  const ageMs = nowMs - listedMs;
+  const effectiveOpenMs =
+    ageMs >= 0 && ageMs < NEW_MARKET_LISTING_AGE_MS
+      ? listedMs - NEW_MARKET_PRELIST_GRACE_MS
+      : listedMs;
   const inWindow = (raw: string | null | undefined): boolean => {
     const s = (raw ?? "").trim();
     const ms = parseDateUtcEndOfDayMs(s);
-    if (!Number.isFinite(ms) || ms <= listedMs) return false;
+    if (!Number.isFinite(ms) || ms <= effectiveOpenMs) return false;
     if (!Number.isFinite(cutoffMs)) return true;
     // Date-only strings represent the UTC calendar day [00:00Z, 23:59:59.999Z]:
     // allow same-day before cutoff (startOfDay <= cutoffMs), block next-day.
@@ -2220,7 +2231,7 @@ export async function runFactChecks(
 
   // ---- Phase 1: ALL zero-cost deterministic checks FIRST (fail closed).
   // A deterministic rejection NEVER spends a checker call.
-  if (!publishedAfterMarketOpened(market, candidate)) {
+  if (!publishedAfterMarketOpened(market, candidate, nowMs)) {
     failed.push("publishedAfterMarketOpened");
   }
   // Same-market 6h cooldown — never burn two slots on one market.
