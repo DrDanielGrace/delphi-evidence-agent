@@ -11,8 +11,15 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import { DelphiDb } from "../src/db/sqlite.js";
-import { CheckerUnavailableError } from "../src/llm/providerRouter.js";
+import type { Config } from "../src/config/env.js";
+import type { DeepSeekClient } from "../src/llm/deepseek.js";
 import {
+  CheckerUnavailableError,
+  ProviderRouter,
+} from "../src/llm/providerRouter.js";
+import {
+  CONSOLIDATED_CHECK_SCHEMA,
+  normalizeCheckerResult,
   runFactChecks,
   type ConsolidatedCheckResult,
   type FactCheckCandidate,
@@ -280,6 +287,266 @@ describe("checker score coercion — boolean crit / 0-100 conf", () => {
     const res = await runFactChecks(d, m(), cand());
     expect(res.pass).toBe(false);
     expect(res.failed).toContain("hitsResolutionCriteria");
+    db.close();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 3. checkGateJson responseSchema — Gemini generationConfig + 400 fallthrough
+// ---------------------------------------------------------------------------
+describe("checkGateJson responseSchema", () => {
+  const geminiCfg = {
+    geminiApiKey: "gk",
+    geminiModel: "gemini-flash-lite",
+    deepseekModel: "deepseek-flash",
+  } as unknown as Config;
+  const dsStub = () =>
+    ({
+      generateJson: vi.fn(async () => ({
+        data: verdict({}),
+        usage: { promptTokens: 1, completionTokens: 1, cachedTokens: 0, costUsd: 0 },
+      })),
+    }) as unknown as DeepSeekClient;
+  const geminiResponse = (data: unknown) =>
+    new Response(
+      JSON.stringify({
+        candidates: [
+          { content: { parts: [{ text: JSON.stringify(data) }] } },
+        ],
+      }),
+      { status: 200 },
+    );
+
+  it("forwards responseSchema inside generationConfig alongside mimeType + temperature", async () => {
+    const fetchFn = vi.fn(
+      async (_u: unknown, _init?: RequestInit) =>
+        geminiResponse(verdict({})),
+    );
+    const router = new ProviderRouter(geminiCfg, undefined, {
+      fetchFn,
+      deepseek: dsStub(),
+      sleep: async () => {},
+    });
+    const schema = { type: "OBJECT", properties: { ok: { type: "BOOLEAN" } } };
+    const r = await router.checkGateJson<{ source_supports_fact?: boolean }>(
+      "p",
+      { label: "t", responseSchema: schema },
+    );
+    expect(r.provider).toBe("gemini_lite");
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(
+      String(fetchFn.mock.calls[0]![1]?.body),
+    ) as { generationConfig?: Record<string, unknown> };
+    expect(body.generationConfig?.responseMimeType).toBe("application/json");
+    expect(body.generationConfig?.temperature).toBe(0.2);
+    expect(body.generationConfig?.responseSchema).toEqual(schema);
+  });
+
+  it("omits responseSchema from generationConfig when not supplied", async () => {
+    const fetchFn = vi.fn(
+      async (_u: unknown, _init?: RequestInit) =>
+        geminiResponse(verdict({})),
+    );
+    const router = new ProviderRouter(geminiCfg, undefined, {
+      fetchFn,
+      deepseek: dsStub(),
+      sleep: async () => {},
+    });
+    await router.checkGateJson("p", { label: "t" });
+    const body = JSON.parse(
+      String(fetchFn.mock.calls[0]![1]?.body),
+    ) as { generationConfig?: Record<string, unknown> };
+    expect(body.generationConfig?.responseSchema).toBeUndefined();
+  });
+
+  it("HTTP 400 with responseSchema warns and falls through cleanly to DeepSeek", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fetchFn = vi.fn(
+      async () => new Response("Invalid JSON schema", { status: 400 }),
+    );
+    const ds = dsStub();
+    const router = new ProviderRouter(geminiCfg, undefined, {
+      fetchFn,
+      deepseek: ds,
+      sleep: async () => {},
+    });
+    const r = await router.checkGateJson<{ source_supports_fact?: boolean }>(
+      "p",
+      { label: "t", responseSchema: CONSOLIDATED_CHECK_SCHEMA },
+    );
+    expect(r.provider).toBe("deepseek");
+    expect(r.data.source_supports_fact).toBe(true);
+    expect(ds.generateJson).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "HTTP 400 with responseSchema on model=gemini-flash-lite",
+      ),
+    );
+    warn.mockRestore();
+  });
+
+  it("getCheckerOutcome forwards CONSOLIDATED_CHECK_SCHEMA on every checker call", async () => {
+    const db = new DelphiDb(":memory:");
+    const { d, checkGateJson } = deps(db, (o) => ({
+      data: verdict({}),
+      provider: o?.onlyProvider ?? "gemini_lite",
+    }));
+    const res = await runFactChecks(d, m(), cand());
+    expect(res.pass).toBe(true);
+    expect(checkGateJson).toHaveBeenCalled();
+    for (const c of checkGateJson.mock.calls) {
+      expect(
+        (c[1] as { responseSchema?: unknown }).responseSchema,
+      ).toBe(CONSOLIDATED_CHECK_SCHEMA);
+    }
+    db.close();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 4. normalizeCheckerResult — array + single-key wrapper unwrapping
+// ---------------------------------------------------------------------------
+describe("normalizeCheckerResult unwrapping", () => {
+  it("unwraps [verdict] arrays", () => {
+    const r = normalizeCheckerResult([verdict({})]);
+    expect(r?.source_supports_fact).toBe(true);
+    expect(r?.exact_entity_match).toBe(true);
+    expect(r?.matches_resolution_criteria).toBe(0.9);
+  });
+
+  it("unwraps {result}/{data}/{verdict} single-key wrappers", () => {
+    for (const key of ["result", "data", "verdict"] as const) {
+      const r = normalizeCheckerResult({ [key]: verdict({}) });
+      expect(r?.source_supports_fact).toBe(true);
+      expect(r?.exact_entity_match).toBe(true);
+    }
+  });
+
+  it("does NOT unwrap a single-key wrapper whose inner has no checker fields", () => {
+    const r = normalizeCheckerResult({ result: { unrelated: 1 } });
+    expect(r?.source_supports_fact).toBeUndefined();
+    expect(r?.exact_entity_match).toBeUndefined();
+  });
+
+  it("keeps source_supports_fact strictly fail-closed inside wrappers", () => {
+    expect(
+      normalizeCheckerResult({
+        result: verdict({ source_supports_fact: "true" as never }),
+      })?.source_supports_fact,
+    ).toBeUndefined();
+    expect(
+      normalizeCheckerResult({
+        data: verdict({ source_supports_fact: 1 as never }),
+      })?.source_supports_fact,
+    ).toBeUndefined();
+    expect(
+      normalizeCheckerResult({
+        verdict: verdict({ source_supports_fact: false }),
+      })?.source_supports_fact,
+    ).toBe(false);
+  });
+
+  it("returns null for empty arrays, non-objects and array-of-array", () => {
+    expect(normalizeCheckerResult([])).toBeNull();
+    expect(normalizeCheckerResult([[]])).toBeNull();
+    expect(normalizeCheckerResult(null)).toBeNull();
+    expect(normalizeCheckerResult("nope")).toBeNull();
+    expect(normalizeCheckerResult(42)).toBeNull();
+  });
+
+  it("array + wrapper payloads pass runFactChecks end-to-end", async () => {
+    for (const payload of [
+      [verdict({})],
+      { result: verdict({}) },
+      { data: verdict({}) },
+    ]) {
+      const db = new DelphiDb(":memory:");
+      const { d } = deps(db, (o) => ({
+        data: payload as never,
+        provider: o?.onlyProvider ?? "gemini_lite",
+      }));
+      const res = await runFactChecks(d, m(), cand());
+      expect(res.pass).toBe(true);
+      db.close();
+    }
+  });
+
+  it("source_supports_fact:'true' inside a wrapper still fails runFactChecks", async () => {
+    const db = new DelphiDb(":memory:");
+    const { d } = deps(db, (o) => ({
+      data: {
+        result: verdict({ source_supports_fact: "true" as never }),
+      } as never,
+      provider: o?.onlyProvider ?? "gemini_lite",
+    }));
+    const res = await runFactChecks(d, m(), cand());
+    expect(res.pass).toBe(false);
+    db.close();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 5. [checker-zero] malformed log — raw top-level keys/shape in keys=...
+// ---------------------------------------------------------------------------
+describe("checker-zero malformed keys logging", () => {
+  it("logs keys=<top-level keys> when a malformed object defers", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const db = new DelphiDb(":memory:");
+    const { d } = deps(
+      db,
+      () => ({
+        data: { verdict: "nope", extra: 1 } as never,
+        provider: "gemini_lite",
+      }),
+      { onlyCheckerProvider: "gemini_lite" },
+    );
+    const res = await runFactChecks(d, m(), cand());
+    expect(res.checkerUnavailable).toBe(true);
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "reason=malformed_or_empty_json keys=verdict,extra",
+      ),
+    );
+    log.mockRestore();
+    db.close();
+  });
+
+  it("logs keys=array(N)[...] for malformed array payloads", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const db = new DelphiDb(":memory:");
+    const { d } = deps(
+      db,
+      () => ({
+        data: [{ garbage: 1 }] as never,
+        provider: "gemini_lite",
+      }),
+      { onlyCheckerProvider: "gemini_lite" },
+    );
+    const res = await runFactChecks(d, m(), cand());
+    expect(res.checkerUnavailable).toBe(true);
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "reason=malformed_or_empty_json keys=array(1)[garbage]",
+      ),
+    );
+    log.mockRestore();
+    db.close();
+  });
+
+  it("logs keys=<empty> for empty-object payloads", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const db = new DelphiDb(":memory:");
+    const { d } = deps(
+      db,
+      () => ({ data: {} as never, provider: "gemini_lite" }),
+      { onlyCheckerProvider: "gemini_lite" },
+    );
+    const res = await runFactChecks(d, m(), cand());
+    expect(res.checkerUnavailable).toBe(true);
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining("reason=malformed_or_empty_json keys=<empty>"),
+    );
+    log.mockRestore();
     db.close();
   });
 });

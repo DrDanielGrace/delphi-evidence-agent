@@ -406,6 +406,7 @@ export class ProviderRouter {
     mode: QuotaMode = "background",
     timeoutMs?: number,
     maxAttempts?: number,
+    responseSchema?: Record<string, unknown>,
   ): Promise<T> {
     const specName = "gemini_lite";
     if (!this.cfg.geminiApiKey) throw new ProviderError(specName, "GEMINI_API_KEY not configured");
@@ -419,7 +420,11 @@ export class ProviderRouter {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           contents: [{ parts: [{ text: cappedPrompt }] }],
-          generationConfig: { temperature: 0.2, responseMimeType: "application/json" },
+          generationConfig: {
+            temperature: 0.2,
+            responseMimeType: "application/json",
+            ...(responseSchema ? { responseSchema } : {}),
+          },
         }),
         signal: AbortSignal.timeout(timeoutMs ?? 60_000),
       });
@@ -428,7 +433,11 @@ export class ProviderRouter {
         throw new RateLimitSignal(this.retryAfterMs(res, spec));
       }
       if (!res.ok) {
-        throw new ProviderError(specName, `HTTP ${res.status}: ${(await res.text()).slice(0, 160)}`, res.status);
+        const errBody = (await res.text()).slice(0, 160);
+        if (res.status === 400 && responseSchema) {
+          console.warn(`[gemini_lite] HTTP 400 with responseSchema on model=${model}: ${errBody}`);
+        }
+        throw new ProviderError(specName, `HTTP ${res.status}: ${errBody}`, res.status);
       }
       const json = (await res.json()) as {
         candidates?: { content?: { parts?: { text?: string }[] } }[];
@@ -725,6 +734,8 @@ export class ProviderRouter {
        * the SAME checker that passed — NEVER a second model fallback).
        */
       onlyProvider?: "gemini_lite" | "deepseek";
+      /** Strict Gemini responseSchema — shapes the checker JSON output. */
+      responseSchema?: Record<string, unknown>;
     } = {},
   ): Promise<{ data: T; provider: ProviderName; model?: string }> {
     const mode = opts.mode ?? "background";
@@ -740,6 +751,7 @@ export class ProviderRouter {
             mode,
             CHECKER_GEMINI_TIMEOUT_MS,
             1,
+            opts.responseSchema,
           ),
       },
       {

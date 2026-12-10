@@ -67,6 +67,39 @@ export interface ConsolidatedCheckResult {
   reason?: string;
 }
 
+/**
+ * Strict Gemini responseSchema for the consolidated checker — pins the
+ * output to exactly these 10 fields so malformed/empty payloads can't
+ * slip through generation. Forwarded via checkGateJson's responseSchema.
+ */
+export const CONSOLIDATED_CHECK_SCHEMA: Record<string, unknown> = {
+  type: "OBJECT",
+  properties: {
+    source_supports_fact: { type: "BOOLEAN" },
+    exact_entity_match: { type: "BOOLEAN" },
+    exact_event_match: { type: "BOOLEAN" },
+    matches_resolution_criteria: { type: "NUMBER" },
+    adds_new_fact: { type: "BOOLEAN" },
+    likely_duplicate: { type: "BOOLEAN" },
+    adds_material_value: { type: "BOOLEAN" },
+    expected_verdict: { type: "STRING" },
+    confidence: { type: "NUMBER" },
+    reason: { type: "STRING" },
+  },
+  required: [
+    "source_supports_fact",
+    "exact_entity_match",
+    "exact_event_match",
+    "matches_resolution_criteria",
+    "adds_new_fact",
+    "likely_duplicate",
+    "adds_material_value",
+    "expected_verdict",
+    "confidence",
+    "reason",
+  ],
+};
+
 export interface FactCheckCandidate {
   claim?: string | null;
   dateUtc?: string | null;
@@ -1552,23 +1585,78 @@ export function coerceUnitScore(raw: unknown): number | undefined {
   return undefined;
 }
 
+/** Fields a real consolidated checker payload must contain. */
+const CHECKER_RESULT_FIELDS = new Set([
+  "source_supports_fact",
+  "exact_entity_match",
+  "matches_exact_subject",
+  "exact_event_match",
+  "matches_resolution_criteria",
+  "adds_new_fact",
+  "likely_duplicate",
+  "adds_material_value",
+  "expected_verdict",
+  "confidence",
+  "reason",
+]);
+
 /**
- * Normalize a raw checker payload: coerce boolean / 0–100 `crit` & `conf`
- * fields into unit scores. `source_supports_fact` is NEVER coerced — it
- * stays strictly `=== true` (fail-closed on false or missing).
+ * Normalize a raw checker payload: unwrap `[{...}]` arrays and single-key
+ * wrappers (`{result:{...}}`, `{data:{...}}`, `{verdict:{...}}`), coerce
+ * boolean / 0–100 `crit` & `conf` fields into unit scores.
+ * `source_supports_fact` is NEVER coerced — it stays strictly `=== true`
+ * (fail-closed on false, `"true"`, `1`, or missing).
  */
 export function normalizeCheckerResult(
-  v: ConsolidatedCheckResult | null | undefined,
+  v: unknown,
 ): ConsolidatedCheckResult | null {
-  if (!v || typeof v !== "object") return null;
-  const raw = v as Record<string, unknown>;
+  let cur: unknown = v;
+  if (Array.isArray(cur)) cur = cur[0];
+  if (!cur || typeof cur !== "object" || Array.isArray(cur)) return null;
+  let raw = cur as Record<string, unknown>;
+  const keys = Object.keys(raw);
+  if (keys.length === 1) {
+    const inner = raw[keys[0]!];
+    if (
+      inner &&
+      typeof inner === "object" &&
+      !Array.isArray(inner) &&
+      Object.keys(inner).some((k) => CHECKER_RESULT_FIELDS.has(k))
+    ) {
+      raw = inner as Record<string, unknown>;
+    }
+  }
   return {
-    ...v,
+    ...(raw as ConsolidatedCheckResult),
+    source_supports_fact:
+      raw.source_supports_fact === true
+        ? true
+        : raw.source_supports_fact === false
+          ? false
+          : undefined,
     matches_resolution_criteria: coerceUnitScore(
       raw.matches_resolution_criteria,
     ),
     confidence: coerceUnitScore(raw.confidence),
   };
+}
+
+/** Compact shape descriptor for malformed checker payloads in logs. */
+function describeRawShape(v: unknown): string {
+  if (v === null) return "null";
+  if (v === undefined) return "undefined";
+  if (Array.isArray(v)) {
+    const first: unknown = v[0];
+    if (first && typeof first === "object" && !Array.isArray(first)) {
+      return `array(${v.length})[${Object.keys(first).join(",")}]`;
+    }
+    return `array(${v.length})`;
+  }
+  if (typeof v === "object") {
+    const keys = Object.keys(v);
+    return keys.length === 0 ? "<empty>" : keys.slice(0, 12).join(",");
+  }
+  return typeof v;
 }
 
 function isMalformedCheckerResult(
@@ -1598,15 +1686,23 @@ async function getCheckerOutcome(
   deps.consolidatedCheck = outcome;
   if (!deps.router) return outcome;
   const prompt = buildConsolidatedCheckPrompt(deps, market, candidate);
-  const callChecker = (
+  let lastRawData: unknown;
+  const callChecker = async (
     label: string,
     onlyProvider: "deepseek" | "gemini_lite" | undefined,
-  ) =>
-    deps.router!.checkGateJson<ConsolidatedCheckResult>(prompt, {
-      label,
-      mode: deps.mode,
-      onlyProvider,
-    });
+  ) => {
+    const r = await deps.router!.checkGateJson<ConsolidatedCheckResult>(
+      prompt,
+      {
+        label,
+        mode: deps.mode,
+        onlyProvider,
+        responseSchema: CONSOLIDATED_CHECK_SCHEMA,
+      },
+    );
+    lastRawData = r.data;
+    return r;
+  };
   try {
     const res = await callChecker(
       "consolidated_check",
@@ -1660,7 +1756,7 @@ async function getCheckerOutcome(
         // STILL malformed after retry + fallback — defer the candidate
         // instead of caching a false failure.
         console.log(
-          `[checker-zero] market=${market.address} provider=${outcome.provider ?? "?"} reason=malformed_or_empty_json`,
+          `[checker-zero] market=${market.address} provider=${outcome.provider ?? "?"} reason=malformed_or_empty_json keys=${describeRawShape(lastRawData)}`,
         );
         outcome.unavailable = true;
         outcome.result = null;
