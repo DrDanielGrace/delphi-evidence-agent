@@ -430,3 +430,17 @@ describe("subq", () => {
     expect(fallbackPrompt.length).toBeLessThanOrEqual(MAX_PROMPT_CHARS);
   });
 });
+it('keeps both ends of an opted-in archive without changing normal requests', async () => {
+  const inputs: string[] = [];
+  const client = new SubQClient(testCfg(), undefined, { fetchFn: async (_url, init) => {
+    inputs.push(JSON.parse(String(init?.body)).messages[0].content);
+    return chatOk({ ok: true });
+  } });
+  const prompt = 'start' + 'x'.repeat(800_000) + 'end';
+  await client.generateJson({ prompt, task: 'extract', fullArchive: true });
+  await client.generateJson({ prompt, task: 'extract' });
+  expect(inputs[0]).toBe(prompt);
+  expect(inputs[1]).toBe(prompt.slice(0, 800_000));
+  await expect(client.generateJson({ prompt: 'x'.repeat(10_000_001), task: 'extract', fullArchive: true })).rejects.toThrow(/transport guard/);
+  expect(inputs).toHaveLength(2);
+});

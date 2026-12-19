@@ -1,0 +1,171 @@
+{
+  "receipt": {
+    "model": "subq-savant-1.4",
+    "hash": "7dd3c38adf930d148fdf04879cbf2c5a513a85825fbf5e3b137e6119bc9b709e",
+    "data": {
+      "pairs": [
+        {
+          "a": {
+            "date": "20150917",
+            "n": 5,
+            "text": "Labor market conditions continued to improve, but labor compensation gains were modest."
+          },
+          "b": {
+            "date": "20161102",
+            "n": 3,
+            "text": "labor market conditions continued to strengthen in recent months. Consumer price inflation increased further above its pace early in the year but was still running below the Committee's longer-run objective of 2 percent"
+          },
+          "contrast": "Both holds note labor-market strengthening; 2015 cited modest compensation gains, 2016 still-low inflation, and 2018 solid activity. Wage and price restraint remains the common puzzle.",
+          "other": {
+            "date": "20180613",
+            "n": 4,
+            "text": "labor market conditions continued to strengthen in recent months, and that real gross domestic product (GDP) appeared to be rising at a solid rate in the first half of the year"
+          },
+          "title": "Labor-market gains with restrained wages and prices"
+        },
+        {
+          "a": {
+            "date": "20160427",
+            "n": 4,
+            "text": "labor market conditions improved further in the first quarter even though growth in real gross domestic product (GDP) appeared to have slowed"
+          },
+          "b": {
+            "date": "20151028",
+            "n": 4,
+            "text": "real GDP was increasing at a moderate pace, but that the improvement in labor market conditions had slowed somewhat in recent months"
+          },
+          "contrast": "Both holds weigh labor-market gains against output momentum: 2016 saw labor conditions improve while GDP slowed; 2015 saw the improvement itself slow. The 2014 excerpt shows a similar partial improvement.",
+          "other": {
+            "date": "20140917",
+            "n": 6,
+            "text": "Labor market conditions improved a little further, although the unemployment rate was essentially unchanged over the intermeeting period."
+          },
+          "title": "Labor-market improvement against output momentum"
+        },
+        {
+          "a": {
+            "date": "20160727",
+            "n": 32,
+            "text": "Participants viewed the near-term risks to the U.S. economic outlook as having diminished."
+          },
+          "b": {
+            "date": "20190619",
+            "n": 31,
+            "text": "Participants judged that uncertainties and downside risks surrounding the economic outlook had increased significantly over recent weeks."
+          },
+          "contrast": "2016 judged near-term risks diminished; 2019 judged them significantly increased amid uncertainties; 2020 found the outlook profoundly uncertain. Together they show how quickly risk assessments can reverse.",
+          "other": {
+            "date": "20200315",
+            "n": 33,
+            "text": "All participants viewed the near-term U.S. economic outlook as having deteriorated sharply in recent weeks and as having become profoundly uncertain."
+          },
+          "title": "Risk reassessment around global shocks"
+        }
+      ]
+    },
+    "latencyMs": 198431,
+    "usage": {
+      "promptTokens": 1044679,
+      "completionTokens": 13677,
+      "cachedTokens": 1044608
+    }
+  },
+  "pairs": [
+    {
+      "title": "Labor-market gains with restrained wages and prices",
+      "contrast": "Both holds note labor-market strengthening; 2015 cited modest compensation gains, 2016 still-low inflation, and 2018 solid activity. Wage and price restraint remains the common puzzle.",
+      "a": {
+        "date": "20150917",
+        "n": 5,
+        "text": "Labor market conditions continued to improve, but labor compensation gains were modest.",
+        "originalN": 5,
+        "url": "https://www.federalreserve.gov/monetarypolicy/fomcminutes20150917.htm",
+        "paragraphHash": "0233e5b4f83bdaba9eee9676ff5d8801f151d83027c2a6d23b9880214bc1de92",
+        "inSearch": false
+      },
+      "b": {
+        "date": "20161102",
+        "n": 3,
+        "text": "labor market conditions continued to strengthen in recent months. Consumer price inflation increased further above its pace early in the year but was still running below the Committee's longer-run objective of 2 percent",
+        "originalN": 3,
+        "url": "https://www.federalreserve.gov/monetarypolicy/fomcminutes20161102.htm",
+        "paragraphHash": "36fefa6d59df0cec51062544c24856161471f85bad009b210023d466d139f5ff",
+        "inSearch": false
+      },
+      "other": {
+        "date": "20180613",
+        "n": 4,
+        "text": "labor market conditions continued to strengthen in recent months, and that real gross domestic product (GDP) appeared to be rising at a solid rate in the first half of the year",
+        "originalN": 4,
+        "url": "https://www.federalreserve.gov/monetarypolicy/fomcminutes20180613.htm",
+        "paragraphHash": "ecf496d56085231f2efb49e58e9aea6daab0cca0dbb35a1b90d55e509b6040ae",
+        "inSearch": false
+      }
+    },
+    {
+      "title": "Labor-market improvement against output momentum",
+      "contrast": "Both holds weigh labor-market gains against output momentum: 2016 saw labor conditions improve while GDP slowed; 2015 saw the improvement itself slow. The 2014 excerpt shows a similar partial improvement.",
+      "a": {
+        "date": "20160427",
+        "n": 4,
+        "text": "labor market conditions improved further in the first quarter even though growth in real gross domestic product (GDP) appeared to have slowed",
+        "originalN": 4,
+        "url": "https://www.federalreserve.gov/monetarypolicy/fomcminutes20160427.htm",
+        "paragraphHash": "524208ba68744ba1a806da91368f87a197ceab8367b636f40b031934b01cd5ad",
+        "inSearch": false
+      },
+      "b": {
+        "date": "20151028",
+        "n": 4,
+        "text": "real GDP was increasing at a moderate pace, but that the improvement in labor market conditions had slowed somewhat in recent months",
+        "originalN": 4,
+        "url": "https://www.federalreserve.gov/monetarypolicy/fomcminutes20151028.htm",
+        "paragraphHash": "36d7e8749f295eedacee7fc05e062aab66f4ea6f6c8bcd5f323d2df5400d3eb8",
+        "inSearch": false
+      },
+      "other": {
+        "date": "20140917",
+        "n": 6,
+        "text": "Labor market conditions improved a little further, although the unemployment rate was essentially unchanged over the intermeeting period.",
+        "originalN": 6,
+        "url": "https://www.federalreserve.gov/monetarypolicy/fomcminutes20140917.htm",
+        "paragraphHash": "e970ceff5ad4b380172ecef144b1bf57944f4b2a6007d88ebacce79f13301398",
+        "inSearch": false
+      }
+    },
+    {
+      "title": "Risk reassessment around global shocks",
+      "contrast": "2016 judged near-term risks diminished; 2019 judged them significantly increased amid uncertainties; 2020 found the outlook profoundly uncertain. Together they show how quickly risk assessments can reverse.",
+      "a": {
+        "date": "20160727",
+        "n": 32,
+        "text": "Participants viewed the near-term risks to the U.S. economic outlook as having diminished.",
+        "originalN": 32,
+        "url": "https://www.federalreserve.gov/monetarypolicy/fomcminutes20160727.htm",
+        "paragraphHash": "c6ea6487372039c0d6cdf3aae0e143fbd943519acb91954e878fd31f45788e70",
+        "inSearch": false
+      },
+      "b": {
+        "date": "20190619",
+        "n": 31,
+        "text": "Participants judged that uncertainties and downside risks surrounding the economic outlook had increased significantly over recent weeks.",
+        "originalN": 31,
+        "url": "https://www.federalreserve.gov/monetarypolicy/fomcminutes20190619.htm",
+        "paragraphHash": "55f2941ffe997d81bacd2b342bc6d34121994905ad1d3e67024d415f3b37effb",
+        "inSearch": false
+      },
+      "other": {
+        "date": "20200315",
+        "n": 33,
+        "text": "All participants viewed the near-term U.S. economic outlook as having deteriorated sharply in recent weeks and as having become profoundly uncertain.",
+        "originalN": 33,
+        "url": "https://www.federalreserve.gov/monetarypolicy/fomcminutes20200315.htm",
+        "paragraphHash": "1ca2c844547e3bad9dfde73d40ae3cde76a00d32434378372cff92d112691f5a",
+        "inSearch": false
+      }
+    }
+  ],
+  "checked": 9,
+  "outside": 9,
+  "relocated": 0
+}

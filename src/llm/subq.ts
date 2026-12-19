@@ -3,6 +3,8 @@ import type { DelphiDb } from "../db/sqlite.js";
 import { stripToJson } from "./gemini.js";
 import type { SearchResult } from "../sources/search.js";
 
+type SubQConfig = Pick<Config, "subqApiKey" | "subqModel">;
+
 export type SubQMode = "off" | "shadow" | "primary";
 export type SubQTask =
   | "query-plan"
@@ -51,7 +53,7 @@ interface SubQUsage {
  * surprise paid endpoint can NEVER stall or bill the rest of the pipeline.
  */
 export class SubQClient {
-  private cfg: Config;
+  private cfg: SubQConfig;
   private db?: DelphiDb;
   private fetchFn: typeof fetch;
   private onAlert?: (msg: string) => void;
@@ -62,7 +64,7 @@ export class SubQClient {
   private pausedUntilMs = 0;
 
   constructor(
-    cfg: Config,
+    cfg: SubQConfig,
     db?: DelphiDb,
     opts: { fetchFn?: typeof fetch; onAlert?: (msg: string) => void } = {},
   ) {
@@ -188,12 +190,18 @@ export class SubQClient {
     task: SubQTask;
     jsonSchema?: { name: string; schema: Record<string, unknown> };
     label?: string;
+    /** Opt in only for full archive reviews. Reject overflow instead of clipping. */
+    fullArchive?: boolean;
     /** Caller abort (hedge-race loser) — never trips the circuit breaker. */
     signal?: AbortSignal;
   }): Promise<{ data: T; latencyMs: number; usage: SubQUsage }> {
     this.preflight();
     const effort = "low";
-    const prompt = args.prompt.slice(0, SUBQ_MAX_INPUT_CHARS);
+    if (args.fullArchive && args.prompt.length > 10_000_000) {
+      throw new SubQError("Archive exceeds the 10M character transport guard");
+    }
+    const prompt = args.fullArchive ? args.prompt : args.prompt.slice(0, SUBQ_MAX_INPUT_CHARS);
+    const timeoutMs = args.fullArchive ? 300_000 : SUBQ_TIMEOUT_MS;
     const t0 = Date.now();
     await this.acquire();
     try {
@@ -223,8 +231,8 @@ export class SubQClient {
             : {}),
         }),
         signal: args.signal
-          ? AbortSignal.any([AbortSignal.timeout(SUBQ_TIMEOUT_MS), args.signal])
-          : AbortSignal.timeout(SUBQ_TIMEOUT_MS),
+          ? AbortSignal.any([AbortSignal.timeout(timeoutMs), args.signal])
+          : AbortSignal.timeout(timeoutMs),
       });
       const text = await res.text();
       let body: Record<string, unknown> = {};

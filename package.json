@@ -5,6 +5,8 @@
   "type": "module",
   "description": "CG Research Delphi evidence mining agent",
   "scripts": {
+    "history": "tsx src/cli/history.ts",
+    "corpus": "tsx src/cli/fullCorpus.ts",
     "typecheck": "tsc --noEmit",
     "build": "tsc",
     "test": "vitest run",

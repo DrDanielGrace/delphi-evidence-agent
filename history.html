@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Delphi Evidence Agent — When the Fed held, what happened next?</title>
+<style>
+  :root{
+    --ivory:#f5efdf;
+    --ink:#16233f;
+    --ink-soft:#4a5878;
+    --teal:#0f5f5b;
+    --rust:#a13d28;
+    --mono:'Courier New',monospace;
+    --hair:rgba(22,35,63,.45);
+    --card:rgba(255,255,255,.45);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    background:var(--ivory);color:var(--ink);
+    font-family:Georgia,'Times New Roman',serif;
+    padding:34px 42px 30px;
+    background-image:repeating-linear-gradient(0deg,transparent 0 29px,rgba(22,35,63,.035) 29px 30px);
+  }
+  .wrap{max-width:1360px;margin:0 auto}
+  header{
+    display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:6px;
+    font:700 14px var(--mono);letter-spacing:.24em;color:var(--ink);
+    border-bottom:3px double var(--ink);padding-bottom:10px;
+  }
+  header .right{letter-spacing:.1em;font-size:11px;color:var(--ink-soft)}
+  h1{font-size:clamp(30px,4.4vw,52px);font-weight:900;letter-spacing:-.015em;margin:24px 0 8px;line-height:1.08}
+  .sub{font-size:18px;font-style:italic;color:var(--ink-soft);max-width:75ch;margin-bottom:18px}
+  .hero{
+    display:flex;flex-wrap:wrap;gap:0;border-top:1px solid var(--ink);border-bottom:1px solid var(--ink);
+    margin-bottom:22px;
+  }
+  .hero .stat{padding:10px 26px 10px 0;margin-right:26px;border-right:1px solid var(--hair)}
+  .hero .stat:last-child{border-right:0}
+  .hero .num{font-size:30px;font-weight:900;color:var(--ink)}
+  .hero .num small{font-size:15px;font-weight:400}
+  .hero .lbl{font:700 10.5px var(--mono);letter-spacing:.12em;color:var(--ink-soft);text-transform:uppercase}
+  .tabs{display:flex;gap:8px;margin-bottom:20px;flex-wrap:wrap}
+  .tabs button{
+    font:700 13px var(--mono);letter-spacing:.08em;color:var(--ink);
+    background:transparent;border:1px solid var(--ink);padding:8px 18px;cursor:pointer;border-radius:2px;
+  }
+  .tabs button[aria-pressed="true"]{background:var(--ink);color:var(--ivory)}
+
+  /* ---- timeline ---- */
+  .strip{
+    display:grid;grid-template-columns:repeat(17,minmax(0,1fr));gap:2px;
+    border:1px solid var(--hair);background:var(--card);padding:14px 12px 8px;margin-bottom:6px;
+  }
+  .year{display:flex;flex-direction:column;align-items:center;gap:5px}
+  .year .ticks{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));width:100%;padding:0 3px;gap:2px;justify-items:center;height:44px;align-items:center}
+  .tick{width:3px;height:22px;background:var(--ink);opacity:.35;border-radius:1px}
+  .tickbtn{
+    width:100%;max-width:9px;height:40px;border:0;border-radius:2px;cursor:pointer;padding:0;
+    border-bottom:3px solid transparent;
+  }
+  .tickbtn.raise{background:var(--teal)}
+  .tickbtn.cut{background:var(--rust)}
+  .tickbtn[aria-pressed="true"]{outline:2px solid var(--ink);outline-offset:1px;height:44px}
+  .year .yl{font:700 10px var(--mono);color:var(--ink-soft)}
+  .legend{display:flex;gap:22px;font:700 11px var(--mono);color:var(--ink-soft);margin:4px 0 18px;flex-wrap:wrap}
+  .legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+  .legend .n i{background:var(--ink);opacity:.35;width:4px}
+  .legend .r i{background:var(--teal)}
+  .legend .c i{background:var(--rust)}
+
+  .split{display:grid;grid-template-columns:minmax(300px,5fr) minmax(0,7fr);gap:26px;align-items:start}
+  .rows{display:flex;flex-direction:column}
+  .rowbtn{
+    display:flex;align-items:baseline;gap:12px;width:100%;text-align:left;cursor:pointer;
+    font-family:inherit;background:transparent;color:var(--ink);
+    border:0;border-bottom:1px solid var(--hair);padding:9px 6px;font-size:15px;
+  }
+  .rowbtn:hover{background:rgba(22,35,63,.05)}
+  .rowbtn[aria-pressed="true"]{background:rgba(15,95,91,.08);border-left:4px solid var(--ink);padding-left:8px}
+  .rowbtn .d{font-weight:900;font-size:16px;min-width:86px}
+  .rowbtn .w{flex:1;font-style:italic;color:var(--ink-soft);font-size:13.5px}
+  .rowbtn .m{font:700 12px var(--mono);white-space:nowrap}
+  .rowbtn .m.yes{color:var(--teal)}
+  .rowbtn .m.no{color:var(--rust)}
+  .detail{
+    border:1px solid var(--hair);background:var(--card);padding:20px 24px 16px;
+    box-shadow:2px 2px 0 rgba(22,35,63,.12);
+  }
+  .detail h2{font-size:26px;margin-bottom:2px}
+  .detail .verdict{font-size:19px;font-weight:900;margin-bottom:14px}
+  .detail .verdict.raise{color:var(--teal)}
+  .detail .verdict.cut{color:var(--rust)}
+  .quote{border-left:3px solid var(--ink);padding:8px 0 8px 14px;margin-bottom:13px}
+  .quote .ql{font:700 10.5px var(--mono);letter-spacing:.1em;color:var(--ink-soft);text-transform:uppercase;margin-bottom:4px}
+  .quote .qt{font-size:15.5px;font-style:italic;line-height:1.45;color:#25355c}
+  .quote a{font:700 11.5px var(--mono);color:var(--teal);text-decoration:none;letter-spacing:.06em}
+  .quote a:hover{text-decoration:underline}
+  .guide{font-size:12.5px;color:var(--ink-soft);border-top:1px solid var(--hair);padding-top:9px;margin-top:4px;line-height:1.5}
+  .foot{
+    margin-top:26px;padding-top:10px;border-top:1px solid var(--ink);
+    font:700 11px var(--mono);letter-spacing:.06em;color:var(--ink-soft);
+  }
+
+  /* ---- compare ---- */
+  .arms{display:grid;grid-template-columns:1fr 1fr;gap:26px;margin-bottom:22px}
+  .arm{border:1px solid var(--hair);background:var(--card);padding:18px 22px}
+  .arm h3{font-size:20px;margin-bottom:10px}
+  .arm .score{font-size:44px;font-weight:900;line-height:1}
+  .arm .score small{font-size:20px;font-weight:400}
+  .arm dl{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:13.5px;margin-top:12px}
+  .arm dt{font:700 10.5px var(--mono);letter-spacing:.08em;color:var(--ink-soft);text-transform:uppercase;padding-top:2px}
+  .arm dd{margin:0}
+  .grid9{border:1px solid var(--hair);background:var(--card);padding:14px 18px;margin-bottom:18px}
+  .grid9 table{width:100%;border-collapse:collapse;font-size:13.5px}
+  .grid9 th{font:700 10.5px var(--mono);letter-spacing:.08em;color:var(--ink-soft);text-transform:uppercase;text-align:left;padding:5px 8px;border-bottom:1px solid var(--ink)}
+  .grid9 td{padding:5px 8px;border-bottom:1px solid var(--hair)}
+  .grid9 td.ok{color:var(--teal);font-weight:700}
+  .grid9 td.miss{color:var(--rust)}
+  .explain{font-size:14px;color:var(--ink-soft);line-height:1.55;max-width:95ch}
+  .hidden{display:none}
+
+  @media (max-width:760px){
+    body{padding:18px 14px 24px}
+    .split,.arms{grid-template-columns:1fr}
+    .strip{grid-template-columns:repeat(17,minmax(0,1fr));padding:8px 5px 5px}
+    .tick{width:2px;height:16px}
+    .tickbtn{width:8px;height:28px}
+    .tickbtn[aria-pressed="true"]{height:32px}
+    .year .yl{font-size:7.5px}
+    .hero .stat{padding-right:14px;margin-right:14px}
+    .hero .num{font-size:22px}
+    .rowbtn{flex-wrap:wrap;gap:5px}
+    .rowbtn .w{min-width:90px}
+    .rowbtn .m{font-size:10px}
+    .hero .stat{max-width:100%;margin-right:0}
+    .detail,.arm,.grid9{padding:12px}
+  }
+  @media (max-width:1100px){
+    .strip{grid-template-columns:repeat(auto-fit,minmax(80px,1fr));gap:6px}
+    .year .yl{font-size:10px}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header><span>DELPHI / EVIDENCE AGENT</span><span class="right">SAVED AI ANALYSIS &nbsp;·&nbsp; SUBQ SAVANT 1.4</span></header>
+  <h1>When the Fed held, what happened next?</h1>
+  <p class="sub">We found nine holds where a member explicitly wanted a rate change. Four times, the next meeting moved that way.</p>
+
+  <div class="hero" id="hero"></div>
+
+  <div class="tabs">
+    <button type="button" id="timeline-tab" aria-pressed="true">Evidence timeline</button>
+    <button type="button" id="compare-tab" aria-pressed="false">Full archive vs search</button>
+    <button type="button" id="sources-tab" aria-pressed="false">Check the sources</button>
+    <button type="button" id="pairs-tab" aria-pressed="false" class="hidden">Historical parallels</button>
+  </div>
+
+  <section id="timeline-view">
+    <div class="strip" id="strip" aria-label="Meeting timeline 2009 to 2025"></div>
+    <div class="legend">
+      <span class="n"><i></i>Other meeting</span>
+      <span class="r"><i></i>Wanted hike</span>
+      <span class="c"><i></i>Wanted cut</span>
+    </div>
+    <div class="split">
+      <div class="rows" id="rows" aria-label="Nine qualifying holds"></div>
+      <div class="detail" id="detail" aria-live="polite"></div>
+    </div>
+  </section>
+
+  <section id="compare-view" class="hidden">
+    <div class="arms" id="arms"></div>
+    <div class="grid9" id="grid9"></div>
+    <p class="explain">Identical question and model in both runs. The full archive arm reads the selected
+    pre-vote sections of every meeting; the search arm reads only two keyword-ranked (BM25) paragraphs per
+    meeting. A match means the same date, the same preferred direction and the same next action as the
+    reviewed reference. This compares answer extraction only — it is separate from verifying citations.
+    One run per method; not a general benchmark. No arm is declared a winner here.</p>
+  </section>
+
+  <section id="sources-view" class="hidden">
+    <h2 style="font-size:26px;margin-bottom:8px">Right decision. Wrong paragraph.</h2>
+    <p class="sub" style="margin-bottom:16px">For the July 2025 case, the full run correctly said the Fed cut next. Its September citation described risks without stating the decision. The reviewed citation below gives the actual decision.</p>
+    <div class="arms" id="audit"></div>
+  </section>
+
+  <section id="pairs-view" class="hidden">
+    <div class="rows" id="pair-rows" aria-label="Historical parallel pairs" style="margin-bottom:16px"></div>
+    <div class="detail" id="pair-detail" aria-live="polite"></div>
+    <p class="guide" id="pair-caption" style="margin-top:12px"></p>
+  </section>
+
+  <footer class="foot" id="foot"></footer>
+</div>
+
+<script>
+const data=/*DATA*/null;
+const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e};
+const fmtDate=d=>d.slice(0,4)+'-'+d.slice(4,6)+'-'+d.slice(6,8);
+const URLRE=/^https:\/\/www\.federalreserve\.gov\/monetarypolicy\/fomcminutes\d{8}\.htm$/;
+const extra=data.exploration;
+const want=c=>c.preference==='raise'?'Wanted a hike':'Wanted a cut';
+const went=c=>c.next==='hold'?'Held again':c.next==='raise'?'Raised next':'Cut next';
+const moved=c=>c.preference===c.next;
+
+// hero
+const hero=document.getElementById('hero');
+const years=data.dates.map(d=>d.slice(0,4));
+const span=Math.min(...years)+'–'+Math.max(...years);
+for(const [num,lbl] of [
+  [data.full.usage.promptTokens.toLocaleString('en-US'),'input tokens · one full request'],
+  [String(data.dates.length),'meetings'],
+  [span,'covered'],
+  [data.matched+' / '+data.cases.length,'moved that way next'],
+]){
+  const s=el('div','stat');
+  const n=el('div','num',num);
+  s.append(n,el('div','lbl',lbl));
+  hero.append(s);
+}
+
+// year strip: positions of case dates within their year
+const strip=document.getElementById('strip');
+const byYear={};
+for(const d of data.dates){(byYear[d.slice(0,4)]??=[]).push(d)}
+for(const y of Object.keys(byYear).sort()){
+  const col=el('div','year');
+  const ticks=el('div','ticks');
+  const meetings=byYear[y];
+  for(let i=0;i<8;i++){
+    const d=meetings[i];
+    const cs=d&&data.cases.find(c=>c.date===d);
+    if(cs){
+      const b=el('button','tickbtn '+cs.preference);
+      b.type='button';
+      b.dataset.case=cs.date;
+      b.setAttribute('aria-label',fmtDate(cs.date)+' — '+want(cs));
+      b.setAttribute('aria-pressed','false');
+      b.addEventListener('click',()=>selectCase(cs.date,true));
+      ticks.append(b);
+    }else{
+      ticks.append(el('span','tick'));
+    }
+  }
+  col.append(ticks,el('span','yl',y));
+  strip.append(col);
+}
+
+// rows
+const rows=document.getElementById('rows');
+for(const c of data.cases){
+  const b=el('button','rowbtn');
+  b.type='button';
+  b.dataset.case=c.date;
+  b.setAttribute('aria-pressed','false');
+  b.append(el('span','d',fmtDate(c.date)));
+  b.append(el('span','w',want(c).toLowerCase()+' → '+went(c).toLowerCase()));
+  const m=el('span','m '+(moved(c)?'yes':'no'),moved(c)?'✓ went that way':'✗ did not');
+  b.append(m);
+  b.addEventListener('click',()=>selectCase(c.date,true));
+  rows.append(b);
+}
+
+let selected='20160921';
+function quoteBlock(label,q){
+  const w=el('div','quote');
+  w.append(el('div','ql',label+' · '+fmtDate(q.date)));
+  w.append(el('div','qt','“'+q.text+'”'));
+  if(URLRE.test(q.url)){
+    const a=el('a',null,'Fed minutes · P'+q.n);
+    a.href=q.url+'#:~:text='+encodeURIComponent(q.text).replaceAll('-', '%2D');
+    a.target='_blank';a.rel='noopener noreferrer';
+    w.append(a);
+  }
+  return w;
+}
+function selectCase(date,fromUser){
+  selected=date;
+  const record=data.cases.find(c=>c.date===date);
+  if(!record)return;
+  for(const b of document.querySelectorAll('[data-case]')){
+    b.setAttribute('aria-pressed',String(b.dataset.case===date));
+  }
+  const detail=document.getElementById('detail');
+  detail.textContent='';
+  detail.append(el('h2',null,fmtDate(record.date)));
+  const v=el('div','verdict '+record.preference,want(record)+' → '+went(record));
+  detail.append(v);
+  detail.append(quoteBlock('What members preferred',record.preferenceQuote));
+  detail.append(quoteBlock('The decision that day',record.holdQuote));
+  detail.append(quoteBlock('Next meeting',record.nextQuote));
+  detail.append(el('p','guide','Guide: only explicitly stated committee member views count — not participants’ expectations, forecasts, or inferred votes. “Next” means the next listed minutes; sequence is not causality. The nine cases and quote cards are a reviewed reference, not raw model output.'));
+  if(fromUser&&matchMedia('(max-width:760px)').matches)detail.scrollIntoView();
+}
+
+// tabs
+const tabPairs=[['timeline','timeline-view'],['compare','compare-view'],['sources','sources-view'],['pairs','pairs-view']];
+function showTab(which){
+  for(const [tab,view] of tabPairs){
+    document.getElementById(tab+'-tab').setAttribute('aria-pressed',String(which===tab));
+    document.getElementById(view).classList.toggle('hidden',which!==tab);
+  }
+}
+for(const [tab] of tabPairs)document.getElementById(tab+'-tab').addEventListener('click',()=>showTab(tab));
+
+// compare arms
+const arms=document.getElementById('arms');
+for(const [key,name] of [['full','Full archive'],['search','Search']]){
+  const a=data[key];
+  const card=el('div','arm');
+  card.append(el('h3',null,name));
+  const sc=el('div','score');
+  sc.textContent=a.correct.length+'';
+  const of=el('small',null,' / '+data.cases.length+' exact matches');
+  sc.append(of);
+  card.append(sc);
+  const dl=el('dl');
+  const missed=a.missed.length?a.missed.map(fmtDate).join(', '):'None';
+  for(const [k,v] of [
+    ['input tokens',a.usage.promptTokens.toLocaleString('en-US')],
+    ['paragraphs read',String(a.paragraphs)],
+    ['extra or wrong events',String(a.extra)],
+    ['missed dates',missed],
+  ]){
+    dl.append(el('dt',null,k),el('dd',null,v));
+  }
+  card.append(dl);
+  arms.append(card);
+}
+const g=document.getElementById('grid9');
+const table=el('table');
+const thead=el('tr');
+for(const h of ['reference date','full archive','search'])thead.append(el('th',null,h));
+table.append(thead);
+for(const c of data.cases){
+  const tr=el('tr');
+  tr.append(el('td',null,fmtDate(c.date)+' — '+want(c).toLowerCase()));
+  for(const key of ['full','search']){
+    const hit=data[key].correct.includes(c.date);
+    tr.append(el('td',hit?'ok':'miss',hit?'exact match':'no exact match'));
+  }
+  table.append(tr);
+}
+g.append(table);
+
+// sources audit: only when the saved data still shows the known citation slip
+const bad=data.full.evidence?.find(e=>e.date==='20250730')?.next;
+const corrected=data.cases.find(c=>c.date==='20250730')?.nextQuote;
+const audit=document.getElementById('audit');
+if(bad&&corrected&&bad.n===36&&bad.date==='20250917'){
+  const cardA=el('div','arm'),cardB=el('div','arm');
+  cardA.append(quoteBlock('Savant citation',{...bad,url:corrected.url}));
+  cardB.append(quoteBlock('Checked decision',corrected));
+  audit.append(cardA,cardB);
+}else{
+  document.getElementById('sources-view').textContent='';
+  const note=el('p','explain','The saved data no longer contains the audited citation, so this check is not shown. The absence of this audit is not proof that every other citation is correct.');
+  document.getElementById('sources-view').append(note);
+}
+
+// optional historical parallels
+if(extra){
+  document.getElementById('pairs-tab').classList.remove('hidden');
+  const prows=document.getElementById('pair-rows');
+  const pdetail=document.getElementById('pair-detail');
+  function selectPair(i){
+    const pair=extra.pairs[i];
+    if(!pair)return;
+    for(const b of prows.querySelectorAll('[data-pair]')){
+      b.setAttribute('aria-pressed',String(Number(b.dataset.pair)===i));
+    }
+    pdetail.textContent='';
+    pdetail.append(el('h2',null,pair.title));
+    pdetail.append(el('p','sub','Savant interpretation: '+pair.contrast));
+    if(pair.other.date==='20200315')pdetail.append(el('p','guide','Reviewer note: these snapshots are years apart. They do not establish how fast conditions changed.'));
+    pdetail.append(quoteBlock('Held again next',pair.a));
+    pdetail.append(quoteBlock('Moved next',pair.b));
+    pdetail.append(quoteBlock('A parallel from another year',pair.other));
+  }
+  extra.pairs.forEach((pair,i)=>{
+    const b=el('button','rowbtn');
+    b.type='button';
+    b.dataset.pair=String(i);
+    b.setAttribute('aria-pressed','false');
+    b.append(el('span','w',pair.title));
+    b.addEventListener('click',()=>selectPair(i));
+    prows.append(b);
+  });
+  selectPair(0);
+  document.getElementById('pair-caption').textContent=
+    extra.checked+' exact excerpts · '+extra.outside+' outside the original search selection · '+extra.relocated+' paragraph locations corrected by exact text match. '+
+    'Separate exploratory Savant request ('+extra.receipt.usage.promptTokens.toLocaleString('en-US')+' input tokens). Search was not rerun for this different question. Similarity is interpretation, not causality.';
+}
+
+document.getElementById('foot').textContent='Source: Board of Governors of the Federal Reserve System · '+data.model+' · AI-assisted research, not financial advice';
+
+if(data.cases.some(c=>c.date===selected))selectCase(selected,false);
+else if(data.cases.length)selectCase(data.cases[0].date,false);
+</script>
+</body>
+</html>

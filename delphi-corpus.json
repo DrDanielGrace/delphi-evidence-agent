@@ -1,0 +1,232 @@
+{
+  "model": "subq-savant-1.4",
+  "inputTokens": 106146,
+  "promptSha256": "f006c55018541d3c0e612b77cbca838e38920408c5339a5298df9908046f50bd",
+  "comparison": "20250730 had an explicit cut preference; 20240731 had only a plausible case or willingness to support one. That distinction separates wanting a cut from merely considering it.",
+  "meetings": [
+    {
+      "date": "20240131",
+      "url": "https://www.federalreserve.gov/monetarypolicy/fomcminutes20240131.htm",
+      "label": "hold: no explicit support",
+      "why": "All participants judged holding appropriate; no one preferred a cut now.",
+      "decision": {
+        "paragraph": 46,
+        "text": "In support of the Committee's goals to achieve maximum employment and inflation at the rate of 2 percent over the longer run, members agreed to maintain the target range for the federal funds rate at 5-1/4 to 5-1/2 percent. Members concurred that, in considering any adjustments to the target range for the federal funds rate, they would carefully assess incoming data, the evolving outlook, and the balance of risks. Members agreed that they did not expect that it would be appropriate to reduce the target range until they have gained greater confidence that inflation is moving sustainably toward 2 percent. In addition, members agreed to continue to reduce the Federal Reserve's holdings of Treasury securities and agency debt and agency mortgage-backed securities, as described in its previously announced plans. All members affirmed their strong commitment to returning inflation to the Committee's 2 percent objective."
+      },
+      "discussion": {
+        "paragraph": 40,
+        "text": "In light of current economic conditions and their implications for the outlook for economic activity and inflation, as well as the balance of risks, all participants judged it appropriate to maintain the target range for the federal funds rate at 5-1/4 to 5-1/2 percent at this meeting. All participants also judged it appropriate to continue the process of reducing the Federal Reserve's securities holdings, as described in the previously announced Plans for Reducing the Size of the Federal Reserve's Balance Sheet."
+      }
+    },
+    {
+      "date": "20240320",
+      "url": "https://www.federalreserve.gov/monetarypolicy/fomcminutes20240320.htm",
+      "label": "hold: no explicit support",
+      "why": "All participants judged holding appropriate; no cut preference was stated.",
+      "decision": {
+        "paragraph": 45,
+        "text": "In support of the Committee's goals to achieve maximum employment and inflation at the rate of 2 percent over the longer run, members agreed to maintain the target range for the federal funds rate at 5-1/4 to 5-1/2 percent. Members concurred that, in considering any adjustments to the target range for the federal funds rate, they would carefully assess incoming data, the evolving outlook, and the balance of risks. Members agreed that they did not expect that it would be appropriate to reduce the target range until they have gained greater confidence that inflation is moving sustainably toward 2 percent. In addition, members agreed to continue to reduce the Federal Reserve's holdings of Treasury securities and agency debt and agency MBS, as described in its previously announced plans. All members affirmed their strong commitment to returning inflation to the Committee's 2 percent objective."
+      },
+      "discussion": {
+        "paragraph": 41,
+        "text": "In their consideration of monetary policy at this meeting, all participants judged that, in light of current economic conditions, the outlook for economic activity and inflation, and the balance of risks, it was appropriate to maintain the target range for the federal funds rate at 5-1/4 to 5-1/2 percent. Participants also agreed that it was appropriate to continue the process of reducing the Federal Reserve's securities holdings, as described in the previously announced Plans for Reducing the Size of the Federal Reserve's Balance Sheet. Participants commented that maintaining the current target range for the federal funds rate at this meeting would support the Committee's progress to return inflation to the 2 percent objective and keep longer-term inflation expectations well anchored."
+      }
+    },
+    {
+      "date": "20240501",
+      "url": "https://www.federalreserve.gov/monetarypolicy/fomcminutes20240501.htm",
+      "label": "hold: no explicit support",
+      "why": "All participants judged holding appropriate; no cut preference was stated.",
+      "decision": {
+        "paragraph": 46,
+        "text": "In support of the Committee's goals to achieve maximum employment and inflation at the rate of 2 percent over the longer run, members agreed to maintain the target range for the federal funds rate at 5-1/4 to 5-1/2 percent. Members concurred that, in considering any adjustments to the target range for the federal funds rate, they would carefully assess incoming data, the evolving outlook, and the balance of risks. Members agreed that they did not expect that it would be appropriate to reduce the target range until they have gained greater confidence that inflation is moving sustainably toward 2 percent. In addition, members agreed to continue to reduce the Federal Reserve's holdings of Treasury securities and agency debt and agency MBS. Members decided that, beginning in June, the Committee would slow the pace of decline of its securities holdings by reducing the monthly redemption cap on Treasury securities from $60 billion to $25 billion. In addition, members decided that the Committee would maintain the monthly redemption cap on agency debt and agency MBS at $35 billion and, beginning in June, would reinvest any principal payments in excess of this cap into Treasury securities. All members affirmed their strong commitment to returning inflation to the Committee's 2 percent objective."
+      },
+      "discussion": {
+        "paragraph": 41,
+        "text": "In their consideration of monetary policy at this meeting, all participants judged that, in light of current economic conditions and their implications for the outlook for employment and inflation, as well as the balance of risks, it was appropriate to maintain the target range for the federal funds rate at 5-1/4 to 5-1/2 percent. Participants assessed that maintaining the current target range for the federal funds rate at this meeting was supported by intermeeting data indicating continued solid economic growth and a lack of further progress toward the Committee's 2 percent inflation objective in recent months."
+      }
+    },
+    {
+      "date": "20240612",
+      "url": "https://www.federalreserve.gov/monetarypolicy/fomcminutes20240612.htm",
+      "label": "hold: no explicit support",
+      "why": "All participants judged holding appropriate; no one preferred a cut now.",
+      "decision": {
+        "paragraph": 37,
+        "text": "In support of the Committee's goals to achieve maximum employment and inflation at the rate of 2 percent over the longer run, members agreed to maintain the target range for the federal funds rate at 5-1/4 to 5-1/2 percent. Members concurred that, in considering any adjustments to the target range for the federal funds rate, they would carefully assess incoming data, the evolving outlook, and the balance of risks. Members agreed that they did not expect that it would be appropriate to reduce the target range until they have gained greater confidence that inflation is moving sustainably toward 2 percent. In addition, members agreed to continue to reduce the Federal Reserve's holdings of Treasury securities and agency debt and agency mortgage-backed securities. All members affirmed their strong commitment to returning inflation to the Committee's 2 percent objective."
+      },
+      "discussion": {
+        "paragraph": 33,
+        "text": "In their consideration of monetary policy at this meeting, participants observed that incoming data indicated continued solid growth in economic activity and a strong labor market while also pointing to modest further progress toward the Committee's 2 percent inflation objective in recent months. Participants remained highly attentive to inflation risks. All participants judged that, in light of current economic conditions and their implications for the outlook for employment and inflation, as well as the balance of risks, it was appropriate to maintain the target range for the federal funds rate at 5-1/4 to 5-1/2 percent. Participants furthermore judged that it was appropriate to continue the process of reducing the Federal Reserve's securities holdings."
+      }
+    },
+    {
+      "date": "20240731",
+      "url": "https://www.federalreserve.gov/monetarypolicy/fomcminutes20240731.htm",
+      "label": "hold: cut considered",
+      "why": "Several participants were open to a cut but stopped short of preferring one.",
+      "decision": {
+        "paragraph": 42,
+        "text": "In support of the Committee's goals to achieve maximum employment and inflation at the rate of 2 percent over the longer run, members agreed to maintain the target range for the federal funds rate at 5-1/4 to 5-1/2 percent. Members concurred that, in considering any adjustments to the target range for the federal funds rate, they would carefully assess incoming data, the evolving outlook, and the balance of risks. Members agreed that they did not expect that it would be appropriate to reduce the target range until they had gained greater confidence that inflation is moving sustainably toward 2 percent. In addition, members agreed to continue to reduce the Federal Reserve's holdings of Treasury securities and agency debt and agency mortgage‑backed securities. All members affirmed their strong commitment to returning inflation to the Committee's 2 percent objective."
+      },
+      "discussion": {
+        "paragraph": 38,
+        "text": "In their consideration of monetary policy at this meeting, participants observed that recent indicators suggested that economic activity had continued to expand at a solid pace, job gains had moderated, and the unemployment rate had moved up but remained low. While inflation remained somewhat above the Committee's longer-run goal of 2 percent, participants noted that inflation had eased over the past year and that recent incoming data indicated some further progress toward the Committee's objective. All participants supported maintaining the target range for the federal funds rate at 5-1/4 to 5-1/2 percent, although several observed that the recent progress on inflation and increases in the unemployment rate had provided a plausible case for reducing the target range 25 basis points at this meeting or that they could have supported such a decision. Participants furthermore judged that it was appropriate to continue the process of reducing the Federal Reserve's securities holdings."
+      }
+    },
+    {
+      "date": "20240918",
+      "url": "https://www.federalreserve.gov/monetarypolicy/fomcminutes20240918.htm",
+      "label": "cut adopted",
+      "why": "A substantial majority of participants supported a 50 bp cut; some preferred 25 bp.",
+      "decision": {
+        "paragraph": 37,
+        "text": "In light of the progress on inflation and the balance of risks, the Committee decided to lower the target range for the federal funds rate to 4-3/4 to 5 percent. One member voted against that decision, preferring to lower the target range for the federal funds rate to 5 to 5-1/4 percent. Members concurred that, in considering additional adjustments to the target range for the federal funds rate, they would carefully assess incoming data, the evolving outlook, and the balance of risks. Members agreed to continue to reduce the Federal Reserve's holdings of Treasury securities and agency debt and agency MBS. All members agreed that the postmeeting statement should affirm their strong commitment both to supporting maximum employment and to returning inflation to the Committee's 2 percent objective."
+      },
+      "discussion": {
+        "paragraph": 33,
+        "text": "In their consideration of monetary policy at this meeting, participants noted that inflation had made further progress toward the Committee's objective but remained somewhat elevated. Almost all participants expressed greater confidence that inflation was moving sustainably toward 2 percent. Participants also observed that recent indicators suggested that economic activity had continued to expand at a solid pace, job gains had slowed, and the unemployment rate had moved up but remained low. Almost all participants judged that the risks to achieving the Committee's employment and inflation goals were roughly in balance. In light of the progress on inflation and the balance of risks, all participants agreed that it was appropriate to ease the stance of monetary policy. Given the significant progress made since the Committee first set its target range for the federal funds rate at 5-1/4 to 5-1/2 percent, a substantial majority of participants supported lowering the target range for the federal funds rate by 50 basis points to 4-3/4 to 5 percent. These participants generally observed that such a recalibration of the stance of monetary policy would begin to bring it into better alignment with recent indicators of inflation and the labor market. They also emphasized that such a move would help sustain the strength in the economy and the labor market while continuing to promote progress on inflation, and would reflect the balance of risks. Some participants noted that there had been a plausible case for a 25 basis point rate cut at the previous meeting and that data over the intermeeting period had provided further evidence that inflation was on a sustainable path toward 2 percent while the labor market continued to cool. However, noting that inflation was still somewhat elevated while economic growth remained solid and unemployment remained low, some participants observed that they would have preferred a 25 basis point reduction of the target range at this meeting, and a few others indicated that they could have supported such a decision. Several participants noted that a 25 basis point reduction would be in line with a gradual path of policy normalization that would allow policymakers time to assess the degree of policy restrictiveness as the economy evolved. A few participants also added that a 25 basis point move could signal a more predictable path of policy normalization. A few participants remarked that the overall path of policy normalization, rather than the specific amount of initial easing at this meeting, would be more important in determining the degree of policy restriction. Participants judged that it was appropriate to continue the process of reducing the Federal Reserve's securities holdings."
+      }
+    },
+    {
+      "date": "20241107",
+      "url": "https://www.federalreserve.gov/monetarypolicy/fomcminutes20241107.htm",
+      "label": "cut adopted",
+      "why": "All participants viewed a 25 bp cut as appropriate.",
+      "decision": {
+        "paragraph": 45,
+        "text": "In support of its goals, the Committee decided to lower the target range for the federal funds rate by 25 basis points to 4-1/2 to 4-3/4 percent. Members concurred that, in considering additional adjustments to the target range for the federal funds rate, they would carefully assess incoming data, the evolving outlook, and the balance of risks. Members agreed to continue to reduce the Federal Reserve's holdings of Treasury securities and agency debt and agency mortgage-backed securities. All members agreed that the postmeeting statement should affirm their strong commitment both to supporting maximum employment and to returning inflation to the Committee's 2 percent objective."
+      },
+      "discussion": {
+        "paragraph": 41,
+        "text": "In their consideration of monetary policy at this meeting, participants noted that inflation had made progress toward the Committee's objective but remained somewhat elevated. Participants also observed that recent indicators suggested that economic activity had continued to expand at a solid pace, labor market conditions had generally eased since earlier in the year, and the unemployment rate had moved up but remained low. Almost all participants judged that the risks to achieving the Committee's employment and inflation goals were roughly in balance. In support of the Committee's goals, all participants viewed it as appropriate to lower the target range for the federal funds rate by 25 basis points to 4-1/2 to 4-3/4 percent. Participants observed that such a further recalibration of the monetary policy stance would help maintain the strength in the economy and the labor market while continuing to enable further progress on inflation. Participants judged that it was appropriate to continue the process of reducing the Federal Reserve's securities holdings."
+      }
+    },
+    {
+      "date": "20241218",
+      "url": "https://www.federalreserve.gov/monetarypolicy/fomcminutes20241218.htm",
+      "label": "cut adopted",
+      "why": "A vast majority of participants viewed a 25 bp cut as appropriate; some preferred holding.",
+      "decision": {
+        "paragraph": 42,
+        "text": "In support of its goals, the Committee agreed to lower the target range for the federal funds rate by 25 basis points to 4-1/4 to 4-1/2 percent. One member voted against that decision, preferring to maintain the target range for the federal funds rate at 4-1/2 to 4-3/4 percent. In light of their judgment that, after this meeting, the Committee would likely slow the pace of further adjustments to the stance of monetary policy, members agreed to indicate that, in considering the extent and timing of additional adjustments to the target range for the federal funds rate, the Committee would carefully assess incoming data, the evolving outlook, and the balance of risks. Members agreed to continue to reduce the Federal Reserve's holdings of Treasury securities and agency debt and agency mortgage-backed securities. Members also judged that it was appropriate to make a technical adjustment to the rate offered at the ON RRP facility by setting it equal to the bottom of the target range for the federal funds rate, thereby bringing the rate back into an alignment that had existed when the facility was established as a monetary policy tool. All members agreed that the postmeeting statement should affirm their strong commitment both to supporting maximum employment and to returning inflation to the Committee's 2 percent objective."
+      },
+      "discussion": {
+        "paragraph": 38,
+        "text": "In their consideration of monetary policy at this meeting, participants generally noted that inflation had made progress toward the Committee's objective but remained somewhat elevated. Participants also observed that recent indicators suggested that economic activity had continued to expand at a solid pace, labor market conditions had generally eased since earlier in the year, and the unemployment rate had moved up but remained low. The vast majority of participants viewed it as appropriate to lower the target range for the federal funds rate by 25 basis points to 4&frac14; to 4&frac12; percent. They assessed that such a further lowering of the target range for the policy rate would help maintain the strength in the economy and the labor market while continuing to enable further progress on inflation. A majority of participants noted that their judgments about this meeting's appropriate policy action had been finely balanced. Some participants stated that there was merit in keeping the target range for the federal funds rate unchanged. These participants suggested that the risk of persistently elevated inflation had increased in recent months, and several of these participants stressed the need for monetary policy to help foster financial conditions that would be consistent with inflation returning sustainably to 2 percent. Participants judged that it was appropriate to continue the process of reducing the Federal Reserve's securities holdings."
+      }
+    },
+    {
+      "date": "20250129",
+      "url": "https://www.federalreserve.gov/monetarypolicy/fomcminutes20250129.htm",
+      "label": "hold: no explicit support",
+      "why": "All participants viewed holding as appropriate; no cut preference was stated.",
+      "decision": {
+        "paragraph": 42,
+        "text": "In support of its goals, the Committee agreed to maintain the target range for the federal funds rate at 4-1/4 to 4-1/2 percent. Members agreed that in considering the extent and timing of additional adjustments to the target range for the federal funds rate, the Committee would carefully assess incoming data, the evolving outlook, and the balance of risks. Members agreed to continue to reduce the Federal Reserve's holdings of Treasury securities and agency debt and agency MBS. All members agreed that the postmeeting statement should affirm their strong commitment both to supporting maximum employment and to returning inflation to the Committee's 2 percent objective."
+      },
+      "discussion": {
+        "paragraph": 37,
+        "text": "In their consideration of monetary policy at this meeting, participants noted that inflation remained somewhat elevated. Participants also observed that recent indicators suggested that economic activity had continued to expand at a solid pace, that the unemployment rate had stabilized at a low level, and that labor market conditions had remained solid in recent months. With the stance of policy significantly less restrictive than it had been before the Committee's policy easing over its previous three meetings, all participants viewed it as appropriate to maintain the target range for the federal funds rate at 4-1/4 to 4-1/2 percent. Participants judged that it was appropriate to continue the process of reducing the Federal Reserve's securities holdings."
+      }
+    },
+    {
+      "date": "20250319",
+      "url": "https://www.federalreserve.gov/monetarypolicy/fomcminutes20250319.htm",
+      "label": "hold: no explicit support",
+      "why": "All participants viewed holding as appropriate; no one preferred a cut now.",
+      "decision": {
+        "paragraph": 42,
+        "text": "In support of its goals, the Committee agreed to maintain the target range for the federal funds rate at 4-1/4 to 4-1/2 percent. Members agreed that in considering the extent and timing of additional adjustments to the target range for the federal funds rate, the Committee would carefully assess incoming data, the evolving outlook, and the balance of risks. Almost all members agreed to reducing the Committee's securities holdings at a slower pace, with the monthly redemption cap on Treasury securities reduced from $25 billion to $5 billion and the monthly redemption cap on agency debt and agency mortgage-backed securities maintained at $35 billion. One member agreed with the Committee's decision to maintain the target range for the federal funds rate at 4-1/4 to 4-1/2 percent but voted against the overall decision because he preferred to continue the pace of decline in securities holdings in place at the time of the vote. All members agreed that the postmeeting statement should affirm their strong commitment both to supporting maximum employment and to returning inflation to the Committee's 2 percent objective."
+      },
+      "discussion": {
+        "paragraph": 37,
+        "text": "In their consideration of monetary policy at this meeting, participants noted that inflation remained somewhat elevated. Participants also observed that recent indicators suggested that economic activity had continued to expand at a solid pace, that the unemployment rate had stabilized at a low level, and that labor market conditions had remained solid in recent months. In this context, and amid elevated uncertainty around the economic outlook, all participants viewed it as appropriate to maintain the target range for the federal funds rate at 4-1/4 to 4-1/2 percent."
+      }
+    },
+    {
+      "date": "20250507",
+      "url": "https://www.federalreserve.gov/monetarypolicy/fomcminutes20250507.htm",
+      "label": "hold: no explicit support",
+      "why": "All participants viewed holding as appropriate; no cut preference was stated.",
+      "decision": {
+        "paragraph": 43,
+        "text": "In support of its goals, the Committee agreed to maintain the target range for the federal funds rate at 4-1/4 to 4-1/2 percent. Members agreed that in considering the extent and timing of additional adjustments to the target range for the federal funds rate, the Committee would carefully assess incoming data, the evolving outlook, and the balance of risks. All members agreed that the postmeeting statement should affirm their strong commitment both to supporting maximum employment and to returning inflation to the Committee's 2 percent objective."
+      },
+      "discussion": {
+        "paragraph": 39,
+        "text": "In their consideration of monetary policy at this meeting, participants noted that inflation remained somewhat elevated. Participants also observed that recent indicators suggested that economic activity had continued to expand at a solid pace. They noted that swings in net exports appeared to have not been fully reflected in inventory and spending data, which complicated the interpretation of the recent data on economic activity. Participants further noted that the unemployment rate had stabilized at a low level and that labor market conditions had remained solid in recent months. In this context, and amid a further increase in uncertainty about the economic outlook and a rise in the risks of both higher unemployment and higher inflation, all participants viewed it as appropriate to maintain the target range for the federal funds rate at 4-1/4 to 4-1/2 percent. Participants judged it appropriate to continue the process of reducing the Federal Reserve's securities holdings."
+      }
+    },
+    {
+      "date": "20250618",
+      "url": "https://www.federalreserve.gov/monetarypolicy/fomcminutes20250618.htm",
+      "label": "hold: no explicit support",
+      "why": "All participants viewed holding as appropriate; no one preferred a cut now.",
+      "decision": {
+        "paragraph": 41,
+        "text": "In support of its goals, the Committee agreed to maintain the target range for the federal funds rate at 4-1/4 to 4-1/2 percent. Members agreed that, in considering the extent and timing of additional adjustments to the target range for the federal funds rate, the Committee would carefully assess incoming data, the evolving outlook, and the balance of risks. All members agreed that the postmeeting statement should affirm their strong commitment both to supporting maximum employment and to returning inflation to the Committee's 2 percent objective."
+      },
+      "discussion": {
+        "paragraph": 36,
+        "text": "In their consideration of monetary policy at this meeting, participants noted that inflation remained somewhat elevated. Participants also observed that recent indicators suggested that economic activity had continued to expand at a solid pace, although swings in net exports and inventories had affected the measurement and interpretation of the data. Participants further noted that the unemployment rate remained at a low level and that labor market conditions had remained solid. Participants observed that uncertainty about the economic outlook had diminished amid a reduction in announced and expected tariffs, which appeared to peak in April and had subsequently declined, but that overall uncertainty continued to be elevated. All participants viewed it as appropriate to maintain the target range for the federal funds rate at 4-1/4 to 4-1/2 percent. Participants judged it appropriate to continue the process of reducing the Federal Reserve's securities holdings."
+      }
+    },
+    {
+      "date": "20250730",
+      "url": "https://www.federalreserve.gov/monetarypolicy/fomcminutes20250730.htm",
+      "label": "hold: cut preferred",
+      "why": "A couple of members preferred a 25 bp cut now; almost all members held.",
+      "decision": {
+        "paragraph": 44,
+        "text": "In support of the Committee's goals, almost all members agreed to maintain the target range for the federal funds rate at 4-1/4 to 4-1/2 percent. A couple of members preferred to lower the target range for the federal funds rate by 25 basis points at this meeting. These members judged that, excluding tariff effects, inflation was running close to the Committee's 2 percent objective and that higher tariffs were unlikely to have persistent effects on inflation. Furthermore, they assessed that downside risk to employment had meaningfully increased with the slowing of the growth of economic activity and consumer spending, and that some incoming data pointed to a weakening of labor market conditions, including low levels of private payroll gains and the concentration of payroll gains in a narrow set of industries that were less affected by the business cycle. Members agreed that in considering the extent and timing of additional adjustments to the target range for the federal funds rate, the Committee would carefully assess incoming data, the evolving outlook, and the balance of risks. All members agreed that the postmeeting statement should affirm their strong commitment both to supporting maximum employment and to returning inflation to the Committee's 2 percent objective."
+      },
+      "discussion": {
+        "paragraph": 44,
+        "text": "In support of the Committee's goals, almost all members agreed to maintain the target range for the federal funds rate at 4-1/4 to 4-1/2 percent. A couple of members preferred to lower the target range for the federal funds rate by 25 basis points at this meeting. These members judged that, excluding tariff effects, inflation was running close to the Committee's 2 percent objective and that higher tariffs were unlikely to have persistent effects on inflation. Furthermore, they assessed that downside risk to employment had meaningfully increased with the slowing of the growth of economic activity and consumer spending, and that some incoming data pointed to a weakening of labor market conditions, including low levels of private payroll gains and the concentration of payroll gains in a narrow set of industries that were less affected by the business cycle. Members agreed that in considering the extent and timing of additional adjustments to the target range for the federal funds rate, the Committee would carefully assess incoming data, the evolving outlook, and the balance of risks. All members agreed that the postmeeting statement should affirm their strong commitment both to supporting maximum employment and to returning inflation to the Committee's 2 percent objective."
+      }
+    },
+    {
+      "date": "20250917",
+      "url": "https://www.federalreserve.gov/monetarypolicy/fomcminutes20250917.htm",
+      "label": "cut adopted",
+      "why": "Almost all participants supported a 25 bp cut; a few preferred holding or 50 bp.",
+      "decision": {
+        "paragraph": 37,
+        "text": "In support of the Committee's goals and in light of the shift in the balance of risks, almost all members agreed to lower the target range for the federal funds rate 1/4 percentage point to 4 to 4-1/4 percent. One member voted against that decision, preferring to lower the target range 1/2 percentage point at this meeting. Members agreed that, in considering additional adjustments to the target range for the federal funds rate, the Committee would carefully assess incoming data, the evolving outlook, and the balance of risks. All members agreed that the postmeeting statement should affirm their strong commitment both to supporting maximum employment and to returning inflation to the Committee's 2 percent objective."
+      },
+      "discussion": {
+        "paragraph": 32,
+        "text": "In their consideration of monetary policy at this meeting, participants noted that inflation had risen recently and remained somewhat elevated, and that recent indicators suggested that growth of economic activity had moderated in the first half of the year. While participants noted the unemployment rate remained low, they observed that it had edged up and job gains had slowed. In addition, they judged that downside risks to employment had risen. Against this backdrop, almost all participants supported reducing the target range for the federal funds rate 1/4 percentage point at this meeting. Participants generally noted that their judgments about this meeting's appropriate policy action reflected a shift in the balance of risks. In particular, most participants observed that it was appropriate to move the target range for the federal funds rate toward a more neutral setting because they judged that downside risks to employment had increased over the intermeeting period and that upside risks to inflation had either diminished or not increased. A few participants stated there was merit in keeping the federal funds rate unchanged at this meeting or that they could have supported such a decision. These participants noted that progress toward the Committee's 2 percent inflation objective had stalled this year as inflation readings increased and expressed concern that longer-term inflation expectations may rise if inflation does not return to its objective in a timely manner. One participant agreed with the need to move policy toward a more neutral stance but preferred a 1/2 percentage point reduction at this meeting. All participants judged it appropriate to continue the process of reducing the Federal Reserve's securities holdings."
+      }
+    },
+    {
+      "date": "20251029",
+      "url": "https://www.federalreserve.gov/monetarypolicy/fomcminutes20251029.htm",
+      "label": "cut adopted",
+      "why": "Many participants favored a cut; some were open to holding; several opposed.",
+      "decision": {
+        "paragraph": 51,
+        "text": "In support of the Committee's goals and in light of the shift in the balance of risks, almost all members decided to lower the target range for the federal funds rate by 1/4 percentage point to 3-3/4 to 4 percent. Two members voted against that decision. One of these members preferred to lower the target range 1/2 percentage point, while the other member preferred to leave the target range unchanged. Almost all members agreed to conclude the reduction of the Committee's securities holdings on December 1. One member who voted against the Committee's policy rate decision at the meeting also preferred an immediate end to balance sheet runoff. Members agreed that, in considering additional adjustments to the target range for the federal funds rate, the Committee would carefully assess incoming data, the evolving outlook, and the balance of risks. All members agreed that the postmeeting statement should affirm their strong commitment both to supporting maximum employment and to returning inflation to the Committee's 2 percent objective."
+      },
+      "discussion": {
+        "paragraph": 47,
+        "text": "In their consideration of monetary policy at this meeting, participants noted that inflation had moved up since earlier in the year and remained somewhat elevated. Participants further noted that available indicators suggested that economic activity had been expanding at a moderate pace. They observed that job gains had slowed this year and that the unemployment rate had edged up but remained low through August. Participants assessed that more recent indicators were consistent with these developments. In addition, they judged that downside risks to employment had risen in recent months. Against this backdrop, many participants were in favor of lowering the target range for the federal funds rate at this meeting, some supported such a decision but could have also supported maintaining the level of the target range, and several were against lowering the target range. Those who favored or could have supported a lowering of the target range for the federal funds rate toward a more neutral setting generally observed that such a decision was appropriate because downside risks to employment had increased in recent months and upside risks to inflation had diminished since earlier this year or were little changed. Those who preferred to keep the target range for the federal funds rate unchanged at this meeting expressed concern that progress toward the Committee's inflation objective had stalled this year, as inflation readings increased, or that more confidence was needed that inflation was on a course toward the Committee's 2 percent objective, while also noting that longer-term inflation expectations could rise should inflation not return to 2 percent in a timely manner. One participant agreed with the need to move toward a more neutral monetary policy stance but preferred a 1/2 percentage point reduction at this meeting. In light of their assessment that reserve balances had reached or were approaching ample levels, almost all participants noted that it was appropriate to conclude the reduction in the Committee's aggregate securities holdings on December 1 or that they could support such a decision."
+      }
+    },
+    {
+      "date": "20251210",
+      "url": "https://www.federalreserve.gov/monetarypolicy/fomcminutes20251210.htm",
+      "label": "cut adopted",
+      "why": "Most participants supported a cut; some preferred holding; one preferred 50 bp.",
+      "decision": {
+        "paragraph": 45,
+        "text": "In support of the Committee's goals and in light of the shift in the balance of risks, nine members agreed to lower the target range for the federal funds rate by 1/4 percentage point to 3-1/2 to 3-3/4 percent. Three members voted against that decision; two preferred to leave the target range unchanged, while the other preferred to lower the target range 1/2 percentage point. Members agreed that, in considering the extent and timing of additional adjustments to the target range for the federal funds rate, the Committee would carefully assess incoming data, the evolving outlook, and the balance of risks. All members agreed that the postmeeting statement should relay this judgment about additional rate adjustments and that it also should affirm their strong commitment both to supporting maximum employment and to returning inflation to the Committee's 2 percent objective."
+      },
+      "discussion": {
+        "paragraph": 41,
+        "text": "Against this backdrop, most participants supported lowering the target range for the federal funds rate at this meeting, while some preferred to keep the target range unchanged. A few of those who supported lowering the policy rate at this meeting indicated that the decision was finely balanced or that they could have supported keeping the target range unchanged. Those who favored lowering the target range for the federal funds rate generally judged that such a decision was appropriate because downside risks to employment had increased in recent months and upside risks to inflation had diminished since earlier in 2025 or were little changed. Some of these participants emphasized that lowering the target range for the federal funds rate at this meeting was in line with a forward-looking approach to the pursuit of the Committee's dual-mandate objectives. These participants noted that reducing the policy rate at this meeting would be consistent with the projected decline in inflation over coming quarters while contributing to a strengthening of economic activity in 2026 that would help stabilize labor market conditions after this year's cooling. Those who preferred to keep the target range for the federal funds rate unchanged at this meeting expressed concern that progress toward the Committee's 2 percent inflation objective had stalled in 2025 or indicated that they needed to have more confidence that inflation was being brought down sustainably to the Committee's objective. These participants also noted that longer-term inflation expectations could rise should inflation not return to 2 percent in a timely manner. Some participants who favored or could have supported keeping the target range unchanged suggested that the arrival of a considerable amount of labor market and inflation data over the coming intermeeting period would be helpful in making judgments on whether a rate reduction was warranted. A few participants judged that lowering the federal funds rate target range at this meeting was not justified because data received over the intermeeting period did not suggest any significant further weakening in the labor market. One participant agreed with the need to move toward a more neutral monetary policy stance but preferred lowering the target range by 1/2 percentage point at this meeting."
+      }
+    }
+  ]
+}
