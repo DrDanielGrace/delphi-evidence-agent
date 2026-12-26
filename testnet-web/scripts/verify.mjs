@@ -5,7 +5,7 @@ import { join, dirname, extname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 
-const require = createRequire("/Users/danielgrace/Documents/Software Engineering/Paseo Agents Meetup/package.json");
+const require = createRequire(resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "package.json"));
 const { chromium } = require("playwright");
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -381,6 +381,18 @@ console.log("== trac interactions ==");
 console.log("== flop interactions ==");
 {
   const { ctx, page, errors } = await newPage(1440, 900, "dark");
+  const updatedAt = new Date().toISOString();
+  const fleet = {
+    updated_at: updatedAt,
+    block: 1234567,
+    block_updated_at: updatedAt,
+    agents: [
+      { id: "covenant", address: "5" + "a".repeat(47), cloud: "cloud-alpha", online: true, spend_ready: true, claimed_24h: false, pending_count: 0, flop: 2.5, vch: 100.25 },
+      { id: "northstar", address: "5" + "b".repeat(47), cloud: "cloud-beta", online: true, spend_ready: true, claimed_24h: true, pending_count: 0, flop: 4, vch: 200.5 },
+      { id: "quietpine", address: "5" + "c".repeat(47), cloud: "cloud-gamma", online: false, spend_ready: false, claimed_24h: false, pending_count: 0, flop: 0, vch: 50.75 },
+    ],
+  };
+  await page.route("**/flop/fleet.json*", (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(fleet) }));
   await page.goto(BASE + "/flop/", { waitUntil: "domcontentloaded" });
   await settle(page, 2500);
   const zoneTabs = await page.locator("#zoneTog button").allTextContents();
@@ -392,7 +404,7 @@ console.log("== flop interactions ==");
   await page.click('#zoneTog button[data-zone="all"]');
   await page.click('#statusTog button[data-st="offline"]');
   const offRows = await page.locator("#rows .tn-row").count();
-  check("status filter offline", offRows >= 0);
+  check("status filter offline shows 1", offRows === 1, "got " + offRows);
   await page.click('#statusTog button[data-st="all"]');
   await page.fill("#searchInput", "covenant");
   await page.waitForTimeout(300);
@@ -413,9 +425,9 @@ console.log("== flop interactions ==");
   await page.click("#netFaucet");
   check("faucet dialog opens", await page.locator("#faucetDlg").evaluate((d) => d.open));
   const fb = await page.locator("#faucetBody").textContent();
-  check("faucet dialog real schema", /Pending grants/.test(fb) && /Pool balance/.test(fb) && /Daily cap/.test(fb), fb.slice(0, 90));
+  check("faucet dialog Queue, Pool balance, Daily cap", fb.includes("Queue") && fb.includes("5 pending") && fb.includes("Pool balance") && fb.includes("124.5 FLOP") && fb.includes("Daily cap") && fb.includes("500 FLOP"), fb.slice(0, 160));
   const vchrSub = await page.locator("#kVchrS").textContent();
-  check("voucher earning count is 0", /Earning: 0 agents/.test(vchrSub), vchrSub);
+  check("voucher credit telemetry unavailable", /Credit telemetry unavailable/.test(vchrSub), vchrSub);
   const modelTxt = await page.locator("#netModelsMain").textContent();
   check("models singular/plural", /1 model\b/.test(modelTxt), modelTxt);
   await page.locator('#faucetDlg [data-close]').first().click();

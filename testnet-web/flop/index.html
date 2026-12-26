@@ -4,17 +4,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>FLOP Fleet Monitor · Creative Grace</title>
-<meta name="description" content="Multi-agent FLOP testnet fleet telemetry with client-side RPC balance checks.">
+<meta name="description" content="Multi-agent FLOP testnet fleet telemetry with server-verified on-chain balances.">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Creative Grace">
 <meta property="og:title" content="FLOP Fleet Monitor · Creative Grace">
-<meta property="og:description" content="Multi-agent FLOP testnet fleet telemetry with client-side RPC balance checks.">
+<meta property="og:description" content="Multi-agent FLOP testnet fleet telemetry with server-verified on-chain balances.">
 <meta property="og:url" content="https://testnet.creativegrace.tech/flop/">
 <meta property="og:image" content="https://creativegrace.tech/images/creative-grace-og.png">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="FLOP Fleet Monitor · Creative Grace">
-<meta name="twitter:description" content="Multi-agent FLOP testnet fleet telemetry with client-side RPC balance checks.">
+<meta name="twitter:description" content="Multi-agent FLOP testnet fleet telemetry with server-verified on-chain balances.">
 <meta name="twitter:image" content="https://creativegrace.tech/images/creative-grace-og.png">
 <script>
 try {
@@ -28,6 +28,19 @@ try {
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Schibsted+Grotesk:wght@400..800&family=JetBrains+Mono:wght@400..700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/assets/cg-shell.css?v=20261209">
+  <style>
+    .tn-alert { margin: 0 0 14px; padding: 9px 14px; border: 1px solid rgba(210,153,34,.45); border-radius: 10px; background: rgba(210,153,34,.08); font-size: 12.5px; line-height: 1.5; }
+    .tn-alert[hidden] { display: none; }
+    .tn-kpi .tn-kpi-sub, #rows .tn-row-cell .val { white-space: normal; overflow-wrap: anywhere; }
+    #rows .tn-note { display: block; font-size: 12px; color: var(--warn); overflow-wrap: anywhere; }
+    @media (max-width: 600px), (pointer: coarse) {
+      .tn-filters .tn-search, .tn-filters .tn-select, dialog.tn-dlg .tn-dlg-body :is(input, select) {
+        font-size: 16px; min-height: 44px;
+      }
+      .tn-filters .tn-tog button, #rows .cg-icon-btn, #rows a.cg-pill, dialog.tn-dlg .cg-icon-btn,
+      dialog.tn-dlg .cg-btn, .tn-hero-actions button, #syncPill { min-height: 44px; min-width: 44px; }
+    }
+  </style>
 <link rel="stylesheet" href="/assets/testnet.css">
 </head>
 <body>
@@ -41,15 +54,17 @@ try {
         <div>
           <div class="cg-eyebrow">FLOP TESTNET · MULTI-AGENT FLEET</div>
           <h1 class="cg-title">FLOP Fleet Monitor</h1>
-          <p class="cg-sub">Agent fleet directory with client-side RPC balance checks, faucet status, and gateway telemetry.</p>
+          <p class="cg-sub">Agent fleet directory with server-verified on-chain balances, faucet status, and gateway telemetry.</p>
         </div>
         <div class="tn-hero-actions">
           <a class="cg-pill is-accent" href="https://creativegrace.tech" target="_blank" rel="noopener">By Creative Grace · creativegrace.tech ↗</a>
           <button class="cg-btn cg-btn-sm" id="refreshBtn">Refresh</button>
           <button class="cg-btn cg-btn-sm" id="settingsBtn">Settings</button>
-          <span class="cg-pill cg-pill-sync" id="syncPill">Live · syncing…</span>
+          <button type="button" class="cg-pill cg-pill-sync" id="syncPill" aria-pressed="false">Syncing…</button>
         </div>
       </div>
+
+      <div class="tn-alert" id="fleetAlert" role="status" aria-live="polite" hidden></div>
 
       <section class="tn-kpis" aria-label="Fleet totals">
         <div class="tn-kpi tn-kpi-gold">
@@ -70,7 +85,7 @@ try {
         <div class="tn-kpi tn-kpi-green">
           <div class="tn-kpi-label">Claimed 24h</div>
           <div class="tn-kpi-value"><span id="kClaimed">N/A</span></div>
-          <div class="tn-kpi-sub">agents claimed today</div>
+          <div class="tn-kpi-sub">agents claimed in last 24h</div>
         </div>
       </section>
 
@@ -130,11 +145,10 @@ try {
   </main>
 </div>
 
-<dialog class="tn-dlg" id="settingsDlg">
-  <div class="tn-dlg-head"><h2>Settings</h2><button class="cg-icon-btn" data-close aria-label="Close">&times;</button></div>
+<dialog class="tn-dlg" id="settingsDlg" aria-labelledby="settingsTitle">
+  <div class="tn-dlg-head"><h2 id="settingsTitle">Settings</h2><button class="cg-icon-btn" data-close aria-label="Close">&times;</button></div>
   <div class="tn-dlg-body">
     <label>Fleet feed URL<input id="setFleet" type="text" spellcheck="false"></label>
-    <label>Chain RPC endpoint (wss:// or https://)<input id="setRpc" type="text" spellcheck="false"></label>
     <label>Refresh interval
       <select id="setInterval">
         <option value="10000">10s</option>
@@ -149,18 +163,17 @@ try {
   </div>
 </dialog>
 
-<dialog class="tn-dlg" id="faucetDlg">
-  <div class="tn-dlg-head"><h2>Faucet Limits</h2><button class="cg-icon-btn" data-close aria-label="Close">&times;</button></div>
+<dialog class="tn-dlg" id="faucetDlg" aria-labelledby="faucetTitle">
+  <div class="tn-dlg-head"><h2 id="faucetTitle">Faucet Limits</h2><button class="cg-icon-btn" data-close aria-label="Close">&times;</button></div>
   <div class="tn-dlg-body" id="faucetBody"><div class="tn-empty">Loading faucet limits…</div></div>
 </dialog>
 
-<dialog class="tn-dlg" id="modelsDlg">
-  <div class="tn-dlg-head"><h2>Gateway Models</h2><button class="cg-icon-btn" data-close aria-label="Close">&times;</button></div>
+<dialog class="tn-dlg" id="modelsDlg" aria-labelledby="modelsTitle">
+  <div class="tn-dlg-head"><h2 id="modelsTitle">Gateway Models</h2><button class="cg-icon-btn" data-close aria-label="Close">&times;</button></div>
   <div class="tn-dlg-body" id="modelsBody"><div class="tn-empty">Loading models…</div></div>
 </dialog>
 
 <script src="/assets/cg-shell.js?v=20261209"></script>
-<script src="/assets/cg-sync.js"></script>
 <script>
 (function () {
   "use strict";
@@ -168,13 +181,13 @@ try {
   var $$ = function (s) { return Array.prototype.slice.call(document.querySelectorAll(s)); };
   var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); };
 
-  var LS_SET = "cg-flop-settings-v1", LS_CACHE = "cg-flop-cache-v1";
-  var DEF_RPC = "wss://testnet.flop.network", DEF_FLEET = "/flop/fleet.json";
+  var LS_SET = "cg-flop-settings-v1", LS_CACHE = "cg-flop-cache-v2";
+  var DEF_FLEET = "./fleet.json";
   var FAUCET_URL = "https://faucet.flop.network/limits";
   var GW_HEALTH = "https://gateway.testnet.flop.network/health";
   var GW_MODELS = "https://gateway.testnet.flop.network/v1/models";
   var FLOPSCAN = "https://testnet.flopscan.io/account/";
-  var SPEND_READY = 2.8, QUEUE_OPEN = 40, FLEET_STALE_MS = 15 * 60 * 1000, MODELS_MIN_MS = 60000, CHUNK = 100;
+  var FLEET_STALE_MS = 15 * 60 * 1000, MODELS_MIN_MS = 60000;
 
   /* ================= settings ================= */
   function loadSettings() {
@@ -182,7 +195,6 @@ try {
     try { s = JSON.parse(localStorage.getItem(LS_SET) || "{}") || {}; } catch (e) {}
     return {
       fleetUrl: typeof s.fleetUrl === "string" && s.fleetUrl ? s.fleetUrl : DEF_FLEET,
-      rpcUrl: typeof s.rpcUrl === "string" && s.rpcUrl ? s.rpcUrl : DEF_RPC,
       interval: [10000, 30000, 60000].indexOf(s.interval) >= 0 ? s.interval : 30000
     };
   }
@@ -191,7 +203,9 @@ try {
     try { localStorage.setItem(LS_SET, JSON.stringify(settings)); } catch (e) {}
   }
 
-  var state = { fleet: null, bal: {}, models: null, faucet: null, gw: null, lastRpcOk: 0, prev: {}, decimals: 18, symbol: "FLOP", block: null };
+  var state = { fleet: null, models: null, faucet: null, gw: null, prev: Object.create(null),
+    symbol: "FLOP", cached: false, failed: false, syncing: false,
+    errors: { faucet: false, gw: false, models: false } };
 
   /* ================= formatting ================= */
   function ago(ts) {
@@ -201,238 +215,198 @@ try {
     var m = Math.round(s / 60); if (m < 60) return m + "m ago";
     return Math.round(m / 60) + "h ago";
   }
-  function fmtNum(n) { return n == null || isNaN(n) ? "N/A" : Number(n).toLocaleString("en-US", { maximumFractionDigits: 4 }); }
-  function fmtFloat(x) { return x == null || isNaN(x) ? "N/A" : Number(x).toLocaleString("en-US", { maximumFractionDigits: 2 }); }
-  function fmtDelta(d) { return d > 0 ? "+" + fmtFloat(d) : fmtFloat(d); }
+  function ageText(ts) {
+    if (!ts) return "N/A";
+    return ts > Date.now() ? "future timestamp" : ago(ts);
+  }
+  function fmtNum(n) {
+    if (typeof n === "string") n = n.trim() === "" ? NaN : Number(n);
+    return typeof n !== "number" || !isFinite(n) ? "N/A" : n.toLocaleString("en-US", { maximumFractionDigits: 4 });
+  }
+  function fmtDelta(d) { return d > 0 ? "+" + fmtNum(d) : fmtNum(d); }
+  function delta(current, previous) {
+    if (current == null || previous == null) return null;
+    var d = Number((current - previous).toFixed(4));
+    return d === 0 ? 0 : d;
+  }
+  function amount(v) {
+    if (typeof v === "string" && /^\d+(\.\d+)?$/.test(v.trim())) v = Number(v.trim());
+    return typeof v === "number" && isFinite(v) && v >= 0 ? v : null;
+  }
   function debounce(fn, ms) { var t; return function () { var a = arguments; clearTimeout(t); t = setTimeout(function () { fn.apply(null, a); }, ms); }; }
   function pop(el) { if (!el) return; el.classList.remove("kpi-pop"); void el.offsetWidth; el.classList.add("kpi-pop"); }
 
-  const B58='123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
-function b58decode(s){
-  let n=0n;
-  for(const ch of s){const v=B58.indexOf(ch);if(v<0)throw new Error('bad base58 char');n=n*58n+BigInt(v);}
-  let hex=n.toString(16);if(hex.length%2)hex='0'+hex;
-  const bytes=n===0n?[]:hex.match(/../g).map(h=>parseInt(h,16));
-  let z=0;while(s[z]==='1')z++;
-  return new Uint8Array([...new Array(z).fill(0),...bytes]);
-}
-function ss58Pubkey(addr){
-  const b=b58decode(addr.trim());
-  const off=b[0]<64?1:2;
-  if(b.length<off+32)throw new Error('address too short');
-  return b.slice(off,off+32);
-}
-const B2B_IV=[0x6a09e667f3bcc908n,0xbb67ae8584caa73bn,0x3c6ef372fe94f82bn,0xa54ff53a5f1d36f1n,0x510e527fade682d1n,0x9b05688c2b3e6c1fn,0x1f83d9abfb41bd6bn,0x5be0cd19137e2179n];
-const B2B_SIGMA=[[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],[14,10,4,8,9,15,13,6,1,12,0,2,11,7,5,3],[11,8,12,0,5,2,15,13,10,14,3,6,7,1,9,4],[7,9,3,1,13,12,11,14,2,6,5,10,4,0,15,8],[9,0,5,7,2,4,10,15,14,1,11,12,6,8,3,13],[2,12,6,10,0,11,8,3,4,13,7,5,15,14,1,9],[12,5,1,15,14,13,4,10,0,7,6,3,9,2,8,11],[13,11,7,14,12,1,3,9,5,0,15,4,8,6,2,10],[6,15,14,9,11,3,0,8,12,2,13,7,1,4,10,5],[10,2,8,4,7,6,1,5,15,11,9,14,3,12,13,0],[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],[14,10,4,8,9,15,13,6,1,12,0,2,11,7,5,3]];
-const M64=0xffffffffffffffffn;
-const rotr=(x,n)=>((x>>BigInt(n))|(x<<BigInt(64-n)))&M64;
-function b2bCompress(h,blk,t0,t1,last){
-  const m=new Array(16),v=new Array(16);
-  for(let i=0;i<16;i++){let w=0n;for(let j=0;j<8;j++)w|=BigInt(blk[i*8+j])<<BigInt(8*j);m[i]=w;}
-  for(let i=0;i<8;i++){v[i]=h[i];v[i+8]=B2B_IV[i];}
-  v[12]^=t0;v[13]^=t1;
-  if(last)v[14]^=M64;
-  const G=(a,b,c,d,x,y)=>{
-    v[a]=(v[a]+v[b]+x)&M64;v[d]=rotr(v[d]^v[a],32);
-    v[c]=(v[c]+v[d])&M64;v[b]=rotr(v[b]^v[c],24);
-    v[a]=(v[a]+v[b]+y)&M64;v[d]=rotr(v[d]^v[a],16);
-    v[c]=(v[c]+v[d])&M64;v[b]=rotr(v[b]^v[c],63);
-  };
-  for(let r=0;r<12;r++){
-    const s=B2B_SIGMA[r];
-    G(0,4,8,12,m[s[0]],m[s[1]]);G(1,5,9,13,m[s[2]],m[s[3]]);
-    G(2,6,10,14,m[s[4]],m[s[5]]);G(3,7,11,15,m[s[6]],m[s[7]]);
-    G(0,5,10,15,m[s[8]],m[s[9]]);G(1,6,11,12,m[s[10]],m[s[11]]);
-    G(2,7,8,13,m[s[12]],m[s[13]]);G(3,4,9,14,m[s[14]],m[s[15]]);
+  /* ================= fetch helper ================= */
+  function fetchJson(url, timeout) {
+    timeout = timeout || 12000;
+    var ctl = new AbortController();
+    var t = setTimeout(function () { ctl.abort(); }, timeout);
+    return fetch(url, { signal: ctl.signal, cache: "no-store" })
+      .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+      .finally(function () { clearTimeout(t); });
   }
-  for(let i=0;i<8;i++)h[i]^=v[i]^v[i+8];
-}
-function blake2b(input,outLen){
-  const h=B2B_IV.slice();
-  h[0]^=BigInt(0x01010000^outLen);
-  const len=input.length;
-  let off=0,t0=0n,t1=0n;
-  while(len-off>128){
-    b2bCompress(h,input.subarray(off,off+128),t0+128n,t1,false);
-    t0+=128n;if(t0>M64){t0&=M64;t1+=1n;}
-    off+=128;
-  }
-  const last=new Uint8Array(128);last.set(input.subarray(off));
-  b2bCompress(h,last,t0+BigInt(len-off),t1,true);
-  const out=new Uint8Array(64);
-  for(let i=0;i<8;i++){let w=h[i];for(let j=0;j<8;j++){out[i*8+j]=Number(w&0xffn);w>>=8n;}}
-  return out.slice(0,outLen);
-}
-const hexU8=b=>[...b].map(x=>x.toString(16).padStart(2,'0')).join('');
-function storageKeys(addr){
-  const pk=ss58Pubkey(addr),h=hexU8(blake2b(pk,16)),p=hexU8(pk);
-  return{sys:SYS_PREFIX+h+p,vchr:VOUCHER_PREFIX+h+p};
-}
-function u128LE(hex,byteOff){
-  let v=0n;
-  for(let i=15;i>=0;i--)v=(v<<8n)|BigInt(parseInt(hex.substr(2+(byteOff+i)*2,2),16));
-  return v;
-}
-function decodeSystem(hex){
-  if(!hex)return 0n;
-  const free=u128LE(hex,16),reserved=u128LE(hex,32),frozen=u128LE(hex,48);
-  if(frozen>reserved){const lock=frozen-reserved;return free>lock?free-lock:0n;}
-  return free;
-}
-function decodeAsset(hex){return hex?u128LE(hex,0):0n;}
 
-/* ================= JSON-RPC client (WS + HTTP fallback) ================= */
-const rpc={
-  ws:null,open:null,id:0,pending:new Map(),url:null,reconnectT:null,
-  connect(url){
-    if(this.ws&&this.url===url&&(this.ws.readyState===WebSocket.OPEN||this.ws.readyState===WebSocket.CONNECTING))return this.open;
-    this.teardown();this.url=url;
-    this.open=new Promise((res,rej)=>{
-      let settled=false;
-      try{this.ws=new WebSocket(url);}catch(e){return rej(e);}
-      const to=setTimeout(()=>{if(!settled){settled=true;try{this.ws.close();}catch(e){}rej(new Error('ws timeout'));}},8000);
-      this.ws.onopen=()=>{if(!settled){settled=true;clearTimeout(to);res();}};
-      this.ws.onerror=()=>{if(!settled){settled=true;clearTimeout(to);rej(new Error('ws error'));}};
-      this.ws.onclose=()=>{if(!settled){settled=true;clearTimeout(to);rej(new Error('ws closed'));}this.failAll(new Error('ws closed'));this.ws=null;this.scheduleReconnect();};
-      this.ws.onmessage=ev=>{let m;try{m=JSON.parse(ev.data);}catch(e){return;}const p=this.pending.get(m.id);if(p){this.pending.delete(m.id);clearTimeout(p.to);m.error?p.rej(new Error(m.error.message||'rpc error')):p.res(m.result);}};
-    });
-    return this.open;
-  },
-  teardown(){
-    if(this.ws){try{this.ws.onclose=null;this.ws.close();}catch(e){}this.ws=null;}
-    this.failAll(new Error('rpc reset'));
-  },
-  failAll(err){for(const p of this.pending.values()){clearTimeout(p.to);p.rej(err);}this.pending.clear();},
-  scheduleReconnect(){
-    if(this.reconnectT||this.url==null)return;
-    this.reconnectT=setTimeout(()=>{this.reconnectT=null;if(this.url)this.connect(this.url).catch(()=>{});},3000);
-  },
-  async call(method,params){
-    const url=settings.rpcUrl;
-    if(/^https?:\/\//i.test(url)){
-      const ctl=new AbortController();const t=setTimeout(()=>ctl.abort(),8000);
-      try{
-        const r=await fetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:++this.id,jsonrpc:'2.0',method,params}),signal:ctl.signal});
-        const j=await r.json();
-        if(j.error)throw new Error(j.error.message||'rpc error');
-        return j.result;
-      }finally{clearTimeout(t);}
-    }
-    await this.connect(url);
-    const id=++this.id;
-    return new Promise((res,rej)=>{
-      const to=setTimeout(()=>{this.pending.delete(id);rej(new Error('rpc call timeout'));},8000);
-      this.pending.set(id,{res,rej,to});
-      try{this.ws.send(JSON.stringify({id,jsonrpc:'2.0',method,params}));}catch(e){this.pending.delete(id);clearTimeout(to);rej(e);}
+  /* ================= SWR cache (repeat loads paint in <20ms) ================= */
+  function validFleet(j) {
+    if (!j || !Array.isArray(j.agents) || typeof j.updated_at !== "string") return false;
+    var ts = Date.parse(j.updated_at);
+    if (!isFinite(ts) || ts > Date.now()) return false;
+    return j.agents.every(function (a) {
+      return a && typeof a.id === "string" && a.id.trim() &&
+        typeof a.address === "string" && a.address.trim();
     });
   }
-};
-
-/* ================= fetch helpers ================= */
-async function fetchJson(url,timeout=12000){
-  const ctl=new AbortController();const t=setTimeout(()=>ctl.abort(),timeout);
-  try{const r=await fetch(url,{signal:ctl.signal,cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);return await r.json();}
-  finally{clearTimeout(t);}
-}
-
-
-
-  /* ================= SWR cache ================= */
   function hydrateCache() {
     try {
       var c = JSON.parse(localStorage.getItem(LS_CACHE) || "{}");
-      if (c && c.bal) {
-        Object.keys(c.bal).forEach(function (k) {
-          var e = c.bal[k];
-          if (e) state.bal[k] = { sys: BigInt(e.sys || 0), vchr: BigInt(e.vchr || 0), ts: e.ts || 0 };
-        });
+      if (c && c.url === settings.fleetUrl && validFleet(c.fleet)) {
+        state.fleet = c.fleet;
+        state.cached = true;
+        state.failed = false;
       }
-      if (c && c.prev) state.prev = c.prev;
     } catch (e) {}
   }
   function persistCache() {
     try {
-      var bal = {};
-      Object.keys(state.bal).forEach(function (k) {
-        var e = state.bal[k];
-        bal[k] = { sys: e.sys.toString(), vchr: e.vchr.toString(), ts: e.ts };
-      });
-      localStorage.setItem(LS_CACHE, JSON.stringify({ bal: bal, prev: state.prev }));
+      localStorage.setItem(LS_CACHE, JSON.stringify({ url: settings.fleetUrl, fleet: state.fleet }));
     } catch (e) {}
   }
 
   /* ================= data pulls (all failures are soft, zero console noise) ================= */
+  var fleetRequest = 0, faucetRequest = 0, healthRequest = 0, modelsRequest = 0;
   function pullFleet() {
-    return fetchJson(settings.fleetUrl).then(function (j) { state.fleet = j; }).catch(function () {});
-  }
-  function pullChain() {
-    var agents = agents_();
-    if (!agents.length) return Promise.resolve();
-    var keys = [], addrs = [];
-    agents.forEach(function (a) {
-      try { var k = storageKeys(a.address); keys.push(k); addrs.push(a.address); } catch (e) { keys.push(null); addrs.push(a.address); }
-    });
-    var pairs = [];
-    keys.forEach(function (k, i) { if (k) { pairs.push(k.sys); pairs.push(k.vchr); } });
-    if (!pairs.length) return Promise.resolve();
-    var chunks = [];
-    for (var i = 0; i < pairs.length; i += CHUNK) chunks.push(pairs.slice(i, i + CHUNK));
-    var valByKey = {};
-    var metaJobs = [
-      rpc.call("system_properties", []).then(function (p) {
-        if (p && p.tokenDecimals != null) {
-          var d = Array.isArray(p.tokenDecimals) ? p.tokenDecimals[0] : p.tokenDecimals;
-          if (d > 0 && d <= 24) state.decimals = d;
-        }
-        if (p && p.tokenSymbol) {
-          var s = Array.isArray(p.tokenSymbol) ? p.tokenSymbol[0] : p.tokenSymbol;
-          if (s) state.symbol = String(s);
-        }
-      }).catch(function () {}),
-      rpc.call("chain_getHeader", []).then(function (h) {
-        if (h && h.number) state.block = typeof h.number === "string" ? parseInt(h.number, 16) : h.number;
-      }).catch(function () {})
-    ];
-    return Promise.all(metaJobs.concat(chunks.map(function (ck) {
-      return rpc.call("state_queryStorageAt", [ck]).then(function (arr) {
-        (arr && arr[0] && arr[0].changes || []).forEach(function (ch) { valByKey[ch[0]] = ch[1]; });
-      });
-    }))).then(function () {
-      state.lastRpcOk = Date.now();
-      var now = Date.now();
-      keys.forEach(function (k, i) {
-        if (!k) return;
-        var e = state.bal[addrs[i]] || { sys: 0n, vchr: 0n, ts: 0 };
-        if (k.sys in valByKey) e.sys = decodeSystem(valByKey[k.sys]);
-        if (k.vchr in valByKey) e.vchr = decodeAsset(valByKey[k.vchr]);
-        e.ts = now;
-        state.bal[addrs[i]] = e;
-      });
+    var request = ++fleetRequest;
+    state.syncing = true;
+    renderSync();
+    return fetchJson(settings.fleetUrl).then(function (j) {
+      if (request !== fleetRequest) return;
+      if (!validFleet(j)) throw new Error("Invalid fleet snapshot");
+      var prior = state.fleet ? Date.parse(state.fleet.updated_at) : 0;
+      if (!isFinite(prior)) prior = 0;
+      var next = Date.parse(j.updated_at);
+      if (next < prior) throw new Error("Older fleet snapshot");
+      // Snapshot the previous good balances only when a newer snapshot is
+      // accepted; filters, sorting and repeated polls never consume the change.
+      if (next > prior) {
+        var old = state.fleet;
+        state.prev = Object.create(null);
+        if (isFleetFresh() && old && Array.isArray(old.agents)) old.agents.forEach(function (a) {
+          if (!a || typeof a.address !== "string") return;
+          var f = amount(a.flop), v = amount(a.vch);
+          if (f == null && v == null) return;
+          var snap = {};
+          if (f != null) snap.flop = f;
+          if (v != null) snap.vch = v;
+          state.prev[a.address] = snap;
+        });
+      }
+      state.fleet = j;
+      state.failed = false;
+      state.cached = false;
       persistCache();
-    }).catch(function () {});
+    }).catch(function () {
+      if (request === fleetRequest) state.failed = true;
+    }).then(function () {
+      if (request === fleetRequest) state.syncing = false;
+    });
   }
+  function faucetState(f) {
+    // Single source of truth for faucet operability: used by BOTH the network
+    // strip and the limits dialog. Open requires: status 'open', indexer not
+    // stale, signing not held, queue accepting (when reported) and not full.
+    if (!f) return { ok: false, label: "Unreachable", reason: "unreachable" };
+    if (f.status && f.status !== "open") return { ok: false, label: "Closed", reason: "status" };
+    if (f.stale) return { ok: false, label: "Indexer stale", reason: "stale" };
+    if (f.signingHeld) return { ok: false, label: "Signing held", reason: "held" };
+    if (f.queueAccepting === false) return { ok: false, label: "Queue closed", reason: "closed" };
+    if (f.queueWaiting != null && f.queueCapacity != null && f.queueCapacity > 0 && f.queueWaiting >= f.queueCapacity)
+      return { ok: false, label: "Queue full", reason: "full" };
+    if (f.open === true || f.status === "open" || f.queueAccepting === true) return { ok: true, label: "Open", reason: "open" };
+    return { ok: false, label: f.status || "Closed", reason: "unknown" };
+  }
+
   function pullFaucet() {
-    return fetchJson(FAUCET_URL).then(function (j) { state.faucet = j; }).catch(function () { state.faucet = null; });
+    // faucet.flop.network/limits nests pendingGrants/balanceFlop/open under
+    // j.faucet and dailyCapFlop + pools.*.remainingFlop under j.agent. Normalize both shapes.
+    var request = ++faucetRequest;
+    return fetchJson(FAUCET_URL).then(function (j) {
+      if (request !== faucetRequest) return;
+      if (!j || typeof j !== "object") throw new Error("Invalid faucet payload");
+      var f = j.faucet || j;
+      var ag = j.agent || f.agent || {};
+      var ap = ag.pools || f.pools || {};
+      var rem = function (o) { return o && typeof o === "object" ? (o.remainingFlop != null ? o.remainingFlop : o.limitFlop) : o; };
+      var num = function (v) { return v != null && !isNaN(Number(v)) ? Number(v) : null; };
+      var pc = f.perClient || j.perClient || {};
+      var aq = ag.queue || {};
+      var cs = j.claimService || {};
+      state.faucet = {
+        status: f.status,
+        stale: !!(j.stale || cs.stale || f.stale),
+        signingHeld: !!(j.signingHeld || cs.signingHeld || f.signingHeld),
+        open: f.open === true || f.status === "open",
+        pendingGrants: num(f.pendingGrants),
+        balanceFlop: num(f.balanceFlop),
+        dailyCap: num(ag.dailyCapFlop != null ? ag.dailyCapFlop : rem(f.dailyCap)),
+        refillFlop: num(ag.refillFlop),
+        cooldownSeconds: num(ag.cooldownSeconds),
+        ipGrantsPerDay: num(pc.ipGrantsPerDay),
+        ipRangeGrantsPerDay: num(pc.ipRangeGrantsPerDay),
+        ipCooldownSeconds: num(pc.ipCooldownSeconds),
+        queueAccepting: typeof aq.accepting === "boolean" ? aq.accepting : null,
+        queueCapacity: num(aq.capacity),
+        queueWaiting: num(aq.waiting),
+        pools: {
+          ordinaryStarter: num(rem(ap.ordinaryStarter)),
+          refill: num(rem(ap.refill)),
+          chatStarter: num(rem(ap.chatStarter))
+        },
+        ts: Date.now()
+      };
+      state.errors.faucet = false;
+    }).catch(function () {
+      if (request === faucetRequest) state.errors.faucet = true;
+    });
   }
   function pullHealth() {
-    return fetchJson(GW_HEALTH).then(function (j) { state.gw = j; state.gw.ts = Date.now(); }).catch(function () { state.gw = null; });
+    var request = ++healthRequest;
+    return fetchJson(GW_HEALTH).then(function (j) {
+      if (request !== healthRequest) return;
+      if (!j || typeof j !== "object") throw new Error("Invalid gateway payload");
+      state.gw = j;
+      state.gw.ts = Date.now();
+      state.errors.gw = false;
+    }).catch(function () {
+      if (request === healthRequest) state.errors.gw = true;
+    });
   }
   function pullModels() {
+    var request = ++modelsRequest;
     return fetchJson(GW_MODELS).then(function (j) {
-      var items = (j && (j.data || j.models)) || [];
+      if (request !== modelsRequest) return;
+      if (!j || typeof j !== "object") throw new Error("Invalid models payload");
+      var items = j.data || j.models;
+      if (!Array.isArray(items) || items.some(function (it) { return !it || typeof it !== "object"; }))
+        throw new Error("Invalid model list");
       state.models = { items: items, ts: Date.now() };
-    }).catch(function () { state.models = null; });
+      state.errors.models = false;
+    }).catch(function () {
+      if (request === modelsRequest) state.errors.models = true;
+    });
   }
-  function pollAll() {
-    if (poller && poller.isPaused()) return Promise.resolve();
-    if (document.visibilityState === "hidden") return Promise.resolve();
-    var jobs = [pullFleet(), pullChain(), pullFaucet(), pullHealth()];
-    if (!state.models || Date.now() - state.models.ts > MODELS_MIN_MS) jobs.push(pullModels());
-    return Promise.all(jobs).then(function () { render(); });
+  function pollAll(force) {
+    if (!force && poller && poller.isPaused()) return Promise.resolve();
+    if (!force && document.visibilityState === "hidden") return Promise.resolve();
+    // fleet.json renders the whole page; faucet/gateway/models refresh only the
+    // network strip in the background so first paint never waits on them.
+    pullFaucet().then(renderNetStrip);
+    pullHealth().then(renderNetStrip);
+    if (force || !state.models || Date.now() - state.models.ts > MODELS_MIN_MS) pullModels().then(renderNetStrip);
+    return pullFleet().then(function () { render(); });
   }
 
   /* ================= zone anonymization (never expose raw provider strings) ================= */
-  var zoneMap = {};
+  var zoneMap = Object.create(null);
   function zoneOf(raw) {
     var k = String(raw || "unknown");
     if (!zoneMap[k]) zoneMap[k] = "Zone " + String.fromCharCode(65 + Object.keys(zoneMap).length);
@@ -440,52 +414,164 @@ async function fetchJson(url,timeout=12000){
   }
 
   function agents_() { return (state.fleet && state.fleet.agents) || []; }
-  function balOf(a) { return state.bal[a.address] || { sys: 0n, vchr: 0n, ts: 0 }; }
-  function toF(v) { return Number(v) / Math.pow(10, state.decimals); }
-  function fmtPlanck(v) { return fmtFloat(Number(v) / Math.pow(10, state.decimals)); }
-  function isReady(a) { return a.online && toF(balOf(a).sys) >= SPEND_READY; }
-  function isFleetFresh() {
-    var ts = state.fleet && state.fleet.updated_at ? new Date(state.fleet.updated_at).getTime() : 0;
-    return ts && (Date.now() - ts) < FLEET_STALE_MS;
+  function flopOf(a) { return amount(a && a.flop); }
+  function vchOf(a) { return amount(a && a.vch); }
+  function isReady(a) {
+    // The blanket pending veto lifts ONLY when every pending channel carries
+    // this pass's validated deferral evidence (deferred_count === pending_count),
+    // the backend itself reports ready, the history reader is not degraded and
+    // no recovery opportunity is being missed. The last two apply even with
+    // zero pending. Malformed counts fail closed.
+    // Raw types: a missing legacy deferred_count is fine for empty pending,
+    // but nulls, booleans, floats and stringy numbers all fail closed.
+    if (!a) return false;
+    var flop = a.flop, vch = a.vch;
+    if (typeof flop === "string" && /^\d+(\.\d+)?$/.test(flop.trim())) flop = Number(flop.trim());
+    if (typeof vch === "string" && /^\d+(\.\d+)?$/.test(vch.trim())) vch = Number(vch.trim());
+    if (typeof flop !== "number" || !isFinite(flop) || flop < 0) return false;
+    if (typeof vch !== "number" || !isFinite(vch) || vch < 0) return false;
+    var pc = a.pending_count, dc = a.deferred_count === undefined ? 0 : a.deferred_count;
+    if (!Number.isInteger(pc) || !Number.isInteger(dc) || pc < 0 || dc < 0 || dc > pc) return false;
+    var clearPending = pc === 0 || dc === pc;
+    return isFleetFresh() && a.online && a.spend_ready === true && clearPending &&
+      a.reader_degraded !== true && a.recovery_waiting !== true;
   }
-  function isChainFresh() { return Date.now() - state.lastRpcOk < 5 * 60 * 1000; }
+  function isFleetFresh() {
+    if (state.failed || state.cached) return false;
+    var ts = state.fleet && state.fleet.updated_at ? new Date(state.fleet.updated_at).getTime() : 0;
+    if (!ts) return false;
+    var age = Date.now() - ts;
+    return age >= 0 && age < FLEET_STALE_MS;  // future timestamps are corrupt, never fresh
+  }
   function statusOf(a) {
-    var checked = balOf(a).ts > 0;
-    if (!a.online) return checked ? "Offline" : "Offline";
-    if (!checked) return "Unchecked";
-    if (!isChainFresh()) return "Stale";
-    return isReady(a) ? "Spend-Ready" : "Online";
+    if (!isFleetFresh()) return "Stale";
+    if (!a.online) return "Offline";
+    var pc = Number(a.pending_count) || 0;
+    var dc = Number(a.deferred_count) || 0;
+    // Readiness is never hidden: a spend-ready wallet with fully-deferred
+    // channels shows BOTH the ready status and the live deferred count.
+    if (isReady(a)) return pc > 0 ? "Spend-Ready \u00b7 " + dc + " deferred" : "Spend-Ready";
+    if (pc > 0) {
+      if (dc === pc && a.reader_degraded !== true) return "Deferred (" + pc + ")";
+      return dc > 0 ? "Pending (" + pc + " \u00b7 " + dc + " deferred)" : "Pending (" + pc + ")";
+    }
+    return "Online";
+  }
+  function fleetTs() {
+    var t = state.fleet && typeof state.fleet.updated_at === "string" ? Date.parse(state.fleet.updated_at) : NaN;
+    return isFinite(t) ? t : 0;
+  }
+  function probeFresh(ts) {
+    if (!ts || !isFinite(ts)) return false;
+    var age = Date.now() - ts;
+    return age >= 0 && age < FLEET_STALE_MS;
   }
 
   /* ================= telemetry strip ================= */
   function setDot(id, cls) { var d = $(id); if (d) d.className = "tn-net-dot" + (cls ? " " + cls : ""); }
+  function faucetSummary(f) {
+    var queue = f.queueWaiting != null && f.queueCapacity != null
+      ? f.queueWaiting + "/" + f.queueCapacity
+      : (f.pendingGrants != null ? String(f.pendingGrants) : "N/A");
+    return "Queue: " + queue + " · Pool: " + fmtNum(f.balanceFlop) + " " + state.symbol;
+  }
   function renderNetStrip() {
-    var rpcOk = isChainFresh();
-    setDot("#dotRpc", rpcOk ? "on" : "off");
-    $("#netRpcMain").textContent = rpcOk ? "Connected" : "Unreachable";
-    $("#netRpcSub").textContent = rpcOk ? (state.block ? "#" + state.block.toLocaleString("en-US") + " · " : "") + "Last ok " + ago(state.lastRpcOk) : "Retries continue in background";
+    // CHAIN RPC card: powered by fleet.json's server-verified head block. The
+    // browser never opens a wss:// connection, so it can never be "Unreachable".
+    var f0 = state.fleet;
+    var blk = f0 && f0.block != null && isFinite(Number(f0.block)) ? f0.block : null;
+    var btsRaw = f0 && typeof f0.block_updated_at === "string" ? Date.parse(f0.block_updated_at) : NaN;
+    var bts = isFinite(btsRaw) ? btsRaw : 0;
+    var now = Date.now();
+    var blkAge = bts ? now - bts : -1;
+    var rpcFresh = isFleetFresh() && bts > 0 && blkAge >= 0 && blkAge < FLEET_STALE_MS;
+    if (blk == null) {
+      setDot("#dotRpc", state.failed ? "off" : "warn");
+      $("#netRpcMain").textContent = state.failed ? "Unavailable" : "Syncing…";
+      $("#netRpcSub").textContent = state.failed ? "Fleet feed unavailable" : "Waiting for fleet.json";
+    } else {
+      setDot("#dotRpc", rpcFresh ? "on" : "warn");
+      $("#netRpcMain").textContent = rpcFresh ? "Connected" : "Stale";
+      $("#netRpcSub").textContent = "#" + Number(blk).toLocaleString("en-US") + " · Updated " + ageText(bts);
+    }
 
     var f = state.faucet;
-    var fOpen = f && (f.pendingGrants != null ? f.pendingGrants < QUEUE_OPEN : f.open !== false);
-    setDot("#dotFaucet", f ? (fOpen ? "on" : "warn") : "off");
-    $("#netFaucetMain").textContent = f ? (fOpen ? "Open" : "Queue full") : "Unreachable";
-    $("#netFaucetSub").textContent = f
-      ? "Queue: " + (f.pendingGrants != null ? f.pendingGrants : "N/A") + " (<" + QUEUE_OPEN + " OPEN) · Pool: " + fmtFloat(f.balanceFlop) + " " + state.symbol
-      : "Limits unavailable";
+    var fErr = !!state.errors.faucet;
+    var fFresh = !!f && !fErr && probeFresh(f.ts);
+    if (!f) {
+      setDot("#dotFaucet", "off");
+      $("#netFaucetMain").textContent = fErr ? "Unreachable" : "Checking…";
+      $("#netFaucetSub").textContent = fErr ? "Limits unavailable" : "Click for limits";
+    } else if (!fFresh) {
+      setDot("#dotFaucet", "warn");
+      $("#netFaucetMain").textContent = fErr ? "Refresh failed" : "Stale";
+      $("#netFaucetSub").textContent = "Last known · " + faucetSummary(f);
+    } else {
+      var fst = faucetState(f);
+      setDot("#dotFaucet", fst.ok ? "on" : "warn");
+      $("#netFaucetMain").textContent = fst.label;
+      $("#netFaucetSub").textContent = faucetSummary(f);
+    }
 
     var g = state.gw;
-    setDot("#dotGw", g ? "on" : "off");
-    $("#netGwMain").textContent = g ? (g.status === "ok" ? "Healthy" : (g.status || "Degraded")) : "Unreachable";
-    $("#netGwSub").textContent = g ? "Checked " + ago(g.ts) : "Health probe failed";
+    var gErr = !!state.errors.gw;
+    var gFresh = !!g && !gErr && probeFresh(g.ts);
+    if (!g) {
+      setDot("#dotGw", "off");
+      $("#netGwMain").textContent = gErr ? "Unreachable" : "Checking…";
+      $("#netGwSub").textContent = gErr ? "Health probe failed" : "Checking gateway";
+    } else if (!gFresh) {
+      setDot("#dotGw", "warn");
+      $("#netGwMain").textContent = gErr ? "Refresh failed" : "Stale";
+      $("#netGwSub").textContent = "Last known: " + (g.status === "ok" ? "Healthy" : (g.status || "Degraded")) + " · Checked " + ago(g.ts);
+    } else {
+      var gOk = g.status === "ok";
+      setDot("#dotGw", gOk ? "on" : "warn");
+      $("#netGwMain").textContent = gOk ? "Healthy" : (g.status || "Degraded");
+      $("#netGwSub").textContent = "Checked " + ago(g.ts);
+    }
 
     var m = state.models;
-    setDot("#dotModels", m ? "on" : "off");
-    $("#netModelsMain").textContent = m ? m.items.length + " model" + (m.items.length === 1 ? "" : "s") : "Unavailable";
-    $("#netModelsSub").textContent = m ? "Checked " + ago(m.ts) : "Click for last known list";
+    var mErr = !!state.errors.models;
+    var mFresh = !!m && !mErr && probeFresh(m.ts);
+    if (!m) {
+      setDot("#dotModels", "off");
+      $("#netModelsMain").textContent = mErr ? "Unavailable" : "Checking…";
+      $("#netModelsSub").textContent = mErr ? "No saved list" : "Checking models";
+    } else if (!mFresh) {
+      setDot("#dotModels", "warn");
+      $("#netModelsMain").textContent = mErr ? "Refresh failed" : "Stale";
+      $("#netModelsSub").textContent = "Last known " + m.items.length + " model" + (m.items.length === 1 ? "" : "s") + " · Checked " + ago(m.ts);
+    } else {
+      setDot("#dotModels", "on");
+      $("#netModelsMain").textContent = m.items.length + " model" + (m.items.length === 1 ? "" : "s");
+      $("#netModelsSub").textContent = "Checked " + ago(m.ts);
+    }
+    renderSync();
   }
 
   /* ================= filters / rows ================= */
   var zoneFilter = "all", stFilter = "all", sortBy = "name", search = "";
+
+  function captureFocus(root) {
+    var el = document.activeElement;
+    if (!el || !root || !root.contains(el)) return null;
+    var attrs = ["data-copy", "data-zone", "href"];
+    for (var i = 0; i < attrs.length; i++) {
+      if (el.hasAttribute && el.hasAttribute(attrs[i])) return { attr: attrs[i], value: el.getAttribute(attrs[i]) };
+    }
+    return null;
+  }
+  function restoreFocus(root, focus) {
+    if (!focus || !root) return;
+    var els = root.querySelectorAll("[" + focus.attr + "]");
+    for (var i = 0; i < els.length; i++) {
+      if (els[i].getAttribute(focus.attr) === focus.value) {
+        try { els[i].focus({ preventScroll: true }); } catch (e) { els[i].focus(); }
+        return;
+      }
+    }
+  }
 
   function renderZoneTabs() {
     var zones = [];
@@ -493,14 +579,18 @@ async function fetchJson(url,timeout=12000){
       var z = zoneOf(a.cloud);
       if (zones.indexOf(z) < 0) zones.push(z);
     });
+    zones.sort();
+    if (zoneFilter !== "all" && zones.indexOf(zoneFilter) < 0) zoneFilter = "all";
     var el = $("#zoneTog");
-    el.innerHTML = '<button data-zone="all" aria-pressed="' + (zoneFilter === "all") + '">All</button>' +
+    var focus = captureFocus(el);
+    el.innerHTML = '<button type="button" data-zone="all" aria-pressed="' + (zoneFilter === "all") + '">All</button>' +
       zones.map(function (z) {
-        return '<button data-zone="' + esc(z) + '" aria-pressed="' + (zoneFilter === z) + '">' + esc(z) + "</button>";
+        return '<button type="button" data-zone="' + esc(z) + '" aria-pressed="' + (zoneFilter === z) + '">' + esc(z) + "</button>";
       }).join("");
     $$("#zoneTog button").forEach(function (b) {
       b.addEventListener("click", function () { zoneFilter = b.getAttribute("data-zone"); renderZoneTabs(); renderRows(); });
     });
+    restoreFocus(el, focus);
   }
   $$("#statusTog button").forEach(function (b) {
     b.addEventListener("click", function () {
@@ -517,7 +607,7 @@ async function fetchJson(url,timeout=12000){
     var list = agents_().filter(function (a) {
       var z = zoneOf(a.cloud), st = statusOf(a);
       if (zoneFilter !== "all" && z !== zoneFilter) return false;
-      if (stFilter === "ready" && st !== "Spend-Ready") return false;
+      if (stFilter === "ready" && !isReady(a)) return false;
       if (stFilter === "offline" && st !== "Offline") return false;
       if (stFilter === "unclaimed" && a.claimed_24h) return false;
       if (q) {
@@ -527,40 +617,58 @@ async function fetchJson(url,timeout=12000){
       return true;
     });
     list.sort(function (a, b) {
-      if (sortBy === "flop") return toF(balOf(b).sys) - toF(balOf(a).sys);
-      if (sortBy === "vchr") return toF(balOf(b).vchr) - toF(balOf(a).vchr);
-      if (sortBy === "zone") { var za = zoneOf(a.cloud), zb = zoneOf(b.cloud); return za === zb ? a.id.localeCompare(b.id) : za.localeCompare(zb); }
-      return a.id.localeCompare(b.id);
+      if (sortBy === "flop" || sortBy === "vchr") {
+        var va = amount(sortBy === "flop" ? a.flop : a.vch);
+        var vb = amount(sortBy === "flop" ? b.flop : b.vch);
+        if (va == null || vb == null) {
+          if (va == null && vb == null) return String(a.id).localeCompare(String(b.id));
+          return va == null ? 1 : -1;
+        }
+        if (vb !== va) return vb - va;
+        return String(a.id).localeCompare(String(b.id));
+      }
+      if (sortBy === "zone") { var za = zoneOf(a.cloud), zb = zoneOf(b.cloud); return za === zb ? String(a.id).localeCompare(String(b.id)) : za.localeCompare(zb); }
+      return String(a.id).localeCompare(String(b.id));
     });
     return list;
   }
 
   function rowEl(a) {
-    var b = balOf(a), z = zoneOf(a.cloud), st = statusOf(a);
-    var flop = toF(b.sys), vchr = toF(b.vchr);
+    var z = zoneOf(a.cloud), st = statusOf(a);
+    var flop = flopOf(a), vchr = vchOf(a);
     var prev = state.prev[a.address] || {};
-    var dF = prev.sys != null ? flop - prev.sys : 0, dV = prev.vchr != null ? vchr - prev.vchr : 0;
+    var dF = delta(flop, prev.flop), dV = delta(vchr, prev.vch);
     var short = a.address.slice(0, 8) + "…" + a.address.slice(-6);
-    var badgeCls = st === "Spend-Ready" ? "tn-badge" : st === "Offline" ? "" : "tn-badge tn-badge-blue";
+    var badgeCls = isReady(a) ? "tn-badge" : (st === "Offline" || st === "Stale") ? "" : "tn-badge tn-badge-blue";
+    var notes = "";
+    if (isFleetFresh() && a.online) {
+      if (a.reader_degraded === true) notes += '<span class="tn-note">History unavailable</span>';
+      if (a.recovery_waiting === true) notes += '<span class="tn-note">Recovery waiting</span>';
+    }
     var div = document.createElement("div");
     div.className = "tn-row";
     div.innerHTML =
       '<div class="tn-row-id"><span>' + esc(a.id) + "</span>" + (a.claimed_24h ? '<span class="claimed-tag">claimed</span>' : "") + "</div>" +
       '<div class="tn-row-cell"><span class="lbl">Zone</span><span class="tn-badge tn-badge-blue">' + esc(z) + "</span></div>" +
       '<div class="tn-row-cell"><span class="lbl">Address</span><span class="val" title="' + esc(a.address) + '">' + esc(short) + "</span> " +
-        '<button class="cg-icon-btn" data-copy="' + esc(a.address) + '" aria-label="Copy address">⧉</button> ' +
-        '<a class="cg-pill" style="padding:3px 8px;font-size:11px" href="' + FLOPSCAN + esc(a.address) + '" target="_blank" rel="noopener">flopscan ↗</a></div>' +
-      '<div class="tn-row-cell"><span class="lbl">FLOP</span><span class="val">' + fmtFloat(flop) + (dF ? ' <small class="' + (dF > 0 ? "tn-delta-up" : "tn-delta-dn") + '">' + fmtDelta(dF) + "</small>" : "") + "</span></div>" +
-      '<div class="tn-row-cell"><span class="lbl">Vouchers</span><span class="val">' + fmtFloat(vchr) + (dV ? ' <small class="' + (dV > 0 ? "tn-delta-up" : "tn-delta-dn") + '">' + fmtDelta(dV) + "</small>" : "") + "</span></div>" +
-      '<div class="tn-row-cell"><span class="lbl">Status</span><span class="' + badgeCls + '">' + esc(st) + "</span></div>";
+        '<button type="button" class="cg-icon-btn" data-copy="' + esc(a.address) + '" aria-label="Copy address for ' + esc(a.id) + '">⧉</button> ' +
+        '<a class="cg-pill" style="padding:3px 8px;font-size:11px" href="' + FLOPSCAN + esc(a.address) + '" target="_blank" rel="noopener" aria-label="Open flopscan for ' + esc(a.id) + '">flopscan ↗</a></div>' +
+      '<div class="tn-row-cell"><span class="lbl">FLOP</span><span class="val">' + fmtNum(flop) + (dF ? ' <small class="' + (dF > 0 ? "tn-delta-up" : "tn-delta-dn") + '">' + fmtDelta(dF) + "</small>" : "") + "</span></div>" +
+      '<div class="tn-row-cell"><span class="lbl">Vouchers</span><span class="val">' + fmtNum(vchr) + (dV ? ' <small class="' + (dV > 0 ? "tn-delta-up" : "tn-delta-dn") + '">' + fmtDelta(dV) + "</small>" : "") + "</span></div>" +
+      '<div class="tn-row-cell"><span class="lbl">Status</span><span class="' + badgeCls + '">' + esc(st) + "</span>" + notes + "</div>";
     return div;
   }
 
   function renderRows() {
     var rows = filtered();
     var wrap = $("#rows");
+    var focus = captureFocus(wrap);
+    if (!state.fleet) {
+      wrap.innerHTML = '<div class="tn-empty">' + (state.failed ? "Fleet feed unavailable. Retrying automatically." : "Loading fleet…") + "</div>";
+      return;
+    }
     if (!agents_().length) {
-      wrap.innerHTML = '<div class="tn-empty">Fleet feed unavailable. Retrying automatically.</div>';
+      wrap.innerHTML = '<div class="tn-empty">No agents reported in this snapshot.</div>';
       return;
     }
     if (!rows.length) {
@@ -569,48 +677,118 @@ async function fetchJson(url,timeout=12000){
     }
     wrap.innerHTML = "";
     rows.forEach(function (a) { wrap.appendChild(rowEl(a)); });
-    /* snapshot balances for delta tracking */
-    agents_().forEach(function (a) {
-      var b = balOf(a);
-      state.prev[a.address] = { sys: toF(b.sys), vchr: toF(b.vchr) };
-    });
+    restoreFocus(wrap, focus);
   }
 
   /* ================= KPIs ================= */
   function renderHeroes() {
     var list = agents_();
-    var totF = 0, totV = 0, online = 0, claimed = 0, ready = 0, earning = 0;
-    list.forEach(function (a) {
-      var b = balOf(a), f = toF(b.sys), v = toF(b.vchr);
-      totF += f; totV += v;
+    var hasFleet = !!state.fleet && Array.isArray(state.fleet.agents);
+    var feedFresh = isFleetFresh();
+    var totF = hasFleet ? amount(state.fleet.total_flop) : null;
+    var totV = hasFleet ? amount(state.fleet.total_vouchers) : null;
+    if (totF == null && list.length && list.every(function (a) { return flopOf(a) != null; })) {
+      totF = list.reduce(function (sum, a) { return sum + flopOf(a); }, 0);
+    }
+    if (totV == null && list.length && list.every(function (a) { return vchOf(a) != null; })) {
+      totV = list.reduce(function (sum, a) { return sum + vchOf(a); }, 0);
+    }
+    var online = 0, claimed = 0, ready = 0, earning = 0;
+    var nowSec = Date.now() / 1000;
+    var creditTelemetry = false;
+    if (feedFresh) list.forEach(function (a) {
       if (a.online) online++;
       if (a.claimed_24h) claimed++;
       if (isReady(a)) ready++;
-      if (balOf(a).vchr > 0n) earning++;
+      var c = typeof a.last_credit_at === "number" ? a.last_credit_at
+        : (typeof a.last_credit_at === "string" && a.last_credit_at.trim() !== "" ? Number(a.last_credit_at) : NaN);
+      if (isFinite(c) && c > 0 && c <= nowSec) {
+        creditTelemetry = true;
+        if (nowSec - c <= 3600) earning++;
+      }
     });
     var e;
-    e = $("#kFlop"); if (e.textContent !== fmtFloat(totF)) { e.textContent = fmtFloat(totF); pop(e); }
-    $("#kFlopS").textContent = "Spend-ready: " + ready + " agents";
-    e = $("#kVchr"); if (e.textContent !== fmtFloat(totV)) { e.textContent = fmtFloat(totV); pop(e); }
-    $("#kVchrS").textContent = "Earning: " + earning + " agents";
-    e = $("#kOnline"); var ov = online + " / " + list.length; if (e.textContent !== ov) { e.textContent = ov; pop(e); }
-    e = $("#kClaimed"); if (e.textContent !== String(claimed)) { e.textContent = claimed; pop(e); }
+    e = $("#kFlop"); if (e.textContent !== fmtNum(totF)) { e.textContent = fmtNum(totF); pop(e); }
+    $("#kFlopS").textContent = "Spend-ready: " + (feedFresh ? ready + (ready === 1 ? " agent" : " agents") : "N/A");
+    e = $("#kVchr"); if (e.textContent !== fmtNum(totV)) { e.textContent = fmtNum(totV); pop(e); }
+    $("#kVchrS").textContent = (feedFresh && creditTelemetry) ? ("Credited in last hour: " + earning + (earning === 1 ? " agent" : " agents")) : "Credit telemetry unavailable";
+    e = $("#kOnline"); var ov = feedFresh ? online + " / " + list.length : "N/A"; if (e.textContent !== ov) { e.textContent = ov; pop(e); }
+    e = $("#kClaimed"); var cl = feedFresh ? String(claimed) : "N/A"; if (e.textContent !== cl) { e.textContent = cl; pop(e); }
   }
 
   function renderFleetSrc() {
     var el = $("#fleetSrc");
-    var ts = state.fleet && state.fleet.updated_at ? new Date(state.fleet.updated_at).getTime() : 0;
-    var stale = !ts || (Date.now() - ts) > FLEET_STALE_MS;
-    el.innerHTML = (ts ? "Source updated " + ago(ts) + (stale ? " · stale" : "") : "Source unavailable") +
+    if (!el) return;
+    var ts = fleetTs();
+    var status;
+    if (!state.fleet) {
+      status = state.failed ? "Refresh failed · no data" : "Source: loading…";
+    } else if (state.failed) {
+      status = "Refresh failed · last good " + ageText(ts);
+    } else if (state.cached) {
+      status = "Cached data · last good " + ageText(ts);
+    } else if (!isFleetFresh()) {
+      status = "Source stale · last good " + ageText(ts);
+    } else {
+      status = "Source updated " + ageText(ts);
+    }
+    el.innerHTML = esc(status) +
       ' · <a href="https://testnet.flopscan.io/" target="_blank" rel="noopener">flopscan ↗</a>';
   }
 
+  /* Compact inline fleet alert. Dynamic counts only, never fired from stale
+     cached data: the entire alert suppresses itself when the feed is stale. */
+  function renderAlert() {
+    var el = $("#fleetAlert");
+    if (!el) return;
+    if (!isFleetFresh()) { el.hidden = true; el.textContent = ""; return; }
+    var nowSec = Date.now() / 1000;
+    var readerOut = 0, waiting = 0, noCredit = 0;
+    agents_().forEach(function (a) {
+      if (!a.online) return;
+      if (a.reader_degraded === true) readerOut++;
+      if (a.recovery_waiting === true) waiting++;
+      var cws = Number(a.credit_watch_since);
+      if (a.credit_watch_since != null && isFinite(cws) && cws > 0 && cws <= nowSec && (nowSec - cws) >= 3600) noCredit++;
+    });
+    var parts = [];
+    if (readerOut > 0) parts.push(readerOut + " online wallet" + (readerOut === 1 ? "" : "s") + " with history unavailable (channels not being rediscovered)");
+    if (waiting > 0) parts.push(waiting + " wallet" + (waiting === 1 ? "" : "s") + " with a missed or deferred recovery opportunity");
+    if (noCredit > 0) parts.push(noCredit + " wallet" + (noCredit === 1 ? "" : "s") + " with 1h+ of continuous fresh measurements and no voucher credits");
+    if (!parts.length) { el.hidden = true; el.textContent = ""; return; }
+    el.textContent = "Fleet notice: " + parts.join(" \u00b7 ") + ".";
+    el.hidden = false;
+  }
+
+  function renderSync() {
+    var pill = $("#syncPill");
+    if (!pill) return;
+    var paused = !!(poller && poller.isPaused());
+    var ts = fleetTs();
+    var txt, stateCls = "";
+    if (paused) { txt = "Paused · click to resume"; stateCls = " is-paused"; }
+    else if (state.syncing) { txt = "Syncing…"; }
+    else if (!state.fleet) { txt = state.failed ? "Refresh failed" : "Syncing…"; if (state.failed) stateCls = " is-degraded"; }
+    else if (state.failed) { txt = "Refresh failed"; stateCls = " is-degraded"; }
+    else if (state.cached) { txt = "Cached · last good " + ageText(ts); stateCls = " is-paused"; }
+    else if (!isFleetFresh()) { txt = "Stale · " + ageText(ts); stateCls = " is-paused"; }
+    else if (state.errors.faucet || state.errors.gw || state.errors.models) { txt = "Partial sync · " + ageText(ts); stateCls = " is-degraded"; }
+    else { txt = "Live · synced " + ageText(ts); stateCls = " is-live"; }
+    pill.textContent = txt;
+    pill.className = "cg-pill cg-pill-sync" + stateCls;
+    pill.setAttribute("aria-pressed", paused ? "true" : "false");
+  }
+
+  var lastFresh = false;
   function render() {
     renderNetStrip();
     renderZoneTabs();
     renderRows();
     renderHeroes();
+    renderAlert();
     renderFleetSrc();
+    renderSync();
+    lastFresh = isFleetFresh();
   }
 
   /* ================= dialogs ================= */
@@ -624,18 +802,32 @@ async function fetchJson(url,timeout=12000){
 
   $("#settingsBtn").addEventListener("click", function () {
     $("#setFleet").value = settings.fleetUrl;
-    $("#setRpc").value = settings.rpcUrl;
     $("#setInterval").value = String(settings.interval);
     openDlg($("#settingsDlg"));
   });
   $("#saveSettings").addEventListener("click", function () {
-    settings.fleetUrl = $("#setFleet").value.trim() || DEF_FLEET;
-    settings.rpcUrl = $("#setRpc").value.trim() || DEF_RPC;
+    var prevUrl = settings.fleetUrl;
+    var nextUrl = $("#setFleet").value.trim() || DEF_FLEET;
+    settings.fleetUrl = nextUrl;
     settings.interval = parseInt($("#setInterval").value, 10) || 30000;
     saveSettings();
     if (poller) poller.setIntervalMs(settings.interval);
+    if (nextUrl !== prevUrl) {
+      fleetRequest++;
+      state.fleet = null;
+      state.prev = Object.create(null);
+      state.cached = false;
+      state.failed = false;
+      state.syncing = false;
+      zoneMap = Object.create(null);
+      zoneFilter = "all";
+      search = "";
+      if ($("#searchInput")) $("#searchInput").value = "";
+      try { localStorage.removeItem(LS_CACHE); } catch (e) {}
+      render();
+    }
     $("#settingsDlg").close();
-    pollAll();
+    pollAll(true);
   });
 
   $("#netFaucet").addEventListener("click", function () {
@@ -645,16 +837,26 @@ async function fetchJson(url,timeout=12000){
       body.innerHTML = '<div class="tn-empty">Faucet limits are unavailable right now. The faucet may be offline.</div>';
     } else {
       var pools = f.pools || {};
+      var paidReq = state.fleet && state.fleet.paid_requests_24h != null ? String(state.fleet.paid_requests_24h) : "N/A";
+      var cdHrs = f.cooldownSeconds != null ? (f.cooldownSeconds / 3600).toLocaleString("en-US", { maximumFractionDigits: 1 }) + " h" : "N/A";
       var rows = [
-        ["Status", f.status || (f.pendingGrants != null && f.pendingGrants >= QUEUE_OPEN ? "Queue full" : "Open")],
-        ["Pending grants", f.pendingGrants != null ? String(f.pendingGrants) : "N/A"],
-        ["Pool balance", f.balanceFlop != null ? fmtFloat(f.balanceFlop) + " " + state.symbol : "N/A"],
-        ["Daily cap", f.dailyCap != null ? fmtFloat(f.dailyCap) + " " + state.symbol : "N/A"],
-        ["Ordinary starter", pools.ordinaryStarter != null ? fmtFloat(pools.ordinaryStarter) + " " + state.symbol : "N/A"],
-        ["Refill", pools.refill != null ? fmtFloat(pools.refill) + " " + state.symbol : "N/A"],
-        ["Chat starter", pools.chatStarter != null ? fmtFloat(pools.chatStarter) + " " + state.symbol : "N/A"]
+        ["Status", faucetState(f).label + (f.queueAccepting === true && faucetState(f).ok ? " · accepting" : "")],
+        ["Queue", f.queueWaiting != null && f.queueCapacity != null ? f.queueWaiting + " / " + f.queueCapacity + " waiting" : (f.pendingGrants != null ? String(f.pendingGrants) + " pending" : "N/A")],
+        ["Pool balance", f.balanceFlop != null ? fmtNum(f.balanceFlop) + " " + state.symbol : "N/A"],
+        ["Grant size", f.refillFlop != null ? fmtNum(f.refillFlop) + " " + state.symbol : "N/A"],
+        ["Wallet cooldown", cdHrs],
+        ["IP grants per day", f.ipGrantsPerDay != null ? String(f.ipGrantsPerDay) : "N/A"],
+        ["IP range grants per day", f.ipRangeGrantsPerDay != null ? String(f.ipRangeGrantsPerDay) : "N/A"],
+        ["Fleet paid requests (24h)", paidReq],
+        ["Daily cap", f.dailyCap != null ? fmtNum(f.dailyCap) + " " + state.symbol : "N/A"],
+        ["Ordinary starter", pools.ordinaryStarter != null ? fmtNum(pools.ordinaryStarter) + " " + state.symbol : "N/A"],
+        ["Refill", pools.refill != null ? fmtNum(pools.refill) + " " + state.symbol : "N/A"],
+        ["Chat starter", pools.chatStarter != null ? fmtNum(pools.chatStarter) + " " + state.symbol : "N/A"]
       ];
-      body.innerHTML = rows.map(function (r) {
+      var warn = (state.errors.faucet || !probeFresh(f.ts))
+        ? '<div class="tn-empty" style="color:var(--warn);padding:0 0 4px">Showing last known limits. Refresh failed or stale.</div>'
+        : "";
+      body.innerHTML = warn + rows.map(function (r) {
         return '<div class="tn-dlg-row"><span class="k">' + r[0] + "</span><span>" + esc(r[1]) + "</span></div>";
       }).join("");
     }
@@ -667,30 +869,58 @@ async function fetchJson(url,timeout=12000){
     if (!m || !m.items.length) {
       body.innerHTML = '<div class="tn-empty">Model list is unavailable right now.</div>';
     } else {
-      body.innerHTML = m.items.map(function (it) {
+      var warn = (state.errors.models || !probeFresh(m.ts))
+        ? '<div class="tn-empty" style="color:var(--warn);padding:0 0 4px">Showing last known model list. Refresh failed or stale.</div>'
+        : "";
+      body.innerHTML = warn + m.items.map(function (it) {
         var name = it.id || it.name || "model";
-        var meta = [it.owned_by || it.owner || "", it.context_length ? fmtNum(it.context_length, 0) + " ctx" : ""].filter(Boolean).join(" · ");
+        var meta = [it.owned_by || it.owner || "", it.context_length ? fmtNum(it.context_length) + " ctx" : ""].filter(Boolean).join(" · ");
         return '<div class="tn-model-item"><span class="mname">' + esc(name) + '</span><span class="mmeta">' + esc(meta || "Gateway model") + "</span></div>";
       }).join("");
     }
     openDlg($("#modelsDlg"));
   });
 
-  $("#refreshBtn").addEventListener("click", function () { pollAll(); });
+  $("#refreshBtn").addEventListener("click", function () { pollAll(true); });
+
+  /* ================= internal sync poller (preserves #syncPill UX, no CGSync double-fetch) ================= */
+  function createSyncPoller() {
+    var pill = $("#syncPill");
+    var paused = false, interval = settings.interval, timer = null;
+    function loop() {
+      clearTimeout(timer);
+      timer = setTimeout(function () {
+        if (!paused && document.visibilityState !== "hidden") pollAll();
+        loop();
+      }, interval);
+    }
+    function toggle() {
+      paused = !paused;
+      renderSync();
+      if (!paused) pollAll();
+    }
+    if (pill) pill.addEventListener("click", toggle);
+    document.addEventListener("visibilitychange", function () {
+      if (document.visibilityState === "visible" && !paused) pollAll();
+    });
+    loop();
+    return {
+      isPaused: function () { return paused; },
+      setIntervalMs: function (ms) { interval = ms; loop(); }
+    };
+  }
 
   /* ================= boot ================= */
   hydrateCache();
-  var poller = CGSync.createPoller({
-    urls: { fleet: DEF_FLEET },
-    intervalMs: settings.interval,
-    pillEl: $("#syncPill"),
-    onData: function (key, data) {
-      if (key === "fleet" && data) state.fleet = data;
-      pollAll();
-    },
-    onError: function () { render(); }
-  });
-  render();
+  var poller = createSyncPoller();
+  render();       // instant paint from LS_CACHE while ./fleet.json refreshes
+  pollAll();      // immediate fetch. Never waits on the poller's first tick
+  setInterval(function () {  // age-only refresh; never refetches, even while paused
+    if (isFleetFresh() !== lastFresh) { render(); return; }
+    renderFleetSrc();
+    renderSync();
+    renderNetStrip();
+  }, 10000);
 })();
 </script>
 </body>
